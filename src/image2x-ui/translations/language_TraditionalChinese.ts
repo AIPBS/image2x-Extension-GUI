@@ -4,6 +4,318 @@
 <context>
     <name>MainWindow</name>
     <message>
+        <source>pass</source>
+        <translation>通過</translation>
+    </message>
+    <message>
+        <source>fail</source>
+        <translation>失敗</translation>
+    </message>
+    <message>
+        <source>not tested</source>
+        <translation>未測試</translation>
+    </message>
+    <message>
+        <source>The installed APNG tools failed their functional check.</source>
+        <translation>已安裝的 APNG 工具未通過功能檢查。</translation>
+    </message>
+    <message>
+        <source>The installed APNG tools did not pass their functional check.</source>
+        <translation>已安裝的 APNG 工具未通過功能檢查。</translation>
+    </message>
+    <message>
+        <source>Install packages 'apngasm' and 'apngdis' with your package manager.</source>
+        <translation>請使用套件管理員安裝 'apngasm' 和 'apngdis' 套件。</translation>
+    </message>
+    <message>
+        <source>The installed package '%1' failed its functional check.</source>
+        <translation>已安裝的 '%1' 套件未通過功能檢查。</translation>
+    </message>
+    <message>
+        <source>The installed '%1' package did not pass its functional check.</source>
+        <translation>已安裝的 '%1' 套件未通過功能檢查。</translation>
+    </message>
+    <message>
+        <source>Install package '%1' with your package manager.</source>
+        <translation>請使用套件管理員安裝 '%1' 套件。</translation>
+    </message>
+    <message>
+        <source>Install the Linux runtime supplied with this application.</source>
+        <translation>請安裝本應用程式提供的 Linux 執行環境。</translation>
+    </message>
+    <message>
+        <source>No separate Linux runtime is bundled; use Latest.</source>
+        <translation>未隨附獨立的 Linux 執行環境；請使用最新版。</translation>
+    </message>
+    <message>
+        <source>No separate Linux runtime is bundled; use the Latest option.</source>
+        <translation>未隨附獨立的 Linux 執行環境；請選擇最新版。</translation>
+    </message>
+    <message>
+        <source>This requires an upstream CUDA runtime; it is not an apt package.</source>
+        <translation>此功能需要上游提供的 CUDA 執行環境，不能透過 apt 套件安裝。</translation>
+    </message>
+    <message>
+        <source>Install compatible NVIDIA driver support.</source>
+        <translation>請安裝相容的 NVIDIA 驅動程式。</translation>
+    </message>
+    <message>
+        <source>This requires NVIDIA driver support; it is not an app package.</source>
+        <translation>此功能需要 NVIDIA 驅動支援，不能作為應用程式套件安裝。</translation>
+    </message>
+    <message>
+        <source>Install the NVIDIA Video Effects SDK.</source>
+        <translation>請安裝 NVIDIA Video Effects SDK。</translation>
+    </message>
+    <message>
+        <source>This requires the NVIDIA Video Effects SDK; it is not an apt package.</source>
+        <translation>此功能需要 NVIDIA Video Effects SDK，不能透過 apt 套件安裝。</translation>
+    </message>
+    <message>
+        <source>No Linux runtime is bundled for this option.</source>
+        <translation>此選項未隨附 Linux 執行環境。</translation>
+    </message>
+    <message>
+        <source>Compatibility test results summary:</source>
+        <translation>相容性測試結果摘要：</translation>
+    </message>
+    <message>
+        <source>Compatibility Test Results</source>
+        <translation>相容性測試結果</translation>
+    </message>
+    <message>
+        <source>  Action: %1</source>
+        <translation>  操作：%1</translation>
+    </message>
+    <message>
+        <source>Not tested</source>
+        <translation>未測試</translation>
+    </message>
+    <message>
+        <source>Compatible</source>
+        <translation>相容</translation>
+    </message>
+    <message>
+        <source>Not compatible</source>
+        <translation>不相容</translation>
+    </message>
+    <message>
+        <source>%1 (GPU): %2</source>
+        <translation>%1（GPU）：%2</translation>
+    </message>
+    <message>
+        <source>%1 (CPU): %2</source>
+        <translation>%1（CPU）：%2</translation>
+    </message>
+    <message>
+        <source>%1: %2</source>
+        <translation>%1：%2</translation>
+    </message>
+    <message>
+        <source>Proprietary W2xEX models (optional)</source>
+        <translation>專有 W2xEX 模型（選用）</translation>
+    </message>
+    <message>
+        <source>Checking for proprietary model files...</source>
+        <translation>正在檢查專有模型檔案...</translation>
+    </message>
+    <message>
+        <source>Proprietary W2xEX model. It is tested only when its model files are installed.</source>
+        <translation>專有 W2xEX 模型。只有安裝模型檔案後才會進行測試。</translation>
+    </message>
+    <message>
+        <source>The proprietary model files may be present, but the Linux Real-ESRGAN runtime is missing. Install it with:
+%1</source>
+        <translation>專有模型檔案可能已存在，但缺少 Linux Real-ESRGAN 執行環境。請使用下列命令安裝：
+%1</translation>
+    </message>
+    <message>
+        <source>Proprietary model files are not downloaded. To enable these tests, run ./scripts/download_non_free_models.sh --latest from the src directory.</source>
+        <translation>尚未下載專有模型檔案。要啟用這些測試，請在 src 目錄中執行 ./scripts/download_non_free_models.sh --latest。</translation>
+    </message>
+    <message>
+        <source>Installed proprietary models available for testing: %1/%2. Missing rows remain disabled.</source>
+        <translation>已安裝且可測試的專有模型：%1/%2。缺少模型對應的選項仍不可用。</translation>
+    </message>
+    <message>
+        <source>Download components</source>
+        <translation>下載元件</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>關閉</translation>
+    </message>
+    <message>
+        <source>Component download failed</source>
+        <translation>元件下載失敗</translation>
+    </message>
+    <message>
+        <source>Unable to inspect components.</source>
+        <translation>無法檢查元件。</translation>
+    </message>
+    <message>
+        <source>Download image2x components</source>
+        <translation>下載 image2x 元件</translation>
+    </message>
+    <message>
+        <source>Choose which components to download. The distributable set contains public engines and models; the second option also downloads proprietary W2xEX models.</source>
+        <translation>請選擇要下載的元件。可散布元件包含公開的引擎和模型；第二個選項還會下載專有 W2xEX 模型。</translation>
+    </message>
+    <message>
+        <source>Download distributable</source>
+        <translation>下載可散布元件</translation>
+    </message>
+    <message>
+        <source>Download distributable + non-free</source>
+        <translation>下載可散布元件與非自由模型</translation>
+    </message>
+    <message>
+        <source>The component installer backend is unavailable.</source>
+        <translation>元件安裝後端無法使用。</translation>
+    </message>
+    <message>
+        <source>Downloading proprietary W2xEX models...</source>
+        <translation>正在下載專有 W2xEX 模型...</translation>
+    </message>
+    <message>
+        <source>Downloading distributable engines and public models...</source>
+        <translation>正在下載可散布引擎與公開模型...</translation>
+    </message>
+    <message>
+        <source>The installer status is unavailable. The installation may still be running; check the components before retrying.</source>
+        <translation>無法取得安裝狀態。安裝可能仍在進行；請在重試前檢查元件。</translation>
+    </message>
+    <message>
+        <source>Unable to start compatibility checks: %1</source>
+        <translation>無法啟動相容性檢查：%1</translation>
+    </message>
+    <message>
+        <source>Compatibility progress failed: %1</source>
+        <translation>取得相容性檢查進度失敗：%1</translation>
+    </message>
+    <message>
+        <source>Testing %1, please wait.</source>
+        <translation>正在測試 %1，請稍候。</translation>
+    </message>
+    <message>
+        <source>Compatible with %1: No. Install the Linux runtime supplied with this application.</source>
+        <translation>相容於 %1：否。請安裝本應用程式提供的 Linux 執行環境。</translation>
+    </message>
+    <message>
+        <source>Compatibility suite failed: %1</source>
+        <translation>相容性測試失敗：%1</translation>
+    </message>
+    <message>
+        <source>Compatible with %1: %2. %3</source>
+        <translation>相容於 %1：%2。%3</translation>
+    </message>
+    <message>
+        <source>Vulkan selected the software renderer '%1'. Install the hardware Vulkan driver for this machine with the system package manager, then run the test again.</source>
+        <translation>Vulkan 選擇了軟體轉譯器 '%1'。請使用系統套件管理員安裝本機的硬體 Vulkan 驅動程式，然後重新測試。</translation>
+    </message>
+    <message>
+        <source>Compatible with %1 (GPU): %2. %3</source>
+        <translation>相容於 %1（GPU）：%2。%3</translation>
+    </message>
+    <message>
+        <source>Compatible with %1 (CPU): %2. %3</source>
+        <translation>相容於 %1（CPU）：%2。%3</translation>
+    </message>
+    <message>
+        <source>Compatibility suite did not complete.</source>
+        <translation>相容性測試未完成。</translation>
+    </message>
+    <message>
+        <source>GPU: %1; CPU fallback: %2</source>
+        <translation>GPU：%1；CPU 備援：%2</translation>
+    </message>
+    <message>
+        <source>Compatible with %1: No. %2</source>
+        <translation>相容於 %1：否。%2</translation>
+    </message>
+    <message>
+        <source>Compatibility checks are not available on this platform.</source>
+        <translation>此平台不支援相容性檢查。</translation>
+    </message>
+    <message>
+        <source> (not tested)</source>
+        <translation>（未測試）</translation>
+    </message>
+    <message>
+        <source>GPU support diagnosis</source>
+        <translation>GPU 支援診斷</translation>
+    </message>
+    <message>
+        <source>The GPU compatibility checks did not pass.
+
+Run the bundled GPU support helper to inspect the Linux/WSL Vulkan driver state.
+The helper only diagnoses this panel; it does not change the compatibility result.</source>
+        <translation>GPU 相容性檢查未通過。
+
+請執行隨附的 GPU 支援工具，檢查 Linux/WSL Vulkan 驅動程式狀態。
+該工具僅用於此面板的診斷，不會變更相容性結果。</translation>
+    </message>
+    <message>
+        <source>Run GPU support diagnosis</source>
+        <translation>執行 GPU 支援診斷</translation>
+    </message>
+    <message>
+        <source>The GPU support backend is unavailable.</source>
+        <translation>GPU 支援後端無法使用。</translation>
+    </message>
+    <message>
+        <source>Running GPU support diagnosis...</source>
+        <translation>正在執行 GPU 支援診斷...</translation>
+    </message>
+    <message>
+        <source>Invalid GPU support response.</source>
+        <translation>GPU 支援回應無效。</translation>
+    </message>
+    <message>
+        <source>GPU support diagnosis returned no details.</source>
+        <translation>GPU 支援診斷未傳回詳細資訊。</translation>
+    </message>
+    <message>
+        <source>The GPU support backend disconnected.</source>
+        <translation>GPU 支援後端已中斷連線。</translation>
+    </message>
+    <message>
+        <source>GPU support backend error: %1</source>
+        <translation>GPU 支援後端錯誤：%1</translation>
+    </message>
+    <message>
+        <source>GPU support diagnosis timed out.</source>
+        <translation>GPU 支援診斷逾時。</translation>
+    </message>
+    <message>
+        <source>Install the RealSR Linux runtime and models.</source>
+        <translation>請安裝 RealSR Linux 執行環境和模型。</translation>
+    </message>
+    <message>
+        <source>Install the RIFE Linux runtime and models.</source>
+        <translation>請安裝 RIFE Linux 執行環境和模型。</translation>
+    </message>
+    <message>
+        <source>Install the CAIN Linux runtime and models.</source>
+        <translation>請安裝 CAIN Linux 執行環境和模型。</translation>
+    </message>
+    <message>
+        <source>Install the DAIN Linux runtime and models.</source>
+        <translation>請安裝 DAIN Linux 執行環境和模型。</translation>
+    </message>
+    <message>
+        <source>Install the Real-ESRGAN Linux runtime and models.</source>
+        <translation>請安裝 Real-ESRGAN Linux 執行環境和模型。</translation>
+    </message>
+    <message>
+        <source>Install the Real-CUGAN Linux runtime and models.</source>
+        <translation>請安裝 Real-CUGAN Linux 執行環境和模型。</translation>
+    </message>
+    <message>
+        <source>Install the IFRNet Linux runtime and models.</source>
+        <translation>請安裝 IFRNet Linux 執行環境和模型。</translation>
+    </message>
+    <message>
         <source>Waifu2x-Extension-GUI by Aaron Feng</source>
         <oldsource>Waifu2x-Extension-GUI v0.11-beta by Aaron Feng</oldsource>
         <translation type="vanished">Waifu2x-Extension-GUI by Aaron Feng</translation>

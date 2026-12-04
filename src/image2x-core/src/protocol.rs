@@ -208,6 +208,16 @@ pub enum Request {
         #[serde(flatten)]
         operation: crate::settings_store::StorageRequest,
     },
+    SettingsPolicy {
+        id: String,
+        #[serde(flatten)]
+        request: crate::settings_policy::SettingsPolicy,
+    },
+    SettingsGpuOption {
+        id: String,
+        options: Vec<crate::settings_policy::GpuOption>,
+        index: i32,
+    },
     QueueWaiting {
         id: String,
         statuses: Vec<String>,

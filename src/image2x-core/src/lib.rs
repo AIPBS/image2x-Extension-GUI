@@ -42,6 +42,7 @@ mod realcugan_plan;
 mod resolution;
 pub mod runtime;
 pub mod runtime_paths;
+mod settings_policy;
 mod settings_store;
 mod ui_progress;
 mod utility_probe;
@@ -255,6 +256,16 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(data) => Response::ok(id, "storage", data),
             Err(error) => Response::error(id, error.to_string()),
         },
+        Request::SettingsPolicy { id, request } => match settings_policy::load(request) {
+            Ok(data) => Response::ok(id, "settings_policy", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::SettingsGpuOption { id, options, index } => {
+            match settings_policy::gpu_option(&options, index) {
+                Ok(data) => Response::ok(id, "settings_gpu_option", data),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
         Request::QueueWaiting {
             id,
             statuses,

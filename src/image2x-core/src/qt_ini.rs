@@ -260,7 +260,12 @@ fn decode_value(bytes: &[u8], utf8: bool) -> io::Result<IniValue> {
 
 pub fn write(map: &IniMap, utf8: bool) -> io::Result<Vec<u8>> {
     let mut sections: BTreeMap<String, Vec<(&str, &IniValue)>> = BTreeMap::new();
+    let mut normalized_keys = std::collections::BTreeSet::new();
     for (key, value) in map {
+        let key = key.strip_prefix('/').unwrap_or(key);
+        if !normalized_keys.insert(key) {
+            return Err(invalid("duplicate INI key after normalization"));
+        }
         let (section, key) = key.split_once('/').unwrap_or(("General", key));
         sections
             .entry(encode_key(section))

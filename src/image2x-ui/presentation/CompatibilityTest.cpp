@@ -35,36 +35,6 @@
 #include <QtMath>
 #include <QVBoxLayout>
 
-namespace
-{
-QString proprietaryModelRoot(const QString &applicationDirectory)
-{
-    QStringList candidates;
-    const QString configuredRoot = qEnvironmentVariable(
-        "IMAGE2X_PROPRIETARY_MODEL_ROOT");
-    if (!configuredRoot.isEmpty())
-    {
-        candidates.append(configuredRoot);
-    }
-    candidates.append({
-        QDir(applicationDirectory).filePath(QStringLiteral("vendor/models-non-free")),
-        QDir(applicationDirectory).filePath(QStringLiteral("../vendor/models-non-free")),
-        QDir(applicationDirectory).filePath(QStringLiteral("../../vendor/models-non-free")),
-        QDir(applicationDirectory).filePath(QStringLiteral("dependencies/non-free")),
-    });
-    for (const QString &candidate : candidates)
-    {
-        if (QFileInfo(QDir(candidate).filePath(
-                          QStringLiteral("realesrgan-ncnn-vulkan/models")))
-                .isDir())
-        {
-            return candidate;
-        }
-    }
-    return QString();
-}
-}
-
 void MainWindow::InitializeCompatibilityCpuCheckboxes()
 {
     const auto findPosition = [this](QWidget *widget, int &row, int &column,
@@ -195,7 +165,7 @@ void MainWindow::UpdateProprietaryModelAvailability(const QJsonObject &event)
             model.value(QStringLiteral("available")).toBool());
     }
 
-    const RuntimeDependencies dependencies(Current_Path);
+    const RuntimeDependencies dependencies(Current_Path, backendClient);
     const bool runtimeAvailable = backendClient->runtimeAvailable(
         QStringLiteral("realesrgan-ncnn-vulkan"));
     int availableCount = 0;
@@ -275,7 +245,7 @@ static QJsonObject componentInventory(BackendClient *backend, const RuntimeDepen
 void MainWindow::refreshComponentDownloadButtons()
 {
 #ifdef PLATFORM_LINUX
-    const RuntimeDependencies dependencies(Current_Path);
+    const RuntimeDependencies dependencies(Current_Path, backendClient);
     const QJsonObject inventory = componentInventory(backendClient, dependencies);
     const bool downloadRunning = componentDownloadProcess != nullptr;
     ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool(true));
@@ -330,7 +300,7 @@ void MainWindow::showComponentProgressDialog(ComponentDownloadMode mode)
 bool MainWindow::showComponentDownloadDialog()
 {
 #ifdef PLATFORM_LINUX
-    const RuntimeDependencies dependencies(Current_Path);
+    const RuntimeDependencies dependencies(Current_Path, backendClient);
     const QJsonObject inventory = componentInventory(backendClient, dependencies);
     if (inventory.isEmpty())
     {
@@ -419,7 +389,7 @@ void MainWindow::startComponentPhase(bool proprietary)
 {
 #ifdef PLATFORM_LINUX
     componentProcessHandled = false;
-    const RuntimeDependencies dependencies(Current_Path);
+    const RuntimeDependencies dependencies(Current_Path, backendClient);
     if (componentDownloadStatus != nullptr)
     {
         componentDownloadStatus->setText(proprietary
@@ -573,7 +543,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
     isCompatible_CainNcnnVulkan_CPU = false;
     isCompatible_DainNcnnVulkan_CPU = false;
     isCompatible_IFRNetNcnnVulkan_CPU = false;
-    RuntimeDependencies dependencies(Current_Path);
+    RuntimeDependencies dependencies(Current_Path, backendClient);
     const QString appDataDirectory = QStandardPaths::writableLocation(
         QStandardPaths::AppLocalDataLocation);
     const QString testDirectory = QDir(appDataDirectory).filePath("Compatibility_Test");
@@ -694,7 +664,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
     }
     emit Send_Add_progressBar_CompatibilityTest();
 
-    const RuntimeDependencies runtimeDependencies(Current_Path);
+    const RuntimeDependencies runtimeDependencies(Current_Path, backendClient);
     const QString enginesDirectory = runtimeDependencies.runtimeDirectory();
     const auto testEngine = [&](const QString &name, const QString &program,
                                 const QStringList &arguments, const QString &resultPath,
@@ -782,7 +752,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
         outputPath, isCompatible_RealESRGAN,
         isCompatible_RealESRGAN_CPU);
 
-    const QString installedProprietaryRoot = proprietaryModelRoot(Current_Path);
+    const QString installedProprietaryRoot = runtimeDependencies.installedModelDirectory();
     const QString proprietaryEngineDirectory = QDir(installedProprietaryRoot).filePath(
         QStringLiteral("realesrgan-ncnn-vulkan"));
     for (const ModelTestCase &model : proprietaryModelTestMatrix())

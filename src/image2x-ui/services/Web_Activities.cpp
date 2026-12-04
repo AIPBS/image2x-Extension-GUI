@@ -20,36 +20,6 @@
 #include "ui_mainwindow.h"
 
 /*
-从网络下载文件到本地
-*/
-bool MainWindow::DownloadTo(QString OnlineLink,QString LocalPath)
-{
-#ifdef PLATFORM_LINUX
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("download_file")},
-        {QStringLiteral("id"), QStringLiteral("download-file")},
-        {QStringLiteral("url"), OnlineLink},
-        {QStringLiteral("destination"), LocalPath}
-    }, 40000);
-    if (!response.value(QStringLiteral("ok")).toBool())
-        qWarning() << "Download failed:" << response.value(QStringLiteral("data"))
-            .toObject().value(QStringLiteral("message")).toString();
-    return response.value(QStringLiteral("ok")).toBool();
-#else
-    QFile::remove(LocalPath);
-    QString user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.96 Safari/537.36";
-    QString program = Current_Path+"/wget_waifu2xEX.exe";
-    QProcess Downlad2;
-    StartProcessCommand(Downlad2, "\""+program+"\" --user-agent=\""+user_agent+"\" -O \""+LocalPath+"\" \""+OnlineLink+"\" --timeout=15");
-    while(!Downlad2.waitForStarted(500)&&!QProcess_stop) {}
-    while(!Downlad2.waitForFinished(500)&&!QProcess_stop) {}
-    QString Downlad2_OutPutStr = Downlad2.readAllStandardError().toLower();
-    QFileInfo *LocalPath_QFileInfo = new QFileInfo(LocalPath);
-    if(LocalPath_QFileInfo->size()<1 || Downlad2_OutPutStr.contains("saved")==false)QFile::remove(LocalPath);
-    return QFile::exists(LocalPath);
-#endif
-}
-/*
 判断与github的链接状态以告知用户是否可以禁用gitee
 */
 void MainWindow::on_checkBox_BanGitee_clicked()
@@ -64,24 +34,25 @@ Github连通性测试
 */
 void MainWindow::ConnectivityTest_RawGithubusercontentCom()
 {
+    // Serialize connectivity checks until their network request has completed.
     QMutex_ConnectivityTest_RawGithubusercontentCom.lock();
     isConnectivityTest_RawGithubusercontentCom_Running=true;
-    //===
-    QString OnlineAddress="https://raw.githubusercontent.com/AaronFeng753/Waifu2x-Extension-GUI/master/.github/ConnectivityTest_githubusercontent.txt";
-    QString LocalAddress=Current_Path+"/ConnectivityTest_Waifu2xEX.txt";
-    QFile::remove(LocalAddress);
-    //===
     emit Send_TextBrowser_NewMessage(tr("Testing if your PC can connect to raw.githubusercontent.com..."));
-    if(DownloadTo(OnlineAddress,LocalAddress)==true)
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("check_connectivity")},
+        {QStringLiteral("id"), QStringLiteral("check-connectivity")}
+    }, 40000);
+    if(response.value(QStringLiteral("ok")).toBool())
     {
         emit Send_TextBrowser_NewMessage(tr("Detection complete, your PC can connect to raw.githubusercontent.com."));
     }
     else
     {
+        qWarning() << "Connectivity check failed:"
+                   << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
         emit Send_TextBrowser_NewMessage(tr("Detection complete, your PC cannot connect to raw.githubusercontent.com."));
         emit Send_Unable2Connect_RawGithubusercontentCom();
     }
-    QFile::remove(LocalAddress);
     //===
     isConnectivityTest_RawGithubusercontentCom_Running=false;
     QMutex_ConnectivityTest_RawGithubusercontentCom.unlock();

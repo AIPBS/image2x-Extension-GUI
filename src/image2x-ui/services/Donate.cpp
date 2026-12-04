@@ -19,12 +19,12 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QUuid>
 /*
 online update for QR Code at donate tab
 */
 int MainWindow::Donate_DownloadOnlineQRCode()
 {
-#ifdef PLATFORM_LINUX
     emit Send_TextBrowser_NewMessage(tr("Starting to update Top Supporters List."));
     emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Github."));
     const QJsonObject response = backendClient->runRequestBlocking({
@@ -34,6 +34,8 @@ int MainWindow::Donate_DownloadOnlineQRCode()
         {QStringLiteral("allow_gitee"), !ui->checkBox_BanGitee->isChecked()}
     }, 160000);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    for (const QJsonValue &diagnostic : data.value(QStringLiteral("diagnostics")).toArray())
+        qWarning().noquote() << diagnostic.toString();
     if (!response.value(QStringLiteral("ok")).toBool())
     {
         emit Send_TextBrowser_NewMessage(tr("Unable to update Top Supporters List."));
@@ -62,73 +64,6 @@ int MainWindow::Donate_DownloadOnlineQRCode()
     }
     emit Send_Donate_ReplaceQRCode("");
     return 0;
-#else
-    bool isGiteeBanned = ui->checkBox_BanGitee->isChecked();
-    //============================
-    //     更新支持者列表
-    //============================
-    QString Github_TopSupporterList_online = "https://raw.githubusercontent.com/AaronFeng753/Waifu2x-Extension-GUI/master/.github/TopSupportersList_W2xEX.ini";
-    QString Gitee_TopSupporterList_online = "https://gitee.com/aaronfeng0711/Waifu2x-Extension-GUI/raw/master/.github/TopSupportersList_W2xEX.ini";
-    QString TopSupporterList_local = Current_Path+"/TopSupportersList_W2xEX.ini";
-    //===
-    emit Send_TextBrowser_NewMessage(tr("Starting to update Top Supporters List."));
-    bool listDownloaded = DownloadTo(Github_TopSupporterList_online,TopSupporterList_local);
-    if(!listDownloaded && isGiteeBanned==false)
-    {
-        listDownloaded = DownloadTo(Gitee_TopSupporterList_online,TopSupporterList_local);
-    }
-    if(!listDownloaded)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to update Top Supporters List."));
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(tr("Successfully updated Top Supporters List."));
-    }
-    //============================
-    //     更新二维码图片
-    //============================
-    QString Github_OnlineQRCode_online = "https://raw.githubusercontent.com/AaronFeng753/Waifu2x-Extension-GUI/master/.github/Online_Donate_QRCode.jpg";
-    QString Gitee_OnlineQRCode_online = "https://gitee.com/aaronfeng0711/Waifu2x-Extension-GUI/raw/master/.github/Online_Donate_QRCode.jpg";
-    //=
-    QString Github_OnlineQRCode_local = Current_Path+"/Online_Donate_QRCode_Github.jpg";
-    QString Gitee_OnlineQRCode_local = Current_Path+"/Online_Donate_QRCode_Gitee.jpg";
-    //==================== 从Github下载文件 ========================
-    emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Github."));
-    const bool githubDownloaded = DownloadTo(Github_OnlineQRCode_online,Github_OnlineQRCode_local);
-    //========= 检查github的文件是否下载成功 =================
-    QFileInfo *Github_OnlineQRCode_QFileInfo = new QFileInfo(Github_OnlineQRCode_local);
-    if(githubDownloaded && QFile::exists(Github_OnlineQRCode_local)&&(Github_OnlineQRCode_QFileInfo->size()>100000))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Github."));
-        emit Send_Donate_ReplaceQRCode(Github_OnlineQRCode_local);
-        return 1;
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Github."));
-    }
-    //==================== 从码云下载文件 ========================
-    if(isGiteeBanned==false)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Gitee."));
-        const bool giteeDownloaded = DownloadTo(Gitee_OnlineQRCode_online,Gitee_OnlineQRCode_local);
-        //========= 检查gitee的文件是否下载成功 =================
-        QFileInfo *Gitee_OnlineQRCode_QFileInfo = new QFileInfo(Gitee_OnlineQRCode_local);
-        if(giteeDownloaded && QFile::exists(Gitee_OnlineQRCode_local)&&(Gitee_OnlineQRCode_QFileInfo->size()>100000))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Gitee."));
-            emit Send_Donate_ReplaceQRCode(Gitee_OnlineQRCode_local);
-            return 1;
-        }
-        else
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Gitee."));
-        }
-    }
-    emit Send_Donate_ReplaceQRCode("");//下载失败,直接跳转
-    return 0;
-#endif
 }
 
 void MainWindow::Donate_ReplaceQRCode(QString QRCodePath)
@@ -160,5 +95,29 @@ void MainWindow::on_pushButton_Patreon_clicked()
 void MainWindow::on_pushButton_SupportersList_clicked()
 {
     TopSupportersList_widget = new TopSupportersList;
+    TopSupportersList *widget = TopSupportersList_widget;
+    const QString requestId = QStringLiteral("supporters-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    connect(backendClient, &BackendClient::eventReceived, widget,
+            [widget, requestId](const QJsonObject &response) {
+        if (response.value(QStringLiteral("id")).toString() != requestId)
+            return;
+        if (!response.value(QStringLiteral("ok")).toBool()) {
+            qWarning().noquote() << "Unable to read supporters list:"
+                                 << response.value(QStringLiteral("data")).toObject()
+                                        .value(QStringLiteral("message")).toString();
+            return;
+        }
+        const QJsonValue text = response.value(QStringLiteral("data")).toObject()
+                                    .value(QStringLiteral("text"));
+        if (text.isString())
+            widget->setSupporters(text.toString());
+    });
+    if (backendClient->isConnected())
+        backendClient->requestSupporters(requestId);
+    else
+        connect(backendClient, &BackendClient::ready, widget, [this, requestId] {
+            backendClient->requestSupporters(requestId);
+        });
     TopSupportersList_widget->show();
 }

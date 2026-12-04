@@ -3,6 +3,9 @@
 
 #include <QString>
 #include <QStringList>
+#include <QJsonObject>
+
+class BackendClient;
 
 enum class RuntimeEngine {
     Waifu2xNcnnVulkan,
@@ -15,12 +18,13 @@ enum class RuntimeEngine {
 class RuntimeDependencies
 {
 public:
-    explicit RuntimeDependencies(const QString &applicationDirectory);
+    explicit RuntimeDependencies(const QString &applicationDirectory, BackendClient *backend = nullptr);
 
     QString engineDirectory(RuntimeEngine engine) const;
     QString executable(RuntimeEngine engine) const;
     QString runtimeDirectory() const;
     QString proprietaryModelDirectory() const;
+    QString installedModelDirectory() const;
     QStringList missingFiles(RuntimeEngine engine,
                              const QString &modelRelativePath = QString()) const;
     bool isAvailable(RuntimeEngine engine) const;
@@ -28,6 +32,8 @@ public:
 
 private:
     QString applicationDirectory;
+    BackendClient *backend;
+    QJsonObject request(RuntimeEngine engine, const QString &modelRelativePath = QString()) const;
 };
 
 #endif // RUNTIME_DEPENDENCIES_H

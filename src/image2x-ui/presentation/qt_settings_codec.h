@@ -45,9 +45,7 @@ public:
             encoded.insert(QStringLiteral("kind"), QStringLiteral("variant"));
             encoded.insert(QStringLiteral("value"), array);
         }
-        QString normalized = key;
-        if (normalized.startsWith('/')) normalized.remove(0, 1);
-        values.insert(normalized, encoded);
+        values.insert(key, encoded);
     }
     QJsonObject values;
     bool valid = true;

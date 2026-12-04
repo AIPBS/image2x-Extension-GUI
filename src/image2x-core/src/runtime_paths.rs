@@ -6,6 +6,14 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+const ENGINES: &[&str] = &[
+    "waifu2x-ncnn-vulkan",
+    "srmd-ncnn-vulkan",
+    "realsr-ncnn-vulkan",
+    "realesrgan-ncnn-vulkan",
+    "realcugan-ncnn-vulkan",
+];
+
 #[derive(Serialize)]
 pub struct Layout {
     runtime_directory: PathBuf,
@@ -20,19 +28,14 @@ pub struct Layout {
 
 #[derive(Serialize)]
 pub struct Snapshot {
+    required_layouts: &'static [&'static str],
     layouts: BTreeMap<&'static str, Layout>,
     inventory: crate::component_install::Inventory,
 }
 
 pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
     let mut layouts = BTreeMap::new();
-    for engine in [
-        "waifu2x-ncnn-vulkan",
-        "srmd-ncnn-vulkan",
-        "realsr-ncnn-vulkan",
-        "realesrgan-ncnn-vulkan",
-        "realcugan-ncnn-vulkan",
-    ] {
+    for &engine in ENGINES {
         layouts.insert(engine, layout(application, engine, None)?);
     }
     let base = layouts
@@ -40,7 +43,11 @@ pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
         .ok_or_else(|| io::Error::other("runtime layout unavailable"))?;
     let inventory =
         crate::component_install::inventory(&base.runtime_directory, &base.model_directory);
-    Ok(Snapshot { layouts, inventory })
+    Ok(Snapshot {
+        required_layouts: ENGINES,
+        layouts,
+        inventory,
+    })
 }
 
 pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Result<Layout> {
@@ -50,14 +57,7 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
             "empty application directory",
         ));
     }
-    let known = [
-        "waifu2x-ncnn-vulkan",
-        "srmd-ncnn-vulkan",
-        "realsr-ncnn-vulkan",
-        "realesrgan-ncnn-vulkan",
-        "realcugan-ncnn-vulkan",
-    ];
-    if !known.contains(&engine) {
+    if !ENGINES.contains(&engine) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unknown runtime engine",

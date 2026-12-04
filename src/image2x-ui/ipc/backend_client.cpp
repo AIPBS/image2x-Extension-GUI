@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
@@ -664,20 +665,27 @@ void BackendClient::readSocket()
             const QJsonObject data = event.value(QStringLiteral("data")).toObject();
             const QJsonObject layouts = data.value(QStringLiteral("layouts")).toObject();
             const QJsonObject inventory = data.value(QStringLiteral("inventory")).toObject();
-            bool validLayouts = layouts.size() == 5;
-            const QStringList engines{QStringLiteral("waifu2x-ncnn-vulkan"),
-                QStringLiteral("srmd-ncnn-vulkan"), QStringLiteral("realsr-ncnn-vulkan"),
-                QStringLiteral("realesrgan-ncnn-vulkan"), QStringLiteral("realcugan-ncnn-vulkan")};
-            for (const QString &engine : engines)
+            const QJsonValue requiredValue = data.value(QStringLiteral("required_layouts"));
+            const QJsonArray required = requiredValue.toArray();
+            QSet<QString> seen;
+            bool validLayouts = data.value(QStringLiteral("layouts")).isObject()
+                && requiredValue.isArray() && !required.isEmpty()
+                && layouts.size() == required.size();
+            for (const QJsonValue &entry : required)
             {
-                const QJsonObject layout = layouts.value(engine).toObject();
-                validLayouts = validLayouts && layout.value(QStringLiteral("directory")).isString()
+                const QString engine = entry.toString();
+                const QJsonValue layoutValue = layouts.value(engine);
+                const QJsonObject layout = layoutValue.toObject();
+                validLayouts = validLayouts && entry.isString() && !engine.isEmpty()
+                    && !seen.contains(engine) && layoutValue.isObject()
+                    && layout.value(QStringLiteral("directory")).isString()
                     && layout.value(QStringLiteral("executable")).isString()
                     && layout.value(QStringLiteral("runtime_directory")).isString()
                     && layout.value(QStringLiteral("model_directory")).isString()
                     && layout.value(QStringLiteral("available")).isBool()
                     && layout.value(QStringLiteral("missing")).isArray()
                     && layout.value(QStringLiteral("install_instruction")).isString();
+                seen.insert(engine);
             }
             if (!event.value(QStringLiteral("ok")).toBool()
                 || event.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_snapshot")

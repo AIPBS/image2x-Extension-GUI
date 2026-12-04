@@ -1,0 +1,160 @@
+//! Complete Anime4K still-image processing under one cancellation lifetime.
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use crate::anime4k_image::{ImageRequest, Settings};
+use crate::frame_cancel::Cancellation;
+use crate::image_media_request::ImageMediaRequest;
+use crate::waifu2x_image::{run_in_scope, Request};
+
+#[derive(Debug, Deserialize)]
+pub struct Job {
+    original: String,
+    directory: String,
+    preprocess: bool,
+    alpha: bool,
+    scale: f64,
+    custom: Option<[i32; 2]>,
+    denoise: i32,
+    settings: Settings,
+    allocate_gpu: bool,
+    timeout_ms: u64,
+    retry_count: u32,
+    aspect: String,
+    format: String,
+    quality: u32,
+    auto_alpha: bool,
+    check_alpha: bool,
+    scale_label: String,
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing image {key}"))
+}
+
+pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, String> {
+    // The registration lives until all child processes and publication have finished.
+    let cancel = Cancellation::register(id)?;
+    macro_rules! preparation {
+        ($operation:expr) => {
+            match $operation {
+                Ok(value) => value,
+                Err(error) => {
+                    if cancel.is_cancelled() {
+                        let confirmed = !error.contains("cleanup")
+                            && !error.contains("retained");
+                        return Ok(json!({"succeeded": false, "cleanup_confirmed": confirmed,
+                            "attempts": 0, "diagnostic": error}));
+                    }
+                    return Err(error);
+                }
+            }
+        };
+    }
+    let runtime = crate::runtime::runtime_records(application).into_iter()
+        .find(|record| record.engine == "anime4k" && record.available)
+        .ok_or("Anime4K runtime is unavailable")?;
+    let program = runtime.executable.to_str().ok_or("invalid Anime4K executable path")?;
+    static NEXT_WORK: AtomicU64 = AtomicU64::new(0);
+    let work = loop {
+        let path = Path::new(&job.directory).join(format!(
+            "attempt-{}-{}", std::process::id(), NEXT_WORK.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Anime4K staging: {error}")),
+        }
+    };
+    let inspection = preparation!(crate::image_media::run_in_scope(
+        ImageMediaRequest::Inspect { input_path: job.original.clone() }, application, &cancel,
+    ));
+    job.settings.preserve_alpha = inspection["alpha"].as_bool().ok_or("invalid alpha inspection")?;
+    for attempt in 0..2 {
+        if cancel.is_cancelled() {
+            return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
+                "attempts": 0, "diagnostic": "image job cancelled"}));
+        }
+        let directory = if attempt == 0 {
+            work.to_str().ok_or("invalid staging path")?.to_owned()
+        } else {
+            let path = work.join("alpha-retry");
+            std::fs::create_dir(&path).map_err(|e| format!("alpha retry staging: {e}"))?;
+            path.to_str().ok_or("invalid staging path")?.to_owned()
+        };
+        let prepared = preparation!(run_in_scope(Request::Prepare {
+            original: job.original.clone(), directory: directory.clone(),
+            preprocess: job.preprocess, alpha: job.alpha || attempt == 1,
+            scale: job.scale, custom: job.custom, denoise: job.denoise,
+        }, application, &cancel));
+        let source = field(&prepared, "source")?.to_owned();
+        let scale = prepared["scale"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("invalid image scale")?;
+        let custom = if prepared["custom"].as_bool().ok_or("invalid custom resolution")? {
+            Some([
+                prepared["width"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("invalid width")?,
+                prepared["height"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("invalid height")?,
+            ])
+        } else { None };
+        let scaled = Path::new(&directory).join("scaled.png").to_str().ok_or("invalid staging path")?.to_owned();
+        if job.allocate_gpu {
+            let device = preparation!(crate::waifu2x_gpu::allocate(id, 1, &cancel)).into_iter()
+                .next().ok_or("missing Anime4K GPU selection")?;
+            let platform_id = device.gpu.ok_or("missing Anime4K GPU platform")?
+                .parse::<u32>().map_err(|_| "invalid Anime4K GPU platform")?;
+            job.settings.gpu = Some(crate::anime4k_image::Gpu {
+                platform_id, device_id: device.tile,
+            });
+        }
+        let request = ImageRequest {
+            input_path: source.clone(), output_path: scaled.clone(),
+            scale: u32::try_from(scale).map_err(|_| "invalid image scale")?,
+            denoise: job.denoise, settings: job.settings, timeout_ms: job.timeout_ms,
+            retry_count: job.retry_count,
+        };
+        let stage = crate::anime4k_image::plan(&request)?;
+        let (result, attempts) = crate::anime4k_image::run_attempts(program, &runtime.directory, stage, &request, &cancel);
+        job.settings = request.settings;
+        if !result.succeeded() {
+            let confirmed = !result.diagnostic.contains("cleanup was not confirmed")
+                && !result.diagnostic.contains("cleanup unconfirmed")
+                && (!result.started || result.finished);
+            return Ok(json!({"succeeded": false, "cleanup_confirmed": confirmed,
+                "attempts": attempts, "diagnostic": result.diagnostic}));
+        }
+        let names = crate::file_naming::image_names(&source, &job.original, scale,
+            if custom.is_none() && job.denoise != -1 { Some(job.denoise) } else { None },
+            custom.map(|[width, height]| (width, height))).map_err(|e| e.to_string())?;
+        let output = field(&names, if custom.is_some() { "custom_output" } else { "output" })?.to_owned();
+        let input = if let Some([width, height]) = custom {
+            let resized = Path::new(&directory).join("resized.png").to_str().ok_or("invalid staging path")?.to_owned();
+            crate::image_media::run_in_scope(ImageMediaRequest::Resize {
+                input_path: scaled, output_path: resized.clone(),
+                width: u32::try_from(width).map_err(|_| "invalid width")?,
+                height: u32::try_from(height).map_err(|_| "invalid height")?,
+                aspect: job.aspect.clone(),
+            }, application, &cancel)?;
+            resized
+        } else { scaled };
+        let finished = crate::image_media::run_in_scope(ImageMediaRequest::PrepareOutput {
+            original_path: job.original.clone(), input_path: input, output_path: output,
+            format: job.format.clone(), quality: job.quality, auto_alpha: job.auto_alpha,
+            scale_label: job.scale_label.clone(),
+            denoise: if job.denoise == -1 { None } else { Some(job.denoise) },
+        }, application, &cancel)?;
+        let input = field(&finished, "input_path")?.to_owned();
+        let output = field(&finished, "output_path")?.to_owned();
+        if job.check_alpha && job.auto_alpha && attempt == 0 {
+            let alpha = crate::image_media::run_in_scope(ImageMediaRequest::CheckAlphaLoss {
+                original_path: job.original.clone(), output_path: input.clone(),
+            }, application, &cancel)?;
+            if alpha["alpha_lost"].as_bool().ok_or("invalid alpha inspection result")? { continue; }
+        }
+        crate::image_media::run_in_scope(ImageMediaRequest::Publish {
+            input_path: input, output_path: output.clone(), original_path: job.original.clone(),
+        }, application, &cancel)?;
+        return Ok(json!({"succeeded": true, "cleanup_confirmed": true,
+            "output_path": output, "alpha_reprocessed": attempt == 1}));
+    }
+    Err("alpha retry did not complete".into())
+}

@@ -452,13 +452,11 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
                                 .value(QStringLiteral("message"))
                                 .toString();
     }
-    if (stopObserved && result.success) {
+    if (stopObserved && cancelAccepted && result.success) {
         result.success = false;
-        result.diagnostic = cancelAccepted
-            ? QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")
-            : QStringLiteral("Image cancellation was not confirmed; the job reported success.");
+        result.diagnostic = QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.");
     }
-    else if (stopObserved && !cancelAccepted) {
+    else if (stopObserved && !cancelAccepted && !result.success) {
         result.diagnostic += QStringLiteral("; image cancellation was not confirmed.");
     }
     if (stopObserved && response.value(QStringLiteral("id")).toString() != requestId)
@@ -506,6 +504,45 @@ QJsonObject BackendClient::runCancellableImageRequest(QJsonObject request, int t
     }
 }
 
+QJsonObject BackendClient::runAnime4kStillBlocking(
+    QJsonObject request, int timeoutMs, const std::function<void(const QString &, quint64)> &poll) const
+{
+    const QString id = request.value(QStringLiteral("id")).toString();
+    quint64 generation = anime4kRetryGeneration.load();
+    quint64 cycle = 0;
+    qint64 remaining = qMax(0, request.value(QStringLiteral("retry_count")).toInt()) + qint64(1);
+    for (;;) {
+        request.insert(QStringLiteral("retry_count"), int(qMin<qint64>(remaining - 1, std::numeric_limits<int>::max())));
+        bool observed = false, accepted = false;
+        QJsonObject response = CancellableRequest::run(this, request, timeoutMs, id,
+            [this, generation] { return imageJobsStopped.load() || anime4kRetryGeneration.load() != generation; },
+            &observed, &accepted, [&] { if (poll) poll(id, cycle); });
+        const quint64 next = anime4kRetryGeneration.load();
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        const bool confirmed = response.value(QStringLiteral("id")).toString() == id
+            && response.value(QStringLiteral("ok")).toBool()
+            && response.value(QStringLiteral("event")).toString() == QStringLiteral("anime4k_still_result")
+            && data.value(QStringLiteral("cleanup_confirmed")).toBool()
+            && data.value(QStringLiteral("attempts")).isDouble();
+        if (observed && accepted && !imageJobsStopped.load() && next != generation
+            && confirmed && !data.value(QStringLiteral("succeeded")).toBool()) {
+            remaining = qBound<qint64>(1, remaining - data.value(QStringLiteral("attempts")).toInt()
+                + qint64(qMin<quint64>(next - generation, quint64(std::numeric_limits<int>::max()))),
+                std::numeric_limits<int>::max());
+            generation = next;
+            ++cycle;
+            continue;
+        }
+        if (observed && accepted && response.value(QStringLiteral("ok")).toBool()
+            && data.value(QStringLiteral("succeeded")).toBool()) {
+            response.insert(QStringLiteral("ok"), false);
+            response.insert(QStringLiteral("data"), QJsonObject{{QStringLiteral("message"),
+                QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")}});
+        }
+        return response;
+    }
+}
+
 QJsonObject BackendClient::runWaifuImageBlocking(
     QJsonObject request, int timeoutMs, const std::function<void(const QString &)> &poll) const
 {
@@ -518,11 +555,16 @@ QJsonObject BackendClient::runWaifuImageBlocking(
     QJsonObject response = CancellableRequest::run(
         this, request, timeoutMs, id, [this] { return imageJobsStopped.load(); },
         &stopObserved, &cancelAccepted, [&] { if (poll) poll(id); });
-    if (stopObserved && response.value(QStringLiteral("ok")).toBool()) {
+    const QJsonObject result = response.value(QStringLiteral("data")).toObject();
+    const bool reportedSuccess = result.value(QStringLiteral("succeeded")).toBool()
+        || (response.value(QStringLiteral("event")).toString() == QStringLiteral("realesrgan_still_result")
+            && !result.value(QStringLiteral("output_path")).toString().isEmpty());
+    if (stopObserved && cancelAccepted
+        && response.value(QStringLiteral("ok")).toBool()
+        && reportedSuccess) {
         response.insert(QStringLiteral("ok"), false);
         response.insert(QStringLiteral("data"), QJsonObject{{QStringLiteral("message"),
-            cancelAccepted ? QStringLiteral("Cancellation was accepted but the image job reported success.")
-                           : QStringLiteral("Image cancellation was not confirmed.")}});
+            QStringLiteral("Cancellation was accepted but the image job reported success; outcome is unconfirmed.")}});
     }
     return response;
 }
@@ -626,13 +668,11 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
                                 .value(QStringLiteral("message"))
                                 .toString();
     }
-    if (stopObserved && result.success) {
+    if (stopObserved && cancelAccepted && result.success) {
         result.success = false;
-        result.diagnostic = cancelAccepted
-            ? QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")
-            : QStringLiteral("Image cancellation was not confirmed; the job reported success.");
+        result.diagnostic = QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.");
     }
-    else if (stopObserved && !cancelAccepted) {
+    else if (stopObserved && !cancelAccepted && !result.success) {
         result.diagnostic += QStringLiteral("; image cancellation was not confirmed.");
     }
     if (stopObserved && response.value(QStringLiteral("id")).toString() != requestId)

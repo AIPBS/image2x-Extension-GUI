@@ -123,6 +123,8 @@ public:
                                            bool *stopObserved, bool *cancelAccepted) const;
     QJsonObject runWaifuImageBlocking(QJsonObject request, int timeoutMs,
                                       const std::function<void(const QString &)> &poll) const;
+    QJsonObject runAnime4kStillBlocking(QJsonObject request, int timeoutMs,
+                                       const std::function<void(const QString &, quint64)> &poll) const;
     BackendProcessResult runFramesBlocking(const QString &model,
                                           const QString &inputPath,
                                           const QString &outputPath,

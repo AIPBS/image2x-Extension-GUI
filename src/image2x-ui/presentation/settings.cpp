@@ -135,6 +135,8 @@ int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
     configIniWrite->setValue("/settings/TTAConverter", ui->checkBox_TTA_converter->isChecked());
     configIniWrite->setValue("/settings/TTA_SRMD", ui->checkBox_TTA_srmd->isChecked());
     configIniWrite->setValue("/settings/TileSize_SRMD", ui->spinBox_TileSize_srmd->value());
+    configIniWrite->setValue("/settings/TTA_RealCUGAN", ui->checkBox_TTA_RealCUGAN->isChecked());
+    configIniWrite->setValue("/settings/TileSize_RealCUGAN", ui->spinBox_TileSize_RealCUGAN->value());
     configIniWrite->setValue("/settings/Version_Waifu2xNCNNVulkan", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex());
     //===
     configIniWrite->setValue("/settings/TTA_Waifu2xCaffe", ui->checkBox_TTA_Waifu2xCaffe->isChecked());
@@ -425,6 +427,8 @@ int MainWindow::Settings_Read_Apply()
     ui->checkBox_TTA_converter->setChecked(Settings_Read_value("settings/TTAConverter").toBool());
     ui->checkBox_TTA_srmd->setChecked(Settings_Read_value("settings/TTA_SRMD").toBool());
     ui->spinBox_TileSize_srmd->setValue(Settings_Read_value("settings/TileSize_SRMD").toInt());
+    ui->checkBox_TTA_RealCUGAN->setChecked(Settings_Read_value("settings/TTA_RealCUGAN").toBool());
+    ui->spinBox_TileSize_RealCUGAN->setValue(Settings_Read_value("settings/TileSize_RealCUGAN").toInt());
     ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(Settings_Read_value("settings/Version_Waifu2xNCNNVulkan").toInt());
     //===
     ui->checkBox_TTA_RealsrNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_TTA_RealsrNCNNVulkan").toBool());

@@ -19,10 +19,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include <QJsonArray>
-#include <QTemporaryFile>
-#endif
 /*
 初始化tableview
 */
@@ -294,90 +291,42 @@ void MainWindow::Table_video_CustRes_Cancel_rowNumInt(int rowNum)
 }
 
 
-void MainWindow::Table_ChangeAllStatusToWaiting()
+bool MainWindow::Table_ChangeAllStatusToWaiting()
 {
-#ifdef PLATFORM_LINUX
+    // Keep the queue stable until the backend decision is applied to every model.
     QMutexLocker locker(&QMutex_Table_ChangeAllStatusToWaiting);
     const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
+    QJsonArray statuses;
+    for (QStandardItemModel *model : models)
+        for (int row = 0; row < model->rowCount(); ++row)
+            statuses.append(model->index(row, 1).data().toString());
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_waiting")},
+        {QStringLiteral("id"), QStringLiteral("queue-reset")},
+        {QStringLiteral("statuses"), statuses},
+        {QStringLiteral("reprocess_finished"), ui->checkBox_ReProcFinFiles->isChecked()}
+    }, 30000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    const QJsonArray reset = data.value(QStringLiteral("statuses")).toArray();
+    if (!response.value(QStringLiteral("ok")).toBool() || reset.size() != statuses.size())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to reset file queue: ")
+            + data.value(QStringLiteral("message")).toString());
+        return false;
+    }
+    for (const QJsonValue &status : reset)
+        if (!status.isString())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to reset file queue: invalid response."));
+            return false;
+        }
     ui_tableViews_setUpdatesEnabled(false);
     int index = 0;
     for (QStandardItemModel *model : models)
         for (int row = 0; row < model->rowCount(); ++row)
-            model->setItem(row, 1, new QStandardItem(queueResetStatuses.at(index++).toString()));
+            model->setItem(row, 1, new QStandardItem(reset.at(index++).toString()));
     ui_tableViews_setUpdatesEnabled(true);
-#else
-    QMutex_Table_ChangeAllStatusToWaiting.lock();
-    ui_tableViews_setUpdatesEnabled(false);
-    bool ReProcFinFiles = ui->checkBox_ReProcFinFiles->isChecked();
-    int rowNum = Table_model_image->rowCount();
-    for (int i = 0; i < rowNum; i++)
-    {
-        QAbstractItemModel *modessl = Table_model_image;
-        QModelIndex indextemp = modessl->index(i, 1);
-        QVariant datatemp = modessl->data(indextemp);
-        QString status = datatemp.toString();
-        if(ReProcFinFiles)
-        {
-            if(status != "Finished, original file deleted")
-            {
-                Table_model_image->setItem(i, 1, new QStandardItem("Waiting"));
-            }
-        }
-        else
-        {
-            if(status != "Finished, original file deleted" && status != "Finished")
-            {
-                Table_model_image->setItem(i, 1, new QStandardItem("Waiting"));
-            }
-        }
-    }
-    rowNum = Table_model_gif->rowCount();
-    for (int i = 0; i < rowNum; i++)
-    {
-        QAbstractItemModel *modessl = Table_model_gif;
-        QModelIndex indextemp = modessl->index(i, 1);
-        QVariant datatemp = modessl->data(indextemp);
-        QString status = datatemp.toString();
-        if(ReProcFinFiles)
-        {
-            if(status != "Finished, original file deleted")
-            {
-                Table_model_gif->setItem(i, 1, new QStandardItem("Waiting"));
-            }
-        }
-        else
-        {
-            if(status != "Finished, original file deleted" && status != "Finished")
-            {
-                Table_model_gif->setItem(i, 1, new QStandardItem("Waiting"));
-            }
-        }
-    }
-    rowNum = Table_model_video->rowCount();
-    for (int i = 0; i < rowNum; i++)
-    {
-        QAbstractItemModel *modessl = Table_model_video;
-        QModelIndex indextemp = modessl->index(i, 1);
-        QVariant datatemp = modessl->data(indextemp);
-        QString status = datatemp.toString();
-        if(ReProcFinFiles)
-        {
-            if(status != "Finished, original file deleted")
-            {
-                Table_model_video->setItem(i, 1, new QStandardItem("Waiting"));
-            }
-        }
-        else
-        {
-            if(status != "Finished, original file deleted" && status != "Finished")
-            {
-                Table_model_video->setItem(i, 1, new QStandardItem("Waiting"));
-            }
-        }
-    }
-    ui_tableViews_setUpdatesEnabled(true);
-    QMutex_Table_ChangeAllStatusToWaiting.unlock();
-#endif
+    return true;
 }
 
 void MainWindow::Table_Clear()
@@ -437,7 +386,6 @@ QMap<QString, QString> MainWindow::Table_Read_status_fullpath(QStandardItemModel
 //保存当前文件列表
 int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
 {
-#ifdef PLATFORM_LINUX
     const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
     QJsonArray tables;
     for (QStandardItemModel *model : models)
@@ -480,123 +428,6 @@ int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
         return 1;
     }
     return 0;
-#else
-    QFile::remove(Table_FileList_ini);
-    //=================
-    QSettings *configIniWrite = new QSettings(Table_FileList_ini, QSettings::IniFormat);
-    //================= 添加警告 =========================
-    configIniWrite->setValue("/Warning/EN", "Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.");
-    //================= 存储table_image =========================
-    configIniWrite->setValue("/table_image/rowCount", Table_model_image->rowCount());
-    for(int i=0; i<Table_model_image->rowCount(); i++)
-    {
-        QAbstractItemModel *modessl = Table_model_image;
-        //===
-        QModelIndex indextemp = modessl->index(i, 0);
-        QVariant datatemp = modessl->data(indextemp);
-        QString FileName = datatemp.toString();
-        configIniWrite->setValue("/table_image/"+QString::number(i,10)+"_FileName", FileName);
-        //===
-        indextemp = modessl->index(i, 1);
-        datatemp = modessl->data(indextemp);
-        QString status = datatemp.toString();
-        configIniWrite->setValue("/table_image/"+QString::number(i,10)+"_status", status);
-        //===
-        indextemp = modessl->index(i, 2);
-        datatemp = modessl->data(indextemp);
-        QString fullPath = datatemp.toString();
-        configIniWrite->setValue("/table_image/"+QString::number(i,10)+"_fullPath", fullPath);
-        //===
-        indextemp = modessl->index(i, 3);
-        datatemp = modessl->data(indextemp);
-        QString CustRes_str = datatemp.toString();
-        configIniWrite->setValue("/table_image/"+QString::number(i,10)+"_CustRes_str", CustRes_str);
-        if(CustRes_str!="")
-        {
-            QMap<QString, QString> ResMap = CustRes_getResMap(fullPath);
-            if(!ResMap.isEmpty())
-            {
-                configIniWrite->setValue("/table_image/"+QString::number(i,10)+"_CustRes_height", ResMap["height"]);
-                configIniWrite->setValue("/table_image/"+QString::number(i,10)+"_CustRes_width", ResMap["width"]);
-            }
-        }
-    }
-    //================= 存储table_gif =========================
-    configIniWrite->setValue("/table_gif/rowCount", Table_model_gif->rowCount());
-    for(int i=0; i<Table_model_gif->rowCount(); i++)
-    {
-        QAbstractItemModel *modessl = Table_model_gif;
-        //===
-        QModelIndex indextemp = modessl->index(i, 0);
-        QVariant datatemp = modessl->data(indextemp);
-        QString FileName = datatemp.toString();
-        configIniWrite->setValue("/table_gif/"+QString::number(i,10)+"_FileName", FileName);
-        //===
-        indextemp = modessl->index(i, 1);
-        datatemp = modessl->data(indextemp);
-        QString status = datatemp.toString();
-        configIniWrite->setValue("/table_gif/"+QString::number(i,10)+"_status", status);
-        //===
-        indextemp = modessl->index(i, 2);
-        datatemp = modessl->data(indextemp);
-        QString fullPath = datatemp.toString();
-        configIniWrite->setValue("/table_gif/"+QString::number(i,10)+"_fullPath", fullPath);
-        //===
-        indextemp = modessl->index(i, 3);
-        datatemp = modessl->data(indextemp);
-        QString CustRes_str = datatemp.toString();
-        configIniWrite->setValue("/table_gif/"+QString::number(i,10)+"_CustRes_str", CustRes_str);
-        if(CustRes_str!="")
-        {
-            QMap<QString, QString> ResMap = CustRes_getResMap(fullPath);
-            if(!ResMap.isEmpty())
-            {
-                configIniWrite->setValue("/table_gif/"+QString::number(i,10)+"_CustRes_height", ResMap["height"]);
-                configIniWrite->setValue("/table_gif/"+QString::number(i,10)+"_CustRes_width", ResMap["width"]);
-            }
-        }
-    }
-    //================= 存储table_video =========================
-    configIniWrite->setValue("/table_video/rowCount", Table_model_video->rowCount());
-    for(int i=0; i<Table_model_video->rowCount(); i++)
-    {
-        QAbstractItemModel *modessl = Table_model_video;
-        //===
-        QModelIndex indextemp = modessl->index(i, 0);
-        QVariant datatemp = modessl->data(indextemp);
-        QString FileName = datatemp.toString();
-        configIniWrite->setValue("/table_video/"+QString::number(i,10)+"_FileName", FileName);
-        //===
-        indextemp = modessl->index(i, 1);
-        datatemp = modessl->data(indextemp);
-        QString status = datatemp.toString();
-        configIniWrite->setValue("/table_video/"+QString::number(i,10)+"_status", status);
-        //===
-        indextemp = modessl->index(i, 2);
-        datatemp = modessl->data(indextemp);
-        QString fullPath = datatemp.toString();
-        configIniWrite->setValue("/table_video/"+QString::number(i,10)+"_fullPath", fullPath);
-        //===
-        indextemp = modessl->index(i, 3);
-        datatemp = modessl->data(indextemp);
-        QString CustRes_str = datatemp.toString();
-        configIniWrite->setValue("/table_video/"+QString::number(i,10)+"_CustRes_str", CustRes_str);
-        if(CustRes_str!="")
-        {
-            QMap<QString, QString> ResMap = CustRes_getResMap(fullPath);
-            if(!ResMap.isEmpty())
-            {
-                configIniWrite->setValue("/table_video/"+QString::number(i,10)+"_CustRes_height", ResMap["height"]);
-                configIniWrite->setValue("/table_video/"+QString::number(i,10)+"_CustRes_width", ResMap["width"]);
-            }
-        }
-    }
-    configIniWrite->sync();
-    const bool serializedOk = configIniWrite->status() == QSettings::NoError;
-    delete configIniWrite;
-    if (!serializedOk) return 1;
-    return 0;
-#endif
 }
 void MainWindow::on_pushButton_SaveFileList_clicked()
 {
@@ -697,7 +528,6 @@ int MainWindow::Table_Save_Current_Table_Filelist_Finished()
 }
 int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("storage")},
         {QStringLiteral("id"), QStringLiteral("load-queue")},
@@ -714,29 +544,10 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
         return 1;
     }
     const QJsonArray rows = metadata.value(QStringLiteral("rows")).toArray();
-#else
-    if(!QFile::exists(Table_FileList_ini))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Cannot find the saved Files List!"));
-        emit Send_Table_Read_Saved_Table_Filelist_Finished(Table_FileList_ini);
-        return 0;
-    }
-    //=================
-    QSettings *configIniRead = new QSettings(Table_FileList_ini, QSettings::IniFormat);
-    //====================
-    int rowCount_image = configIniRead->value("/table_image/rowCount").toInt();
-    int rowCount_gif = configIniRead->value("/table_gif/rowCount").toInt();
-    int rowCount_video = configIniRead->value("/table_video/rowCount").toInt();
-#endif
     //==========
-#ifdef PLATFORM_LINUX
     Progressbar_MaxVal = rows.size();
-#else
-    Progressbar_MaxVal = rowCount_image + rowCount_gif + rowCount_video;
-#endif
 
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-#ifdef PLATFORM_LINUX
     for (const QJsonValue &value : rows)
     {
         const QJsonObject row = value.toObject();
@@ -771,123 +582,6 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
         }
         emit Send_progressbar_Add();
     }
-#else
-    //========= 加载image ========
-    for(int i=0; i<rowCount_image; i++)
-    {
-        //===========
-        QString FileName =configIniRead->value("/table_image/"+QString::number(i,10)+"_FileName").toString();
-        QString status =configIniRead->value("/table_image/"+QString::number(i,10)+"_status").toString();
-        QString fullPath =configIniRead->value("/table_image/"+QString::number(i,10)+"_fullPath").toString();
-        QString CustRes_str =configIniRead->value("/table_image/"+QString::number(i,10)+"_CustRes_str").toString();
-        //================
-        mutex_Table_insert_finished.lock();
-        Table_insert_finished=false;
-        mutex_Table_insert_finished.unlock();
-        emit Send_Table_image_insert_fileName_fullPath(FileName,fullPath);
-        while(!Table_insert_finished)
-        {
-            Delay_msec_sleep(10);
-        }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(i,status);
-        if(status=="Failed")
-        {
-            emit Send_TextBrowser_NewMessage(tr("[Failed]--[")+fullPath+"]");
-        }
-        //===============
-        if(CustRes_str!="")
-        {
-            QString CustRes_height =configIniRead->value("/table_image/"+QString::number(i,10)+"_CustRes_height").toString();
-            QString CustRes_width =configIniRead->value("/table_image/"+QString::number(i,10)+"_CustRes_width").toString();
-            emit Send_Table_image_CustRes_rowNumInt_HeightQString_WidthQString(i,CustRes_height,CustRes_width);
-            QMap<QString, QString> res_map;
-            res_map["fullpath"] = fullPath;
-            res_map["height"] = CustRes_height;
-            res_map["width"] = CustRes_width;
-            Custom_resolution_list.append(res_map);
-        }
-        emit Send_progressbar_Add();
-        //Delay_msec_sleep(100);
-    }
-    //========= 加载gif ========
-    for(int i=0; i<rowCount_gif; i++)
-    {
-        //===========
-        QString FileName =configIniRead->value("/table_gif/"+QString::number(i,10)+"_FileName").toString();
-        QString status =configIniRead->value("/table_gif/"+QString::number(i,10)+"_status").toString();
-        QString fullPath =configIniRead->value("/table_gif/"+QString::number(i,10)+"_fullPath").toString();
-        QString CustRes_str =configIniRead->value("/table_gif/"+QString::number(i,10)+"_CustRes_str").toString();
-        //================
-        mutex_Table_insert_finished.lock();
-        Table_insert_finished=false;
-        mutex_Table_insert_finished.unlock();
-        emit Send_Table_gif_insert_fileName_fullPath(FileName,fullPath);
-        while(!Table_insert_finished)
-        {
-            Delay_msec_sleep(10);
-        }
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(i,status);
-        if(status=="Failed")
-        {
-            emit Send_TextBrowser_NewMessage(tr("[Failed]--[")+fullPath+"]");
-        }
-        //===============
-        if(CustRes_str!="")
-        {
-            QString CustRes_height =configIniRead->value("/table_gif/"+QString::number(i,10)+"_CustRes_height").toString();
-            QString CustRes_width =configIniRead->value("/table_gif/"+QString::number(i,10)+"_CustRes_width").toString();
-            emit Send_Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(i,CustRes_height,CustRes_width);
-            QMap<QString, QString> res_map;
-            res_map["fullpath"] = fullPath;
-            res_map["height"] = CustRes_height;
-            res_map["width"] = CustRes_width;
-            Custom_resolution_list.append(res_map);
-        }
-        emit Send_progressbar_Add();
-        //Delay_msec_sleep(100);
-    }
-    //========= 加载video ========
-    for(int i=0; i<rowCount_video; i++)
-    {
-        //===========
-        QString FileName =configIniRead->value("/table_video/"+QString::number(i,10)+"_FileName").toString();
-        QString status =configIniRead->value("/table_video/"+QString::number(i,10)+"_status").toString();
-        QString fullPath =configIniRead->value("/table_video/"+QString::number(i,10)+"_fullPath").toString();
-        QString CustRes_str =configIniRead->value("/table_video/"+QString::number(i,10)+"_CustRes_str").toString();
-        //================
-        mutex_Table_insert_finished.lock();
-        Table_insert_finished=false;
-        mutex_Table_insert_finished.unlock();
-        emit Send_Table_video_insert_fileName_fullPath(FileName,fullPath);
-        while(!Table_insert_finished)
-        {
-            Delay_msec_sleep(10);
-        }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(i,status);
-        if(status=="Failed")
-        {
-            emit Send_TextBrowser_NewMessage(tr("[Failed]--[")+fullPath+"]");
-        }
-        //===============
-        if(CustRes_str!="")
-        {
-            QString CustRes_height =configIniRead->value("/table_video/"+QString::number(i,10)+"_CustRes_height").toString();
-            QString CustRes_width =configIniRead->value("/table_video/"+QString::number(i,10)+"_CustRes_width").toString();
-            emit Send_Table_video_CustRes_rowNumInt_HeightQString_WidthQString(i,CustRes_height,CustRes_width);
-            QMap<QString, QString> res_map;
-            res_map["fullpath"] = fullPath;
-            res_map["height"] = CustRes_height;
-            res_map["width"] = CustRes_width;
-            Custom_resolution_list.append(res_map);
-        }
-        emit Send_progressbar_Add();
-        //Delay_msec_sleep(100);
-    }
-    //====================
-#endif
-#ifndef PLATFORM_LINUX
-    delete configIniRead;
-#endif
     emit Send_Table_Read_Saved_Table_Filelist_Finished(Table_FileList_ini);
     return 0;
 }
@@ -905,44 +599,26 @@ int MainWindow::Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_
     ui->pushButton_ReadFileList->setEnabled(1);
     ui->pushButton_SaveFileList->setEnabled(1);
     ui->pushButton_BrowserFile->setEnabled(1);
-#ifdef PLATFORM_LINUX
     if(Table_FileList_ini.isEmpty())
-#else
-    if(!QFile::exists(Table_FileList_ini))
-#endif
     {
         return 0;
     }
     //=================
-#ifdef PLATFORM_LINUX
     int rowCount_image = Table_model_image->rowCount();
     int rowCount_gif = Table_model_gif->rowCount();
     int rowCount_video = Table_model_video->rowCount();
-#else
-    QSettings *configIniRead = new QSettings(Table_FileList_ini, QSettings::IniFormat);
-    //====================
-    //========= image ========
-    int rowCount_image = configIniRead->value("/table_image/rowCount").toInt();
-#endif
     if(rowCount_image>0)
     {
         ui->label_DropFile->setVisible(0);//隐藏文件投放label
         ui->tableView_image->setVisible(1);
     }
     //========= gif ========
-#ifndef PLATFORM_LINUX
-    int rowCount_gif = configIniRead->value("/table_gif/rowCount").toInt();
-#endif
     if(rowCount_gif>0)
     {
         ui->label_DropFile->setVisible(0);//隐藏文件投放label
         ui->tableView_gif->setVisible(1);
     }
     //========= video ========
-#ifndef PLATFORM_LINUX
-    int rowCount_video = configIniRead->value("/table_video/rowCount").toInt();
-    delete configIniRead;
-#endif
     if(rowCount_video>0)
     {
         ui->label_DropFile->setVisible(0);//隐藏文件投放label

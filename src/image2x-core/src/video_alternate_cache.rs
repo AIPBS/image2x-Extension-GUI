@@ -1,0 +1,104 @@
+//! Persistent independent segment caches when legacy settings differ.
+
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::video_progress::VideoConfig;
+use crate::video_segment_scale::Request;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+fn text(path: &Path) -> Result<String, String> {
+    path.to_str().map(str::to_owned).ok_or_else(|| "video cache path is not UTF-8".into())
+}
+
+fn request(original: &Request, root: &Path) -> Result<Request, String> {
+    let config = &original.config;
+    let clips = root.join("clips");
+    Ok(Request {
+        config: VideoConfig {
+            path: text(&root.join("video.ini"))?,
+            scale_ratio: config.scale_ratio, denoise_level: config.denoise_level,
+            custom_enabled: config.custom_enabled, custom_height: config.custom_height,
+            custom_width: config.custom_width, engine: config.engine.clone(), segmented: true,
+            clips_path: text(&clips)?, clips_name: "clips".into(),
+            interpolation: config.interpolation, fps_multiple: config.fps_multiple,
+        },
+        duration: original.duration,
+        segment_duration: original.segment_duration,
+        split_frames: root.join("frames"),
+        scaled_frames: root.join("frames").join("scaled"),
+    })
+}
+
+/// Select or exclusively reserve a persistent private cache. The identity must
+/// cover the source and every selected setting absent from the legacy INI.
+pub(crate) fn select(original: &Request, identity: &str) -> Result<Request, String> {
+    if identity.is_empty() { return Err("independent video cache identity is empty".into()); }
+    let old = Path::new(&original.config.path);
+    let parent = old.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|e| format!("video cache directory: {e}"))?;
+    let old_path = parent.join(old.file_name().ok_or("video checkpoint filename is missing")?);
+    let filename = old.file_name().and_then(|s| s.to_str()).ok_or("video checkpoint filename is not UTF-8")?;
+    let prefix = format!(".{filename}.image2x-video-");
+    let config = &original.config;
+    let marker = serde_json::to_vec(&serde_json::json!({
+        "checkpoint": text(&old_path)?, "identity": identity, "engine": config.engine,
+        "scale": config.scale_ratio, "denoise": config.denoise_level,
+        "custom": config.custom_enabled, "width": config.custom_width, "height": config.custom_height,
+        "interpolation": config.interpolation, "fps_multiple": config.fps_multiple,
+        "duration": original.duration,
+    })).map_err(|e| format!("video cache identity: {e}"))?;
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(&parent).map_err(|e| format!("video cache search: {e}"))? {
+        let entry = entry.map_err(|e| format!("video cache search: {e}"))?;
+        if !entry.file_name().to_string_lossy().starts_with(&prefix)
+            || !entry.file_type().map_err(|e| format!("video cache search: {e}"))?.is_dir()
+        { continue; }
+        let root = entry.path();
+        match fs::symlink_metadata(root.join(".image2x-untrusted")) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("video cache trust marker: {error}")),
+        }
+        let marker_path = root.join("identity.json");
+        let metadata = match fs::symlink_metadata(&marker_path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("video cache identity: {error}")),
+        };
+        if metadata.len() == marker.len() as u64
+            && fs::read(&marker_path).map_err(|e| format!("video cache identity: {e}"))? == marker
+        {
+            candidates.push(root);
+        }
+    }
+    candidates.sort();
+    if let Some(root) = candidates.into_iter().next() { return request(original, &root); }
+    for _ in 0..128 {
+        let root = parent.join(format!("{prefix}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        match builder.create(&root) {
+            Ok(()) => {
+                let result = (|| {
+                    let mut file = OpenOptions::new().write(true).create_new(true).open(root.join("identity.json"))
+                        .map_err(|e| format!("video cache identity: {e}"))?;
+                    file.write_all(&marker).map_err(|e| format!("video cache identity: {e}"))?;
+                    file.flush().map_err(|e| format!("video cache identity: {e}"))?;
+                    request(original, &root)
+                })();
+                return result.map_err(|error| format!("{error}; cache retained at {}", root.display()));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("reserve independent video cache: {error}")),
+        }
+    }
+    Err("unable to reserve independent video cache".into())
+}

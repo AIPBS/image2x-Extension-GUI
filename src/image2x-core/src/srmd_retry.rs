@@ -40,3 +40,14 @@ pub(crate) fn force_all() -> Result<usize, String> {
     for generation in active.values() { generation.fetch_add(1, Ordering::AcqRel); }
     Ok(active.len())
 }
+
+pub(crate) fn force_job(id: &str) -> Result<bool, String> {
+    let active = ACTIVE.get_or_init(Default::default).lock()
+        .map_err(|_| "SRMD retry registry is poisoned")?;
+    if let Some(generation) = active.get(id) {
+        generation.fetch_add(1, Ordering::AcqRel);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}

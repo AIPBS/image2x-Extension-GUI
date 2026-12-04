@@ -50,20 +50,82 @@ pub struct FrameJob {
 /// Settings for one Real-CUGAN GIF request.
 #[derive(Debug, Deserialize)]
 pub struct GifRequest {
+    #[serde(default)]
+    pub gpu_on_demand: bool,
     pub input_path: String,
+    #[serde(default = "default_gif_engine")]
+    pub engine: String,
+    #[serde(default)]
     pub output_path: String,
+    #[serde(default)]
     pub scale: u32,
+    #[serde(default)]
     pub always_use_2x: bool,
     pub denoise: i32,
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
     pub options: Vec<String>,
+    #[serde(default)]
     pub resize_mode: String,
+    #[serde(default)]
     pub width: u32,
+    #[serde(default)]
     pub height: u32,
     pub disable_resize: bool,
     pub optimize: bool,
     pub retry_count: u32,
     pub timeout_ms: u64,
+    #[serde(default)]
+    pub engine_settings: Option<GifEngineSettings>,
+    #[serde(default)]
+    pub requested_scale: Option<f64>,
+    #[serde(default)]
+    pub custom_width: Option<u32>,
+    #[serde(default)]
+    pub custom_height: Option<u32>,
+    #[serde(default)]
+    pub aspect: Option<String>,
+    #[serde(default)]
+    pub finish: Option<GifFinish>,
+    #[serde(flatten)]
+    pub disposition: GifFinish,
+}
+
+/// Engine settings supplied by the animation presentation layer.
+#[derive(Debug, Deserialize)]
+pub struct GifEngineSettings {
+    pub model: String,
+    pub gpu: Option<String>,
+    pub tile: u32,
+    pub threads: String,
+    pub tta: bool,
+    pub gpu_on_demand: bool,
+    pub always_use_2x: bool,
+}
+
+impl GifRequest {
+    pub(crate) fn uses_gpu_exchange(&self) -> bool {
+        self.engine_settings.as_ref().map_or(self.gpu_on_demand, |settings| settings.gpu_on_demand)
+    }
+}
+
+fn default_gif_engine() -> String {
+    "realcugan-ncnn-vulkan".to_owned()
+}
+
+/// Optional durable completion policy for a whole GIF job.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GifFinish {
+    pub delete_original: bool,
+    pub replace_original: bool,
+    pub trash_original: bool,
+    pub trash_replaced: bool,
+    pub output_directory: Option<String>,
+    pub keep_name: bool,
+    pub keep_parent: bool,
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -346,6 +408,19 @@ pub enum Request {
         #[serde(flatten)]
         job: GifRequest,
     },
+    ProcessApng {
+        id: String,
+        #[serde(flatten)]
+        job: GifRequest,
+    },
+    ApngProgress {
+        id: String,
+        target_id: String,
+    },
+    GifProgress {
+        id: String,
+        target_id: String,
+    },
     CancelFrames {
         id: String,
         target_id: String,
@@ -406,6 +481,10 @@ pub enum Request {
     },
     WaifuForceRetry {
         id: String,
+    },
+    AnimationForceRetry {
+        id: String,
+        job_id: String,
     },
     RealesrganForceRetry {
         id: String,

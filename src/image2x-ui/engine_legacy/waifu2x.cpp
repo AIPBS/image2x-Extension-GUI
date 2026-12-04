@@ -22,6 +22,7 @@
 #include "ui_mainwindow.h"
 #include <QUuid>
 #ifdef PLATFORM_LINUX
+#include "gif_engine_settings.h"
 #include <QImageReader>
 #include <memory>
 
@@ -658,6 +659,23 @@ int MainWindow::Waifu2xMainThread()
             }
             if(*animated)
             {
+#ifdef PLATFORM_LINUX
+                const QJsonObject animationSettings = GifEngineSettings::read(ui);
+                const QString animationEngine = animationSettings.value("engine").toString();
+                const QString animationModel = animationSettings.value("model").toString();
+                if (animationEngine.isEmpty() || !backendClient->hasCapability(QStringLiteral("process_apng"))
+                    || !backendClient->runtimeAvailable(animationEngine)
+                    || (animationEngine != "realcugan-ncnn-vulkan"
+                        && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(animationModel))))
+                {
+                    emit Send_TextBrowser_NewMessage(tr("The selected APNG backend, runtime or model is unavailable: %1 / %2")
+                        .arg(animationEngine, animationModel));
+                    bool proceed = false;
+                    if (!preflight(0, currentRowNumber, "failed", QString(), &proceed))
+                    { abortQueue(); return 0; }
+                    continue;
+                }
+#endif
                 //等待其他线程结束
 #ifdef PLATFORM_LINUX
                 if (!waitForSlots(QStringLiteral("drain"), 0))
@@ -846,10 +864,12 @@ int MainWindow::Waifu2xMainThread()
     isForceRetryEnabled=false;
     if(rowCount_gif>0)
     {
+#ifndef PLATFORM_LINUX
         double ScaleRatio_Gif = ui->doubleSpinBox_ScaleRatio_gif->value();
         bool isDoubleGifScaleRatio = (ScaleRatio_Gif != (int)ScaleRatio_Gif);
         //=====
         int GIFEngine = ui->comboBox_Engine_GIF->currentIndex();
+#endif
 #ifdef PLATFORM_LINUX
         while (true)
         {
@@ -966,10 +986,8 @@ int MainWindow::Waifu2xMainThread()
             }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
             bool isNeedRemoveFromCustResList = false;
+#ifndef PLATFORM_LINUX
             if(isDoubleGifScaleRatio
-#ifdef PLATFORM_LINUX
-                && GIFEngine != 8
-#endif
                 )
             {
                 const auto prepared = Gif_DoubleScaleRatioPrep(currentRowNumber);
@@ -987,6 +1005,7 @@ int MainWindow::Waifu2xMainThread()
                 }
                 isNeedRemoveFromCustResList = *prepared;
             }
+#endif
             //=========
 #ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("begin_exclusive"), 1, currentRowNumber))
@@ -1000,6 +1019,9 @@ int MainWindow::Waifu2xMainThread()
             mutex_ThreadNumRunning.unlock();
             //=========
             //是GIF
+#ifdef PLATFORM_LINUX
+            RealCUGAN_NCNN_Vulkan_GIF(currentRowNumber);
+#else
             switch(GIFEngine)
             {
                 case 0:
@@ -1037,12 +1059,8 @@ int MainWindow::Waifu2xMainThread()
                         SRMD_CUDA_GIF(currentRowNumber);
                         break;
                     }
-#ifdef PLATFORM_LINUX
-                case 8:
-                    RealCUGAN_NCNN_Vulkan_GIF(currentRowNumber);
-                    break;
-#endif
             }
+#endif
             //========
             const bool temporaryRemoved = !isNeedRemoveFromCustResList || Gif_RemoveFromCustResList(currentRowNumber);
 #ifndef PLATFORM_LINUX

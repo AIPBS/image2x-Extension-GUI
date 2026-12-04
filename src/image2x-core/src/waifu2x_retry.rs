@@ -61,3 +61,20 @@ pub(crate) fn force_for(engine: &str) -> Result<usize, String> {
     }
     Ok(count)
 }
+
+pub(crate) fn force_job(id: &str) -> Result<bool, String> {
+    if !id.starts_with("gif-") && !id.starts_with("apng-") {
+        return Ok(false);
+    }
+    Ok(crate::frame_cancel::while_active(id, || {
+        let active = ACTIVE.get_or_init(Default::default).lock()
+            .map_err(|_| "waifu retry registry is poisoned")?;
+        if let Some(entry) = active.get(id).filter(|entry| matches!(entry.engine,
+            "waifu2x-ncnn-vulkan" | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan")) {
+            entry.generation.fetch_add(1, Ordering::AcqRel);
+            return Ok(true);
+        }
+        drop(active);
+        crate::srmd_retry::force_job(id)
+    })?.unwrap_or(false))
+}

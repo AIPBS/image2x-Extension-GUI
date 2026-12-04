@@ -42,9 +42,11 @@
 
 #include "mainwindow.h"
 #ifdef PLATFORM_LINUX
+#include "cancellable_request.h"
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
+#include "gif_engine_settings.h"
 #include "processing_names.h"
 #include <QJsonArray>
 #include <QJsonObject>
@@ -592,18 +594,14 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
 #ifdef PLATFORM_LINUX
     emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     const QString source = Table_model_gif->item(rowNum, 2)->text();
-    const auto sourceSize = Image_Gif_Read_Resolution(source);
-    if (!backendClient || !sourceSize)
+    if (!backendClient)
     {
         emit Send_TextBrowser_NewMessage(tr("Unable to read GIF or access the Rust backend: ") + source);
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         return 0;
     }
-    const QSize original(sourceSize->value("width"), sourceSize->value("height"));
     const double requestedScale = ui->doubleSpinBox_ScaleRatio_gif->value();
-    int width = 0;
-    int height = 0;
     const auto customResolution = CustRes_lookup(source);
     if (customResolution.status == ResolutionLookup::Status::Error) {
         emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + customResolution.error);
@@ -612,134 +610,149 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         return 0;
     }
     const bool custom = customResolution.status == ResolutionLookup::Status::Found;
-    if (custom)
-    {
-        const QMap<QString, QString> resolution = customResolution.record;
-        width = resolution.value("width").toInt();
-        height = resolution.value("height").toInt();
-    }
-    else if (requestedScale != int(requestedScale))
-    {
-        width = qRound(original.width() * requestedScale);
-        height = qRound(original.height() * requestedScale);
-    }
-    const bool resize = custom || requestedScale != int(requestedScale);
-    if (resize && (width <= 0 || height <= 0))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Invalid GIF output dimensions: ") + source);
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
-    }
-    const int scale = resize
-        ? qMax(1, qMax((width + original.width() - 1) / original.width(),
-                       (height + original.height() - 1) / original.height()))
-        : int(requestedScale);
-    const int denoise = ui->comboBox_Denoise_RealCUGAN->currentIndex();
+    const QJsonObject settings = GifEngineSettings::read(ui);
+    const QString engine = settings.value("engine").toString();
+    const bool realcugan = engine == QStringLiteral("realcugan-ncnn-vulkan");
+    const int denoise = realcugan ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
+                                  : ui->spinBox_DenoiseLevel_gif->value();
     const QStringList variants{QStringLiteral("models-se"), QStringLiteral("models-pro"),
                                QStringLiteral("models-nose")};
     const int variant = ui->comboBox_ModelVariant_RealCUGAN->currentIndex();
-    if (variant < 0 || variant >= variants.size())
+    if (engine.isEmpty() || settings.value("model").toString().isEmpty()
+        || (realcugan && (variant < 0 || variant >= variants.size())))
     {
-        emit Send_TextBrowser_NewMessage(tr("Invalid Real-CUGAN model."));
+        emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         return 0;
     }
-    QStringList options = QProcess::splitCommand(
+    QStringList options;
+    if (realcugan) options = QProcess::splitCommand(
         RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value()));
+    const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
     const int modelIndex = options.indexOf(QStringLiteral("-m"));
     if (modelIndex >= 0 && modelIndex + 1 < options.size())
     {
         options.removeAt(modelIndex + 1);
         options.removeAt(modelIndex);
     }
-    const QFileInfo sourceInfo(source);
-    const QString dimensions = resize
-        ? QStringLiteral("%1x%2").arg(width).arg(height)
-        : QStringLiteral("%1x").arg(int(requestedScale));
-    const QString output = sourceInfo.absolutePath() + QLatin1Char('/')
-        + file_getBaseName(source) + QStringLiteral("_waifu2x_") + dimensions
-        + QStringLiteral("_%1n.gif").arg(denoise);
-    QString resizeMode = QStringLiteral("none");
-    if (resize)
-        resizeMode = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("exact")
-            : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit")
-            : QStringLiteral("expand");
+    const QString aspect = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("exact")
+        : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit")
+        : QStringLiteral("expand");
     const QString id = QStringLiteral("gif-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeoutMs = 3600000;
-    const QJsonObject request{
+    QJsonObject request{
         {QStringLiteral("type"), QStringLiteral("process_gif")},
         {QStringLiteral("id"), id},
         {QStringLiteral("input_path"), source},
-        {QStringLiteral("output_path"), output},
-        {QStringLiteral("scale"), scale},
+        {QStringLiteral("engine"), engine},
+        {QStringLiteral("requested_scale"), requestedScale},
+        {QStringLiteral("custom_width"), custom ? QJsonValue(customResolution.record.value("width").toInt()) : QJsonValue(QJsonValue::Null)},
+        {QStringLiteral("custom_height"), custom ? QJsonValue(customResolution.record.value("height").toInt()) : QJsonValue(QJsonValue::Null)},
+        {QStringLiteral("aspect"), aspect},
         {QStringLiteral("always_use_2x"), ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
         {QStringLiteral("denoise"), denoise},
-        {QStringLiteral("model"), variants.at(variant)},
+        {QStringLiteral("model"), settings.value("model")},
         {QStringLiteral("options"), QJsonArray::fromStringList(options)},
-        {QStringLiteral("resize_mode"), resizeMode},
-        {QStringLiteral("width"), width},
-        {QStringLiteral("height"), height},
         {QStringLiteral("disable_resize"), ui->checkBox_DisableResize_gif->isChecked()},
         {QStringLiteral("optimize"), ui->checkBox_OptGIF->isChecked()},
         {QStringLiteral("retry_count"), qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
+        {QStringLiteral("gpu_on_demand"), gpuOnDemand},
         {QStringLiteral("timeout_ms"), timeoutMs},
+        {QStringLiteral("delete_original"), ui->checkBox_DelOriginal->isChecked()},
+        {QStringLiteral("replace_original"), ui->checkBox_ReplaceOriginalFile->isChecked()},
+        {QStringLiteral("trash_original"), QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
+        {QStringLiteral("trash_replaced"), QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
+        {QStringLiteral("output_directory"), ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue(QJsonValue::Null)},
+        {QStringLiteral("keep_name"), ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
+        {QStringLiteral("keep_parent"), ui->checkBox_KeepParentFolder->isChecked()},
+        {QStringLiteral("overwrite"), ui->checkBox_OutPath_Overwrite->isChecked()},
     };
-    std::future<QJsonObject> future = std::async(std::launch::async, [this, request, timeoutMs] {
-        return backendClient->runRequestBlocking(request, timeoutMs + 5000);
-    });
-    bool cancelled = false;
-    bool cancellationAccepted = false;
-    while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)
-    {
-        if (waifu2x_STOP || QProcess_stop)
-        {
-            cancelled = true;
-            if (!cancellationAccepted)
-                cancellationAccepted = backendClient->cancelFramesBlocking(id);
-        }
-    }
-    const QJsonObject response = future.get();
+    if (!realcugan) request.insert(QStringLiteral("engine_settings"), settings);
+    bool cancelled = false, cancellationAccepted = false;
+    QMap<qint64, QMap<QString, QString>> allocations;
+    const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
+    int displayedPass = -1;
+    const QJsonObject response = CancellableRequest::run(
+        backendClient, request, timeoutMs + 5000, id,
+        [this] { return waifu2x_STOP || QProcess_stop; }, &cancelled, &cancellationAccepted,
+        [this, &id, source, engine, gpuOnDemand, showProgress, &allocations, &displayedPass] {
+          const auto supplyGpu = [&] {
+            if (!gpuOnDemand) return;
+            const QJsonObject poll = backendClient->runRequestBlocking({
+                {"type", "srmd_gpu_poll"}, {"id", "gif-gpu-poll"}, {"target_id", id}}, 1000);
+            const QJsonObject data = poll.value("data").toObject();
+            const QJsonValue stageValue = data.value("stage");
+            const QJsonValue generationValue = data.value("generation");
+            const int stage = stageValue.toInt(-1);
+            const double generation = generationValue.toDouble(-1);
+            if (!poll.value("ok").toBool() || poll.value("event").toString() != "srmd_gpu_poll"
+                || !stageValue.isDouble() || stage < 0 || double(stage) != stageValue.toDouble()
+                || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
+                || double(qint64(generation)) != generation) return;
+            const qint64 key = qint64(generation);
+            if (!allocations.contains(key)) {
+                QMap<QString, QString> selected;
+                if (engine == "waifu2x-ncnn-vulkan") selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+                else if (engine == "srmd-ncnn-vulkan") selected = SrmdNcnnVulkan_MultiGPU();
+                else if (engine == "realsr-ncnn-vulkan") selected = RealsrNcnnVulkan_MultiGPU();
+                else if (engine == "realesrgan-ncnn-vulkan") selected = RealESRGAN_NCNN_Vulkan_MultiGPU();
+                else if (engine == "realcugan-ncnn-vulkan") selected = RealCUGAN_NCNN_Vulkan_MultiGPU();
+                allocations.insert(key, selected);
+            }
+            const auto selected = allocations.value(key);
+            if (selected.value("ID").isEmpty() || selected.value("TileSize").isEmpty()) {
+                emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected GIF engine."));
+                backendClient->cancelFramesBlocking(id);
+                return;
+            }
+            if (waifu2x_STOP || QProcess_stop) return;
+            backendClient->runRequestBlocking({
+                {"type", "srmd_gpu_supply"}, {"id", "gif-gpu-supply"}, {"target_id", id},
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
+                {"tile", selected.value("TileSize")}}, 1000);
+          };
+          supplyGpu();
+          if (!showProgress || waifu2x_STOP || QProcess_stop) return;
+          const QJsonObject progress = backendClient->runRequestBlocking({
+              {"type", "gif_progress"}, {"id", "gif-progress"}, {"target_id", id}}, 1000);
+          const QJsonObject data = progress.value("data").toObject();
+          const int pass = data.value("pass").toInt(-1);
+          const int total = data.value("total").toInt(-1);
+          const int completed = data.value("completed").toInt(-1);
+          if (!progress.value("ok").toBool() || progress.value("event").toString() != "gif_progress"
+              || !data.value("active").toBool() || pass < 0 || total <= 0
+              || completed < 0 || completed > total) return;
+          if (pass != displayedPass) {
+              if (displayedPass >= 0) ReportCurrentFileStop();
+              ReportCurrentFileStart(QFileInfo(source).fileName(), total);
+              displayedPass = pass;
+          }
+          ReportCurrentFileSet(completed);
+        });
+    if (displayedPass >= 0) ReportCurrentFileStop();
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    const QString status = data.value(QStringLiteral("status")).toString();
+    const QString output = data.value(QStringLiteral("output_path")).toString();
     if (!response.value(QStringLiteral("ok")).toBool()
         || response.value(QStringLiteral("event")).toString() != QStringLiteral("gif_result")
-        || data.value(QStringLiteral("output_path")).toString() != output
-        || !QFileInfo(output).isFile())
+        || (status != QStringLiteral("Finished")
+            && status != QStringLiteral("Finished, original file deleted"))
+        || output.isEmpty() || !QFileInfo(output).isFile()
+        || cancellationAccepted)
     {
-        emit Send_TextBrowser_NewMessage(data.value(QStringLiteral("message")).toString(
-            tr("GIF processing failed.")));
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, cancelled ? "Interrupted" : "Failed");
-        emit Send_progressbar_Add();
-        return 0;
-    }
-    if (cancelled)
-    {
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
-        emit Send_progressbar_Add();
-        return 0;
-    }
-    QString finalOutput = output;
-    bool originalRemoved = false;
-    if (ui->checkBox_ReplaceOriginalFile->isChecked())
-    {
-        originalRemoved = ReplaceOriginalFile(source, finalOutput) == ReplacementResult::Replaced;
-        if (originalRemoved) finalOutput = source;
-    }
-    else if (ui->checkBox_DelOriginal->isChecked())
-    {
-        if (QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
-            originalRemoved = file_TrashOriginal(source, finalOutput);
-        else if (!(originalRemoved = file_RemoveOriginal(source, finalOutput)))
-            emit Send_TextBrowser_NewMessage(tr("Could not delete the original GIF: ") + source);
-    }
-    if (originalRemoved)
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
-    else
+        QString diagnostic = data.value(QStringLiteral("diagnostic")).toString();
+        if (diagnostic.isEmpty()) diagnostic = data.value(QStringLiteral("message")).toString();
+        if (diagnostic.isEmpty()) diagnostic = tr("GIF processing failed or its outcome could not be confirmed.");
+        emit Send_TextBrowser_NewMessage(diagnostic);
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum,
-            (ui->checkBox_DelOriginal->isChecked() || ui->checkBox_ReplaceOriginalFile->isChecked()) ? "Failed" : "Finished");
-    if (ui->checkBox_OutPath_isEnabled->isChecked())
-        MoveFileToOutputPath(finalOutput, source);
+            cancelled && cancellationAccepted ? "Interrupted" : "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    const QString diagnostic = data.value(QStringLiteral("diagnostic")).toString();
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
+    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, status);
     emit Send_progressbar_Add();
     return 0;
 #else

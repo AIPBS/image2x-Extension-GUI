@@ -20,6 +20,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "gif_engine_settings.h"
 #include "runtime_dependencies.h"
 
 #include <cstdio>
@@ -1575,6 +1576,26 @@ void MainWindow::on_checkBox_OutPath_isEnabled_stateChanged(int)
 void MainWindow::on_pushButton_ForceRetry_clicked()
 {
 #ifdef PLATFORM_LINUX
+    QString animationJob;
+    {
+        QMutexLocker lock(&animationRetryMutex);
+        animationJob = animationRetryJob;
+    }
+    if (!animationJob.isEmpty()) {
+        if (waifu2x_STOP || QProcess_stop || !isForceRetryEnabled) return;
+        const QString id = QStringLiteral("animation-retry-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QJsonObject result = backendClient->runRequestBlocking({
+            {"type", "animation_force_retry"}, {"id", id}, {"job_id", animationJob}}, 3000);
+        if (result.value("id").toString() != id || !result.value("ok").toBool()
+            || result.value("event").toString() != QStringLiteral("animation_force_retry")
+            || !result.value("data").toObject().value("accepted").toBool()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to confirm animation force retry."));
+            return;
+        }
+        emit Send_TextBrowser_NewMessage(tr("Force retry."));
+        return;
+    }
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("queue_progress")},
         {QStringLiteral("id"), QStringLiteral("force-retry")},
@@ -1992,18 +2013,25 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int i
 bool MainWindow::ValidateRuntimeDependencies()
 {
 #ifdef PLATFORM_LINUX
-    bool unsupportedGif = Table_model_gif->rowCount() > 0
-        && ui->comboBox_Engine_GIF->currentIndex() != 8;
+    const QJsonObject gifSettings = GifEngineSettings::read(ui);
+    bool unsupportedGif = Table_model_gif->rowCount() > 0 && gifSettings.isEmpty();
+    bool hasGif = false;
+    bool hasApng = false;
     for (int row = 0; row < Table_model_gif->rowCount(); ++row)
     {
         const QStandardItem *item = Table_model_gif->item(row, 2);
-        if (!item || QFileInfo(item->text()).suffix().compare(QStringLiteral("gif"), Qt::CaseInsensitive) != 0)
+        const QString extension = item ? QFileInfo(item->text()).suffix().toLower() : QString();
+        if (extension == QStringLiteral("gif"))
+            hasGif = true;
+        else if (extension == QStringLiteral("apng"))
+            hasApng = true;
+        else
             unsupportedGif = true;
     }
     if (unsupportedGif || Table_model_video->rowCount() > 0)
     {
         const QString message = tr(
-            "Linux supports GIF processing with Real-CUGAN only. APNG, other GIF engines and video processing are unavailable.");
+            "The selected animation engine or video processing is unavailable on Linux.");
         emit Send_TextBrowser_NewMessage(message);
         QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
         return false;
@@ -2020,16 +2048,37 @@ bool MainWindow::ValidateRuntimeDependencies()
 
     if (Table_model_gif->rowCount() > 0)
     {
-        if (!backendClient->hasCapability(QStringLiteral("process_gif"))
-            || !backendClient->runtimeAvailable(QStringLiteral("realcugan-ncnn-vulkan")))
+        const QString engine = gifSettings.value("engine").toString();
+        const QString model = gifSettings.value("model").toString();
+        if ((hasGif && !backendClient->hasCapability(QStringLiteral("process_gif")))
+            || (hasApng && !backendClient->hasCapability(QStringLiteral("process_apng")))
+            || !backendClient->runtimeAvailable(engine)
+            || (engine != "realcugan-ncnn-vulkan"
+                && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(model))))
         {
-            const QString message = tr("The Rust GIF backend or the Real-CUGAN runtime is unavailable.");
+            const QString message = tr("The Rust animation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
             emit Send_TextBrowser_NewMessage(message);
             QMessageBox::warning(this, tr("Linux runtime missing"), message);
             return false;
         }
     }
     if (Table_model_image->rowCount() == 0)
+        return true;
+
+    bool hasStillImage = false;
+    for (int row = 0; row < Table_model_image->rowCount(); ++row) {
+        const QStandardItem *item = Table_model_image->item(row, 2);
+        if (!item) {
+            hasStillImage = true;
+            break;
+        }
+        const auto animated = APNG_isAnimatedPNG(row);
+        if (!animated || !*animated) {
+            hasStillImage = true;
+            break;
+        }
+    }
+    if (!hasStillImage)
         return true;
 
     const int imageEngine = ui->comboBox_Engine_Image->currentIndex();

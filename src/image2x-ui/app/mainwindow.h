@@ -618,6 +618,8 @@ public:
     bool fileWatchClosing = false;
 
     int ForceRetryCount = 1;
+    QMutex animationRetryMutex;
+    QString animationRetryJob;
 
     void OutputSettingsArea_setEnabled(bool isEnabled);
 

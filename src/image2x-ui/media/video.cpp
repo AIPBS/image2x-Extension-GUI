@@ -18,8 +18,10 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
 #include "../ipc/video_request.h"
+#endif
+#ifdef PLATFORM_LINUX
 #include <QImageReader>
 #include <QJsonArray>
 #endif
@@ -79,7 +81,7 @@ int MainWindow::CalNumDigits(int input_num)
 */
 bool MainWindow::video_isVFR(QString videoPath)
 {
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     if (!VideoRequest::succeeded(response))
     {
@@ -182,7 +184,7 @@ bool MainWindow::Video_AutoSkip_CustRes(int rowNum)
 */
 QMap<QString,int> MainWindow::video_get_Resolution(QString VideoFileFullPath)
 {
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, VideoFileFullPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
@@ -784,7 +786,7 @@ QString MainWindow::video_To_CFRMp4(QString VideoPath)
 //===============
 int MainWindow::video_get_duration(QString videoPath)
 {
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
@@ -1099,7 +1101,7 @@ QString MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledF
 */
 QString MainWindow::video_get_bitrate(QString videoPath,bool isReturnFullCMD,bool isVidOnly)
 {
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
@@ -1193,7 +1195,7 @@ QString MainWindow::video_get_bitrate(QString videoPath,bool isReturnFullCMD,boo
 */
 QString MainWindow::video_get_fps(QString videoPath)
 {
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
@@ -1266,7 +1268,7 @@ QString MainWindow::video_get_fps(QString videoPath)
 
 int MainWindow::video_get_frameNum(QString videoPath)
 {
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     const int count = data.value("frame_count").toString().toInt();

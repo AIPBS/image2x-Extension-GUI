@@ -1,12 +1,14 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
+#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
 #include "image_request.h"
 
+#ifdef PLATFORM_LINUX
 void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
 {
     ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", ImageRequest::aspect(CustRes_AspectRatioMode)}}, [this] { return waifu2x_STOP || QProcess_stop; });
 }
+#endif
 
 QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
@@ -17,6 +19,7 @@ QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPa
     return {{"width", data.value("width").toInt()}, {"height", data.value("height").toInt()}};
 }
 
+#ifdef PLATFORM_LINUX
 QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
 {
     const QString scale = CustRes_isContained(OriginalSourceImage_fullPath)
@@ -50,4 +53,5 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     }
     return response.value("data").toObject().value("output_path").toString();
 }
+#endif
 #endif

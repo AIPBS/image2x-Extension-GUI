@@ -100,7 +100,11 @@ MainWindow::MainWindow(QWidget *parent)
     ui->pushButton_DownloadProprietaryModels->setVisible(false);
 #endif
     backendClient->start(QDir(QCoreApplication::applicationDirPath())
+#ifdef Q_OS_WIN
+                             .filePath(QStringLiteral("image2x-core.exe")),
+#else
                              .filePath(QStringLiteral("image2x-core")),
+#endif
                          QCoreApplication::applicationDirPath());
     refreshComponentDownloadButtons();
     connect(ui->pushButton_TileSize_Add_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked);

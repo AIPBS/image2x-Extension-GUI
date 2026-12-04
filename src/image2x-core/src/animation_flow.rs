@@ -72,12 +72,13 @@ fn paths(source: &Path, base: &str, ext: &str) -> Result<(PathBuf, PathBuf), Str
         dir.join(format!("{base}_{ext}_scaledFramesFolder_W2xEX")),
     ))
 }
-fn dimensions(id: &str, source: &str) -> Result<(i32, i32), String> {
+fn dimensions(id: &str, source: &str, application_directory: &Path) -> Result<(i32, i32), String> {
     let value = image_media::run(
         &format!("{id}-dimensions"),
         ImageMediaRequest::Inspect {
             input_path: source.into(),
         },
+        application_directory,
     )?;
     let w = value["width"]
         .as_i64()
@@ -89,8 +90,13 @@ fn dimensions(id: &str, source: &str) -> Result<(i32, i32), String> {
         .ok_or("invalid image height")?;
     Ok((w, h))
 }
-fn fractional(id: &str, source: &str, scale: f64) -> Result<(i32, i32), String> {
-    let (w, h) = dimensions(id, source)?;
+fn fractional(
+    id: &str,
+    source: &str,
+    scale: f64,
+    application_directory: &Path,
+) -> Result<(i32, i32), String> {
+    let (w, h) = dimensions(id, source, application_directory)?;
     let w = (w as f64 * scale).round();
     let h = (h as f64 * scale).round();
     if w < 1.0 || h < 1.0 || w > i32::MAX as f64 || h > i32::MAX as f64 {
@@ -141,7 +147,11 @@ fn uuid() -> u128 {
         .as_nanos()
 }
 
-pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
+pub(crate) fn run(
+    id: &str,
+    request: AnimationFlow,
+    application_directory: &Path,
+) -> Result<Value, String> {
     match request {
         AnimationFlow::Plan {
             source,
@@ -162,7 +172,7 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
                 _ => return Err("invalid custom animation resolution".into()),
             };
             let temporary = if custom.is_none() && scale != scale.round() {
-                Some(fractional(id, &source, scale)?)
+                Some(fractional(id, &source, scale, application_directory)?)
             } else {
                 None
             };
@@ -203,7 +213,7 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
                     }
                 }
                 (None, None) if overscaled && scale > 0 => {
-                    let (w, h) = dimensions(id, &source)?;
+                    let (w, h) = dimensions(id, &source, application_directory)?;
                     format!(
                         "{}x{}!",
                         w.checked_mul(scale).ok_or("width overflow")?,

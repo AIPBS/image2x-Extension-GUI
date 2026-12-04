@@ -147,7 +147,14 @@ pub(crate) fn run_with_environment(
         // accidentally signal the backend or another concurrent job.
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
+    #[cfg(windows)]
+    let (spawned, job) = match crate::windows_job::spawn(&mut command) {
+        Ok((child, job)) => (Ok(child), Some(job)),
+        Err(error) => (Err(error), None),
+    };
+    #[cfg(not(windows))]
+    let spawned = command.spawn();
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => return failure(error.to_string()),
     };
@@ -180,6 +187,10 @@ pub(crate) fn run_with_environment(
         Ok(readers) => readers,
         Err(error) => {
             stopped.store(true, Ordering::Release);
+            #[cfg(windows)]
+            if let Some(job) = &job {
+                let _ = job.terminate();
+            }
             // OS thread creation can fail under resource pressure. Do not leave
             // a newly started engine behind when its output cannot be drained.
             #[cfg(unix)]
@@ -226,6 +237,12 @@ pub(crate) fn run_with_environment(
     // Even a normally exiting engine may leave pipe-owning helpers behind.
     #[cfg(unix)]
     kill_group(child.id());
+    #[cfg(windows)]
+    if let Some(job) = &job {
+        if let Err(error) = job.terminate() {
+            diagnostic.push_str(&format!("; process tree cleanup failed: {error}"));
+        }
+    }
     stopped.store(true, Ordering::Release);
     let mut join_reader =
         |reader: Option<thread::JoinHandle<io::Result<(String, bool)>>>| match reader

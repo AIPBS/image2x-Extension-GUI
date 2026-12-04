@@ -5,18 +5,23 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+#[cfg(unix)]
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+#[cfg(unix)]
+use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::thread;
+
+#[cfg(windows)]
+mod transport_windows;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
-#[command(name = "image2x-core", version, about = "image2x Linux business core")]
+#[command(name = "image2x-core", version, about = "image2x business core")]
 struct Arguments {
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -28,6 +33,9 @@ struct Arguments {
     runtime_directory: Option<PathBuf>,
     #[arg(long)]
     model_directory: Option<PathBuf>,
+    #[cfg(windows)]
+    #[arg(long)]
+    parent_pid: Option<u32>,
 }
 
 fn main() -> Result<()> {
@@ -49,19 +57,28 @@ fn main() -> Result<()> {
         )
         .context("component installation failed");
     }
+    #[cfg(windows)]
+    if let Some(parent) = arguments.parent_pid {
+        transport_windows::watch_parent(parent)?;
+    }
     let socket = arguments.socket.context("missing socket")?;
+    serve(&socket, &arguments.application_directory)
+}
+
+#[cfg(unix)]
+fn serve(socket: &Path, application_directory: &Path) -> Result<()> {
     if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent)?;
     }
     if socket.exists() {
-        fs::remove_file(&socket)?;
+        fs::remove_file(socket)?;
     }
-    let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    let listener = UnixListener::bind(socket)?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                let application_directory = arguments.application_directory.clone();
+                let application_directory = application_directory.to_path_buf();
                 // Each connection has its own thread so a second connection can
                 // cancel a job while the first is executing it.
                 if let Err(error) = thread::Builder::new().spawn(move || {
@@ -83,6 +100,11 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn serve(socket: &Path, application_directory: &Path) -> Result<()> {
+    transport_windows::serve(socket, application_directory)
 }
 
 fn handle_connection(

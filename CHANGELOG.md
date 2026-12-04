@@ -25,6 +25,7 @@
 - Move queue phase, progress, and completion planning into the Rust backend.
 - Move Linux animated PNG workflow planning into the Rust backend.
 - Move queue advancement and finish-action execution into the Rust backend.
+- Add Windows backend transport and route image and video inspection through it.
 
 ## v1.6.1 (2026-10-14)
 

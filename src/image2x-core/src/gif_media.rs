@@ -3,6 +3,7 @@
 //! This module is not wired into the protocol. Loop metadata is not read.
 
 use std::fs::{self, DirBuilder};
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,7 +73,11 @@ pub(crate) fn workspace() -> Result<PathBuf, String> {
         let path = root.join(format!("image2x-gif-{}-{sequence}", std::process::id()));
         // mkdir is exclusive and mode 0700 prevents other users from modifying
         // the owned tree while media children are running.
-        match DirBuilder::new().mode(0o700).create(&path) {
+        #[cfg(unix)]
+        let created = DirBuilder::new().mode(0o700).create(&path);
+        #[cfg(not(unix))]
+        let created = DirBuilder::new().create(&path);
+        match created {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("workspace creation: {e}")),

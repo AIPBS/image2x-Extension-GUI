@@ -15,10 +15,20 @@ struct Context {
     deadline: Instant,
     cancel: Cancellation,
     cwd: PathBuf,
+    #[cfg(windows)]
+    application_directory: PathBuf,
 }
 impl Context {
     fn command(&self, program: &str, args: &[String]) -> Result<String, String> {
         // The supervisor owns and reaps the child and its pipe readers before returning.
+        #[cfg(windows)]
+        let program = self
+            .application_directory
+            .join(format!("{program}_waifu2xEX.exe"));
+        #[cfg(windows)]
+        let program = program
+            .to_str()
+            .ok_or("media executable path is not UTF-8")?;
         execute(program, args, &self.cwd, self.deadline, &self.cancel)
     }
     fn inspect(&self, input: &Path) -> Result<(u32, u32, bool), String> {
@@ -136,11 +146,19 @@ fn extension(path: &Path) -> &str {
     path.extension().and_then(|s| s.to_str()).unwrap_or("")
 }
 
-pub(crate) fn run(id: &str, request: ImageMediaRequest) -> Result<Value, String> {
+pub(crate) fn run(
+    id: &str,
+    request: ImageMediaRequest,
+    application_directory: &Path,
+) -> Result<Value, String> {
+    #[cfg(not(windows))]
+    let _ = application_directory;
     let mut ctx = Context {
         deadline: Instant::now() + Duration::from_secs(3600),
         cancel: Cancellation::register(id)?,
         cwd: std::env::current_dir().map_err(|e| e.to_string())?,
+        #[cfg(windows)]
+        application_directory: application_directory.to_path_buf(),
     };
     let value = match request {
         ImageMediaRequest::Inspect { input_path } => {

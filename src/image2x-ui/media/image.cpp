@@ -125,7 +125,7 @@ bool MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
 /*
 读取图片和GIF的分辨率
 */
-#ifndef PLATFORM_LINUX
+#if !defined(PLATFORM_LINUX) && !defined(PLATFORM_WINDOWS)
 QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
     QString program = Current_Path+"/identify_waifu2xEX.exe";
@@ -252,10 +252,23 @@ QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_ful
 #else
     QString program = Current_Path+"/convert_waifu2xEX.exe";
     QFile::remove(FinalFile_FullPath);
+#ifdef PLATFORM_WINDOWS
+    const BackendProcessResult conversion = backendClient->runCommandBlocking(
+        program, {ScaledImage_fullPath, QStringLiteral("-quality"),
+                  QString::number(ImageQualityLevel), FinalFile_FullPath},
+        Current_Path, FinalFile_FullPath, 120000);
+    if (!conversion.succeeded())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ScaledImage_fullPath
+                                         + tr("] to ") + FinalFile_Ext);
+        return ScaledImage_fullPath;
+    }
+#else
     QProcess SaveImageAs_QProcess;
     StartProcessCommand(SaveImageAs_QProcess, "\""+program+"\" \""+ScaledImage_fullPath+"\" -quality "+QString::number(ImageQualityLevel,10)+" \""+FinalFile_FullPath+"\"");
     while(!SaveImageAs_QProcess.waitForStarted(100)&&!QProcess_stop) {}
     while(!SaveImageAs_QProcess.waitForFinished(100)&&!QProcess_stop) {}
+#endif
     //======
     QFileInfo *FinalFile_FullPath_QFileInfo = new QFileInfo(FinalFile_FullPath);
     if((QFile::exists(FinalFile_FullPath)==false) || (FinalFile_FullPath_QFileInfo->size()<1))
@@ -335,6 +348,26 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
         //======
         QString program = Current_Path+"/convert_waifu2xEX.exe";
         QFile::remove(OutPut_Path_FinalPNG);
+#ifdef PLATFORM_WINDOWS
+        const BackendProcessResult webp = backendClient->runCommandBlocking(
+            program, {ImagePath, QStringLiteral("-quality"), QStringLiteral("99"), OutPut_Path_WebpCache},
+            Current_Path, OutPut_Path_WebpCache, 120000);
+        if (!webp.succeeded())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ImagePath + tr("] to Webp. The pre-process will be skipped and try to process the original image directly."));
+            return ImagePath;
+        }
+        const BackendProcessResult png = backendClient->runCommandBlocking(
+            program, {OutPut_Path_WebpCache, QStringLiteral("-quality"), QStringLiteral("100"), OutPut_Path_FinalPNG},
+            Current_Path, OutPut_Path_FinalPNG, 120000);
+        QFile::remove(OutPut_Path_WebpCache);
+        if (!png.succeeded())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + OutPut_Path_WebpCache + tr("] back to PNG. The pre-process will be skipped and try to process the original image directly."));
+            return ImagePath;
+        }
+        return OutPut_Path_FinalPNG;
+#else
         QProcess Convert2PNG;
         //先转换到质量99的webp
         StartProcessCommand(Convert2PNG, "\""+program+"\" \""+ImagePath+"\" -quality 99 \""+OutPut_Path_WebpCache+"\"");
@@ -359,6 +392,7 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
         //======
         return OutPut_Path_FinalPNG;
 #endif
+#endif
     }
     //判断是否已经是PNG
     if(ui->checkBox_PreProcessImage->isChecked()==false)return ImagePath;
@@ -380,6 +414,16 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     //======
     QString program = Current_Path+"/convert_waifu2xEX.exe";
     QFile::remove(OutPut_Path);
+#ifdef PLATFORM_WINDOWS
+    const BackendProcessResult conversion = backendClient->runCommandBlocking(
+        program, {ImagePath, OutPut_Path}, Current_Path, OutPut_Path, 120000);
+    if (!conversion.succeeded())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ImagePath + tr("] to PNG. The pre-process will be skipped and try to process the original image directly."));
+        return ImagePath;
+    }
+    return OutPut_Path;
+#else
     QProcess Convert2PNG;
         StartProcessCommand(Convert2PNG, "\""+program+"\" \""+ImagePath+"\" \""+OutPut_Path+"\"");
     while(!Convert2PNG.waitForStarted(100)&&!QProcess_stop) {}
@@ -392,6 +436,7 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     }
     //======
     return OutPut_Path;
+#endif
 #endif
 }
 #endif

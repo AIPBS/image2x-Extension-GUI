@@ -44,6 +44,8 @@ mod video_policy;
 mod video_progress;
 mod video_workflow;
 mod waifu2x_plan;
+#[cfg(windows)]
+mod windows_job;
 
 use std::path::Path;
 
@@ -110,10 +112,12 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "run", "process_image", "process_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "component_inventory", "donation_assets"],
             }),
         ),
-        Request::ImageMedia { id, operation } => match image_media::run(&id, operation) {
-            Ok(data) => Response::ok(id, "image_media_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::ImageMedia { id, operation } => {
+            match image_media::run(&id, operation, application_directory) {
+                Ok(data) => Response::ok(id, "image_media_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::Ping { id } => Response::ok(id, "pong", serde_json::json!({})),
         Request::VideoWorkflowStart { id, workflow } => match video_workflow::start(workflow) {
             Ok(()) => Response::ok(id, "video_workflow_started", serde_json::json!({})),
@@ -222,10 +226,12 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "queue_summary",
             queue::summary(&statuses, include_skipped, popup),
         ),
-        Request::AnimationFlow { id, operation } => match animation_flow::run(&id, operation) {
-            Ok(data) => Response::ok(id, "animation_flow_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::AnimationFlow { id, operation } => {
+            match animation_flow::run(&id, operation, application_directory) {
+                Ok(data) => Response::ok(id, "animation_flow_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::Animation { id, operation } => match animation::run(&id, operation) {
             Ok(data) => Response::ok(id, "animation_result", data),
             Err(message) => Response::error(id, message),

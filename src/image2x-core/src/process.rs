@@ -70,6 +70,12 @@ fn run_command_with_environment(
         // The child leads a private group so timeout signals cannot hit the core.
         command.process_group(0);
     }
+    #[cfg(windows)]
+    let (child_result, job) = match crate::windows_job::spawn(&mut command) {
+        Ok((child, job)) => (Ok(child), Some(job)),
+        Err(error) => (Err(error), None),
+    };
+    #[cfg(not(windows))]
     let child_result = command.spawn();
     let mut child = match child_result {
         Ok(child) => child,
@@ -106,6 +112,10 @@ fn run_command_with_environment(
         Ok(readers) => readers,
         Err(error) => {
             stopped.store(true, Ordering::Release);
+            #[cfg(windows)]
+            if let Some(job) = &job {
+                let _ = job.terminate();
+            }
             let group_error = terminate_group(child.id()).err();
             let _ = child.kill();
             let _ = child.wait();
@@ -144,6 +154,13 @@ fn run_command_with_environment(
             }
         }
     };
+    #[cfg(windows)]
+    let status = status.and_then(|status| {
+        job.as_ref()
+            .ok_or_else(|| io::Error::other("process job missing"))?
+            .terminate()
+            .map(|()| status)
+    });
     // Once the child is reaped, allow readers to drain buffered bytes but not
     // wait forever for a descendant that inherited a pipe's write end.
     stopped.store(true, Ordering::Release);

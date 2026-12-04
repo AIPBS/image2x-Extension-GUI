@@ -4,6 +4,10 @@
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Conversion failed or cleanup could not be confirmed. Output retained at: %1</source>
+        <translation>轉換失敗或無法確認清理完成。輸出保留於：%1</translation>
+    </message>
+    <message>
         <source>CPU fallback for %1</source>
         <translation>%1 的 CPU 備援</translation>
     </message>

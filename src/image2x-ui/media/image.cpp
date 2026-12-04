@@ -18,6 +18,20 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QElapsedTimer>
+#include <QSaveFile>
+#include <QTemporaryFile>
+
+void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
+{
+    emit Send_TextBrowser_NewMessage(reason + tr(" The original file was retained: ")
+                                    + Table_model_image->item(rowNum,2)->text());
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+    emit Send_progressbar_Add();
+    mutex_ThreadNumRunning.lock();
+    ThreadNumRunning--;
+    mutex_ThreadNumRunning.unlock();
+}
 /*
 多线程调整文件夹内图片大小
 */
@@ -250,31 +264,87 @@ QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_ful
     return FinalFile_FullPath;
 #else
     QString program = Current_Path+"/convert_waifu2xEX.exe";
-    QFile::remove(FinalFile_FullPath);
 #ifdef PLATFORM_WINDOWS
+    QTemporaryFile stage(FinalFile_Folder + QStringLiteral("/.image2x-convert-XXXXXX.") + FinalFile_Ext);
+    stage.setAutoRemove(false);
+    if (!stage.open()) {
+        emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ScaledImage_fullPath
+                                         + tr("] to ") + FinalFile_Ext);
+        return {};
+    }
+    const QString stagePath = stage.fileName();
+    stage.close();
+    // The backend owns the unique stage until it confirms completion; on
+    // disconnect it may still be writing, so failed stages are retained.
     const BackendProcessResult conversion = backendClient->runCommandBlocking(
         program, {ScaledImage_fullPath, QStringLiteral("-quality"),
-                  QString::number(ImageQualityLevel), FinalFile_FullPath},
-        Current_Path, FinalFile_FullPath, 120000);
+                  QString::number(ImageQualityLevel), stagePath},
+        Current_Path, stagePath, 120000);
     if (!conversion.succeeded())
     {
         emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ScaledImage_fullPath
                                          + tr("] to ") + FinalFile_Ext);
-        return ScaledImage_fullPath;
+        emit Send_TextBrowser_NewMessage(tr("Conversion failed or cleanup could not be confirmed. Output retained at: %1").arg(stagePath));
+        return {};
     }
+    QFile stagedImage(stagePath);
+    QSaveFile destination(FinalFile_FullPath);
+    destination.setDirectWriteFallback(false);
+    bool published = stagedImage.open(QIODevice::ReadOnly) && destination.open(QIODevice::WriteOnly);
+    while (published && !stagedImage.atEnd()) {
+        const QByteArray chunk = stagedImage.read(1024 * 1024);
+        if (chunk.isEmpty() || destination.write(chunk) != chunk.size())
+            published = false;
+    }
+    if (stagedImage.error() != QFileDevice::NoError) published = false;
+    if (published) published = destination.commit();
+    else destination.cancelWriting();
+    if (!published) {
+        const QString diagnostic = stagedImage.error() != QFileDevice::NoError
+            ? stagedImage.errorString() : destination.errorString();
+        emit Send_TextBrowser_NewMessage(tr("Unable to save the processed image.") + " "
+                                         + diagnostic);
+        emit Send_TextBrowser_NewMessage(tr("Conversion failed or cleanup could not be confirmed. Output retained at: %1").arg(stagePath));
+        return {};
+    }
+    stagedImage.close();
+    if (!QFile::remove(stagePath))
+        qWarning() << "Unable to remove completed conversion stage:" << stagePath;
 #else
+    QFile::remove(FinalFile_FullPath);
     QProcess SaveImageAs_QProcess;
-    StartProcessCommand(SaveImageAs_QProcess, "\""+program+"\" \""+ScaledImage_fullPath+"\" -quality "+QString::number(ImageQualityLevel,10)+" \""+FinalFile_FullPath+"\"");
-    while(!SaveImageAs_QProcess.waitForStarted(100)&&!QProcess_stop) {}
-    while(!SaveImageAs_QProcess.waitForFinished(100)&&!QProcess_stop) {}
+    SaveImageAs_QProcess.start(program, {ScaledImage_fullPath, QStringLiteral("-quality"),
+                                      QString::number(ImageQualityLevel), FinalFile_FullPath});
+    bool conversionFinished = SaveImageAs_QProcess.waitForStarted(30000);
+    if (conversionFinished) {
+        QElapsedTimer deadline;
+        deadline.start();
+        while (SaveImageAs_QProcess.state() != QProcess::NotRunning
+               && !QProcess_stop && deadline.elapsed() < 120000)
+            SaveImageAs_QProcess.waitForFinished(100);
+        conversionFinished = SaveImageAs_QProcess.state() == QProcess::NotRunning;
+    }
+    if (!conversionFinished && SaveImageAs_QProcess.state() != QProcess::NotRunning) {
+        SaveImageAs_QProcess.kill();
+        SaveImageAs_QProcess.waitForFinished();
+    }
+    if (SaveImageAs_QProcess.state() != QProcess::NotRunning) {
+        emit Send_TextBrowser_NewMessage(tr("Conversion failed or cleanup could not be confirmed. Output retained at: %1").arg(FinalFile_FullPath));
+        return {};
+    }
 #endif
     //======
-    QFileInfo *FinalFile_FullPath_QFileInfo = new QFileInfo(FinalFile_FullPath);
-    if((QFile::exists(FinalFile_FullPath)==false) || (FinalFile_FullPath_QFileInfo->size()<1))
+    const QFileInfo finalFile(FinalFile_FullPath);
+    if (!finalFile.isFile() || finalFile.size() < 1
+#ifndef PLATFORM_WINDOWS
+        || !conversionFinished || QProcess_stop || SaveImageAs_QProcess.exitStatus() != QProcess::NormalExit
+        || SaveImageAs_QProcess.exitCode() != 0
+#endif
+        )
     {
         QFile::remove(FinalFile_FullPath);
         emit Send_TextBrowser_NewMessage(tr("Error: Can\'t convert [")+ScaledImage_fullPath+tr("] to ")+FinalFile_Ext);
-        return ScaledImage_fullPath;
+        return {};
     }
     QFile::remove(ScaledImage_fullPath);
     return FinalFile_FullPath;

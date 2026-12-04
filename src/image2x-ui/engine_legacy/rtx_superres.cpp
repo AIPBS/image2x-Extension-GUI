@@ -174,12 +174,10 @@ int MainWindow::RTXSuperRes_Image(int rowNum, bool ReProcess_MissingAlphaChannel
     OutPutPath_Final = SaveImageAs_FormatAndQuality(
         SourceFile_fullPath_Original, OutPutPath_Final, false, 0);
 
-#ifdef PLATFORM_LINUX
     if (OutPutPath_Final.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
         return 0;
     }
-#endif
     // ========== Check alpha channel ==========
     if (ReProcess_MissingAlphaChannel == false)
     {

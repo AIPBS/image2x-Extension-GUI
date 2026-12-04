@@ -51,17 +51,6 @@ QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_ful
     return response.value("data").toObject().value("output_path").toString();
 }
 
-void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
-{
-    emit Send_TextBrowser_NewMessage(reason + tr(" The original file was retained: ")
-                                    + Table_model_image->item(rowNum,2)->text());
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-    emit Send_progressbar_Add();
-    mutex_ThreadNumRunning.lock();
-    ThreadNumRunning--;
-    mutex_ThreadNumRunning.unlock();
-}
-
 QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel)
 {
     const QJsonObject response = ImageRequest::run(backendClient, {{"action", "preprocess"}, {"input_path", ImagePath},

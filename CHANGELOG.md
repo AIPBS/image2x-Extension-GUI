@@ -59,6 +59,7 @@
 - Prevent old settings backups from being reapplied after reset or migration.
 - Report automatic settings-save failures and keep migration paths consistent.
 - Preserve the current queue when loading a saved list fails.
+- Stop image processing when output conversion fails.
 - Report interrupted compatibility checks and unavailable installer status clearly.
 - Reject invalid Windows compatibility outputs and mark untested checks clearly.
 - Restore translated compatibility and installer messages.

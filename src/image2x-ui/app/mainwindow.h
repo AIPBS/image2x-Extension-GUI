@@ -388,8 +388,8 @@ public:
     std::optional<bool> Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif);
     std::optional<QMap<QString,int>> Image_Gif_Read_Resolution(QString SourceFileFullPath);
     bool Imgae_hasAlphaChannel(int rowNum);
-#ifdef PLATFORM_LINUX
     void Image_ProcessingFailed(int rowNum, const QString &reason);
+#ifdef PLATFORM_LINUX
     QString Image_AspectMode() const;
 #endif
     QString Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel);

@@ -210,12 +210,10 @@ QImage qimage_adj(OutPut_Path);
     }
     //=========================== 另存为JPG&压缩JPG ===========================================
     OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPutPath_Final,true,DenoiseLevel);
-#ifdef PLATFORM_LINUX
     if (OutPutPath_Final.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
         return 0;
     }
-#endif
     //================== 检查是否丢失了透明通道 =====================
     if(ReProcess_MissingAlphaChannel==false)
     {

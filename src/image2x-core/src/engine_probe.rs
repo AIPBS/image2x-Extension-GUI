@@ -1,5 +1,5 @@
 //! Raw engine compatibility probes using the bounded frame process supervisor.
-//! Pair-input options are forwarded unchanged; Qt still decodes the result image.
+//! Pair-input options are forwarded unchanged.
 
 use std::fs;
 use std::path::Path;
@@ -8,6 +8,56 @@ use std::time::{Duration, Instant};
 use crate::frame_cancel::Cancellation;
 use crate::frame_process::{failure, run_with_environment};
 use crate::process::{EngineTestResult, ProcessResult};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct CompatibilityProbe {
+    pub gpu: EngineTestResult,
+    pub cpu: Option<EngineTestResult>,
+}
+
+/// Run a hardware probe, falling back to software only when it fails.
+pub fn run_compatibility_probe(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout_ms: u64,
+    output_path: &Path,
+) -> CompatibilityProbe {
+    let probe = |device| {
+        let mut result = run_engine_test(program, args, cwd, timeout_ms, output_path, device);
+        if result.passed {
+            let path = if output_path.is_absolute() {
+                output_path.to_path_buf()
+            } else {
+                cwd.join(output_path)
+            };
+            if let Err(error) = decode_png(&path) {
+                result.output_valid = false;
+                result.passed = false;
+                result.diagnostic =
+                    format!("The engine did not create a valid output image: {error}");
+            }
+        }
+        result
+    };
+    // Each call waits for its supervised child and drains its pipes before retrying.
+    let gpu = probe("hardware_gpu");
+    let cpu = (!gpu.passed).then(|| probe("software_cpu"));
+    CompatibilityProbe { gpu, cpu }
+}
+
+fn decode_png(path: &Path) -> Result<(), String> {
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut reader = png::Decoder::new(file)
+        .read_info()
+        .map_err(|error| error.to_string())?;
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    reader
+        .next_frame(&mut buffer)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
 
 /// Run the existing test_engine argv API with continuous pipe draining and
 /// process-group cleanup. This is a probe, not typed folder-job engine support.

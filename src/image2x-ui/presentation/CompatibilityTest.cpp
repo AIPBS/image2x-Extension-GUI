@@ -530,7 +530,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
     isCompatible_CainNcnnVulkan_CPU = false;
     isCompatible_DainNcnnVulkan_CPU = false;
     isCompatible_IFRNetNcnnVulkan_CPU = false;
-    RuntimeDependencies dependencies(Current_Path, backendClient);
     const QString appDataDirectory = QStandardPaths::writableLocation(
         QStandardPaths::AppLocalDataLocation);
     const QString testDirectory = QDir(appDataDirectory).filePath("Compatibility_Test");
@@ -587,132 +586,75 @@ int MainWindow::Waifu2x_Compatibility_Test()
         frameInputImageReady = frameInputImage.save(frameInputPath);
     }
 
-    if (!testDirectoryReady)
-    {
-        emit Send_TextBrowser_NewMessage(
-            tr("Compatible with waifu2x-ncnn-vulkan: No. Unable to create the writable compatibility-test directory."));
-    }
-    else if (!backendClient->runtimeAvailable(QStringLiteral("waifu2x-ncnn-vulkan")))
-    {
-        qWarning().noquote() << "[compat] Waifu2x runtime unavailable at"
-                             << backendClient->runtimeDirectory(QStringLiteral("waifu2x-ncnn-vulkan"))
-                             << "missing:" << backendClient->runtimeMissing(
-                                    QStringLiteral("waifu2x-ncnn-vulkan"));
-        emit Send_TextBrowser_NewMessage(tr(
-            "Compatible with waifu2x-ncnn-vulkan: No. Install the Linux runtime supplied with this application."));
-    }
-    else if (!inputImageReady)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Compatible with waifu2x-ncnn-vulkan: No. Unable to create the test image."));
-    }
-    else
-    {
-        const QStringList engineArguments{
-            QStringLiteral("-i"), inputPath,
-            QStringLiteral("-o"), outputPath,
-            QStringLiteral("-s"), QStringLiteral("2"),
-            QStringLiteral("-n"), QStringLiteral("0"),
-            QStringLiteral("-t"), QStringLiteral("32"),
-            QStringLiteral("-m"), QStringLiteral("models-upconv_7_anime_style_art_rgb"),
-            QStringLiteral("-j"), QStringLiteral("1:1:1"),
-            QStringLiteral("-g"), QStringLiteral("0")};
-        EngineTestRequest request;
-        request.name = QStringLiteral("waifu2x-ncnn-vulkan (Latest)");
-        request.executable = backendClient->runtimeExecutable(
-            QStringLiteral("waifu2x-ncnn-vulkan"));
-        request.workingDirectory = backendClient->runtimeDirectory(
-            QStringLiteral("waifu2x-ncnn-vulkan"));
-        request.arguments = engineArguments;
-        request.outputPath = outputPath;
-        request.timeoutMs = 60000;
-        request.device = EngineTestDevice::HardwareGpu;
-        const EngineTestResult gpuResult = EngineTestRunner::run(request, backendClient);
-        isCompatible_Waifu2x_NCNN_Vulkan_NEW = gpuResult.passed;
-        emit Send_TextBrowser_NewMessage(
-            gpuResult.passed
-                ? tr("Compatible with waifu2x-ncnn-vulkan: Yes.")
-                : tr("Compatible with waifu2x-ncnn-vulkan: No. %1")
-                    .arg(gpuResult.deviceName.isEmpty()
-                             ? gpuResult.diagnostic
-                             : hardwareVulkanAdvice(gpuResult.deviceName)));
-
-        if (!gpuResult.passed)
-        {
-            QFile::remove(outputPath);
-            request.device = EngineTestDevice::SoftwareCpu;
-            const EngineTestResult cpuResult = EngineTestRunner::run(request, backendClient);
-            isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU = cpuResult.passed;
-            emit Send_TextBrowser_NewMessage(
-                cpuResult.passed
-                    ? tr("Compatible with waifu2x-ncnn-vulkan (CPU): Yes.")
-                    : tr("Compatible with waifu2x-ncnn-vulkan (CPU): No. %1")
-                        .arg(cpuResult.diagnostic));
-        }
-    }
-    emit Send_Add_progressBar_CompatibilityTest();
-
     const RuntimeDependencies runtimeDependencies(Current_Path, backendClient);
     const QString enginesDirectory = runtimeDependencies.runtimeDirectory();
-    const auto testEngine = [&](const QString &name, const QString &program,
-                                const QStringList &arguments, const QString &resultPath,
-                                int timeoutMs = 30000, bool requireHardwareVulkan = true,
-                                const QString &workingDirectory = QString()) {
-        EngineTestRequest request;
-        request.name = name;
-        request.executable = program;
-        request.workingDirectory = workingDirectory.isEmpty()
-            ? QFileInfo(program).absolutePath()
-            : workingDirectory;
-        request.arguments = arguments;
-        request.outputPath = resultPath;
-        request.timeoutMs = timeoutMs;
-        request.device = requireHardwareVulkan
-            ? EngineTestDevice::HardwareGpu : EngineTestDevice::SoftwareCpu;
-        const EngineTestResult result = (!testDirectoryReady || !inputImageReady)
-            ? EngineTestResult{false, false, false, false, false, -1, QString(),
-                               tr("The executable, test image, or writable test directory is unavailable."),
-                               QByteArray(), QByteArray()}
-            : EngineTestRunner::run(request, backendClient);
-        const bool completed = result.passed;
-        QString diagnostics = result.diagnostic;
-        if (!completed && requireHardwareVulkan && !result.deviceAccepted
-            && !result.deviceName.isEmpty())
-        {
-            diagnostics = hardwareVulkanAdvice(result.deviceName);
-        }
-        emit Send_TextBrowser_NewMessage(
-            completed
-                ? tr("Compatible with %1: Yes.").arg(name)
-                : tr("Compatible with %1: No. %2").arg(name, diagnostics));
-        emit Send_Add_progressBar_CompatibilityTest();
-        return completed;
-    };
     const auto reportUnavailable = [&](const QString &name, bool &compatible, const QString &advice) {
         compatible = false;
-        emit Send_TextBrowser_NewMessage(
-            tr("Compatible with %1: No. %2").arg(name, advice));
+        emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(name, advice));
         emit Send_Add_progressBar_CompatibilityTest();
-    };
-    const auto withGpuSelector = [](QStringList arguments, const QString &selector) {
-        arguments << "-g" << selector;
-        return arguments;
     };
     const auto testGpuThenCpu = [&](const QString &name, const QString &program,
                                     const QStringList &arguments, const QString &resultPath,
                                     bool &gpuResult, bool &cpuResult, int timeoutMs = 30000,
                                     const QString &workingDirectory = QString()) {
-        gpuResult = testEngine(name + " (GPU)", program,
-                               withGpuSelector(arguments, "0"), resultPath, timeoutMs, true,
-                               workingDirectory);
-        if (gpuResult)
+        gpuResult = false;
+        cpuResult = false;
+        if (!testDirectoryReady || !inputImageReady)
         {
-            cpuResult = false;
+            emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. The test image or writable directory is unavailable.").arg(name));
+            emit Send_Add_progressBar_CompatibilityTest();
             return;
         }
-        cpuResult = testEngine(name + " (CPU)", program,
-                               withGpuSelector(arguments, "0"), resultPath, timeoutMs, false,
-                               workingDirectory);
+        QJsonArray args;
+        for (const QString &argument : arguments) args.append(argument);
+        args.append(QStringLiteral("-g"));
+        args.append(QStringLiteral("0"));
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("compatibility_probe")},
+            {QStringLiteral("id"), QStringLiteral("compatibility-probe")},
+            {QStringLiteral("program"), program},
+            {QStringLiteral("args"), args},
+            {QStringLiteral("cwd"), workingDirectory.isEmpty() ? QFileInfo(program).absolutePath() : workingDirectory},
+            {QStringLiteral("output_path"), resultPath},
+            {QStringLiteral("timeout_ms"), timeoutMs}
+        }, timeoutMs * 2 + 10000);
+        if (!response.value(QStringLiteral("ok")).toBool())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(
+                name, response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
+            emit Send_Add_progressBar_CompatibilityTest();
+            return;
+        }
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        const auto report = [&](const QJsonObject &result, const QString &device, bool &passed) {
+            passed = result.value(QStringLiteral("passed")).toBool();
+            QString diagnostic = result.value(QStringLiteral("diagnostic")).toString();
+            const QString deviceName = result.value(QStringLiteral("device_name")).toString();
+            if (!passed && device == QStringLiteral("GPU")
+                && !result.value(QStringLiteral("device_accepted")).toBool() && !deviceName.isEmpty())
+                diagnostic = hardwareVulkanAdvice(deviceName);
+            emit Send_TextBrowser_NewMessage(passed
+                ? tr("Compatible with %1 (%2): Yes.").arg(name, device)
+                : tr("Compatible with %1 (%2): No. %3").arg(name, device, diagnostic));
+            emit Send_Add_progressBar_CompatibilityTest();
+        };
+        report(data.value(QStringLiteral("gpu")).toObject(), QStringLiteral("GPU"), gpuResult);
+        if (data.value(QStringLiteral("cpu")).isObject())
+            report(data.value(QStringLiteral("cpu")).toObject(), QStringLiteral("CPU"), cpuResult);
     };
+
+    if (!backendClient->runtimeAvailable(QStringLiteral("waifu2x-ncnn-vulkan")))
+        reportUnavailable(QStringLiteral("waifu2x-ncnn-vulkan"), isCompatible_Waifu2x_NCNN_Vulkan_NEW,
+                          tr("Install the Linux runtime supplied with this application."));
+    else
+        testGpuThenCpu(QStringLiteral("waifu2x-ncnn-vulkan"),
+            backendClient->runtimeExecutable(QStringLiteral("waifu2x-ncnn-vulkan")),
+            QStringList() << "-i" << inputPath << "-o" << outputPath << "-s" << "2"
+                          << "-n" << "0" << "-t" << "32"
+                          << "-m" << "models-upconv_7_anime_style_art_rgb" << "-j" << "1:1:1",
+            outputPath, isCompatible_Waifu2x_NCNN_Vulkan_NEW,
+            isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU, 60000,
+            backendClient->runtimeDirectory(QStringLiteral("waifu2x-ncnn-vulkan")));
 
     const QString realSrDirectory = enginesDirectory + "/realsr-ncnn-vulkan";
     testGpuThenCpu(

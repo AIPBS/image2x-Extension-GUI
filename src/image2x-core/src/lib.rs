@@ -503,6 +503,23 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             };
             Response::ok(id, "image_result", result.wire_value()?)
         }
+        Request::CompatibilityProbe {
+            id,
+            program,
+            args,
+            cwd,
+            output_path,
+            timeout_ms,
+        } => {
+            let result = engine_probe::run_compatibility_probe(
+                &program,
+                &args,
+                Path::new(&cwd),
+                timeout_ms,
+                Path::new(&output_path),
+            );
+            Response::ok(id, "compatibility_probe", serde_json::to_value(result)?)
+        }
         Request::TestEngine {
             id,
             program,

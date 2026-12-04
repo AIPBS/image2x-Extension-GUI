@@ -320,6 +320,15 @@ pub enum Request {
         #[serde(default)]
         retry_count: u32,
     },
+    CompatibilityProbe {
+        id: String,
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        cwd: String,
+        output_path: String,
+        timeout_ms: u64,
+    },
     TestEngine {
         id: String,
         program: String,

@@ -54,6 +54,7 @@
 - Prevent old settings backups from being reapplied after reset or migration.
 - Report automatic settings-save failures and keep migration paths consistent.
 - Report interrupted compatibility checks and unavailable installer status clearly.
+- Reject invalid Windows compatibility outputs and mark untested checks clearly.
 
 ## v1.6.1 (2026-10-14)
 

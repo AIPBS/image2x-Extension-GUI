@@ -13,6 +13,8 @@ struct State {
     done: usize,
     total: usize,
     events: Vec<Value>,
+    results: Vec<Value>,
+    show_gpu_support: bool,
     cancel: Option<Arc<AtomicBool>>,
     last_poll: Option<Instant>,
 }
@@ -29,6 +31,7 @@ fn lock() -> Result<std::sync::MutexGuard<'static, State>, String> {
 fn publish(event: Value) -> Result<(), String> {
     let mut state = lock()?;
     state.done += 1;
+    state.results.push(event.clone());
     state.events.push(event);
     Ok(())
 }
@@ -49,6 +52,8 @@ pub(crate) fn start(application: String, parent: String, suite_id: String) -> Re
             done: 0,
             total: 0,
             events: Vec::new(),
+            results: Vec::new(),
+            show_gpu_support: false,
             cancel: Some(Arc::clone(&flag)),
             last_poll: Some(Instant::now()),
         };
@@ -118,7 +123,7 @@ fn run(application: &str, parent: &str, cancel: &Cancellation) -> Result<(), Str
         crate::compatibility_windows::run(Path::new(application), &directory, cancel, |event| {
             match event["kind"].as_str() {
                 Some("total") => lock()?.total = event["total"].as_u64().unwrap_or(0) as usize,
-                Some("starting") => lock()?.events.push(event),
+                Some("starting" | "not_tested") => lock()?.events.push(event),
                 _ => publish(event)?,
             }
             Ok(())
@@ -150,6 +155,7 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
                 .iter()
                 .any(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available)
         {
+            lock()?.show_gpu_support = true;
             publish(json!({"kind":"unavailable", "name":probe.name}))?;
             continue;
         }
@@ -168,9 +174,16 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
         if cancel.is_cancelled() {
             return Err("Compatibility suite cancelled.".into());
         }
-        publish(
-            json!({"kind":"engine", "name":probe.name, "key":probe.key, "proprietary":probe.proprietary, "result":result}),
-        )?;
+        if matches!(
+            probe.key.as_str(),
+            "waifu" | "srmd" | "realsr" | "realesrgan" | "realcugan"
+        ) && !result.gpu.passed
+        {
+            lock()?.show_gpu_support = true;
+        }
+        publish(json!({"kind":"engine", "name":probe.name, "key":probe.key,
+                       "proprietary":probe.proprietary,
+                       "result":crate::compatibility_policy::engine(&result)}))?;
     }
     let input = directory.join("Compatibility_Test.png");
     for utility in [
@@ -195,11 +208,21 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
             Ok(passed) => (passed, String::new()),
             Err(error) => (false, error),
         };
+        let guidance = crate::utility_probe::guidance(utility);
+        let diagnostic = if !passed && error.is_empty() {
+            &guidance
+        } else {
+            &error
+        };
         publish(
-            json!({"kind":"utility", "key":utility, "passed":passed, "diagnostic":error,
-                       "guidance":crate::utility_probe::guidance(utility)}),
+            json!({"kind":"utility", "key":utility, "passed":passed, "diagnostic":diagnostic,
+                       "guidance":guidance}),
         )?;
     }
+    let event = json!({"kind":"unsupported", "options":crate::compatibility_policy::unsupported()});
+    let mut state = lock()?;
+    state.results.push(event.clone());
+    state.events.push(event);
     Ok(())
 }
 fn cleanup(directory: &Path) -> Result<(), String> {
@@ -216,8 +239,17 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
         return Err("Compatibility suite not found.".into());
     }
     state.last_poll = Some(Instant::now());
+    let (summary, details) = crate::compatibility_policy::lines(&state.results);
+    let recommendation = crate::compatibility_policy::windows_recommendation(&state.results);
+    let auto_waifu = state.results.iter().any(|event| {
+        event["kind"] == "engine"
+            && event["key"] == "waifu"
+            && event["result"]["gpu_passed"] == true
+    });
     Ok(
         json!({"running":state.running, "done":state.done, "total":state.total, "poll_after_ms":150,
+               "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
+               "recommendation":recommendation, "auto_waifu":auto_waifu,
                "events":std::mem::take(&mut state.events)}),
     )
 }

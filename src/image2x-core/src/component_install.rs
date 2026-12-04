@@ -25,6 +25,9 @@ pub struct InstallStatus {
     pub finished: bool,
     pub success: bool,
     pub error: String,
+    pub status_text: String,
+    pub poll_after_ms: u64,
+    pub status_timeout_ms: u64,
 }
 
 static ACTIVE: OnceLock<Mutex<Option<Arc<Mutex<InstallStatus>>>>> = OnceLock::new();
@@ -254,6 +257,14 @@ pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
             finished: state.finished,
             success: state.success,
             error: state.error.clone(),
+            status_text: match state.phase.as_str() {
+                "non-free" => "Downloading proprietary W2xEX models...",
+                "distributable" => "Downloading distributable engines and public models...",
+                _ => "",
+            }
+            .to_owned(),
+            poll_after_ms: 250,
+            status_timeout_ms: 30000,
         }
     };
     Ok(result)

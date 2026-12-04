@@ -7,7 +7,9 @@
 
 mod animation;
 mod animation_flow;
+mod compatibility_image;
 mod compatibility_plan;
+mod compatibility_policy;
 mod compatibility_suite;
 mod compatibility_windows;
 pub mod component_install;
@@ -177,7 +179,13 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             &mode,
             &job_id,
         ) {
-            Ok(()) => Response::ok(id, "component_install_started", serde_json::json!({})),
+            Ok(()) => Response::ok(
+                id,
+                "component_install_started",
+                serde_json::json!({
+                    "poll_after_ms": 250, "status_timeout_ms": 30000
+                }),
+            ),
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::ComponentInstallPoll { id, job_id } => match component_install::poll(&job_id) {

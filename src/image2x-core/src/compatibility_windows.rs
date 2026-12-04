@@ -19,6 +19,21 @@ pub(crate) fn run(
     mut emit: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<(), String> {
     let fixture = application.join("Compatibility_Test");
+    for name in [
+        "Compatibility_Test.jpg",
+        "Compatibility_Test_1.jpg",
+        "CompatibilityTest_Video.mp4",
+        "CompatibilityTest_GIF.gif",
+        "CompatibilityTest_Sound.wav",
+    ] {
+        let path = fixture.join(name);
+        if !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+            return Err(format!(
+                "Required compatibility suite input is missing or empty: {}",
+                path.display()
+            ));
+        }
+    }
     let input = fixture
         .join("Compatibility_Test.jpg")
         .to_string_lossy()
@@ -327,18 +342,41 @@ pub(crate) fn run(
             passed = result.started
                 && result.finished
                 && !result.timed_out
+                && result.exit_code == Some(0)
+                && result.diagnostic.is_empty()
                 && (!check.reject_failed || !failed)
                 && if check.duration {
                     result.stdout.to_lowercase().contains("duration=")
                 } else {
-                    check.output.as_ref().is_some_and(|p| p.is_file())
+                    check.output.as_ref().is_some_and(|p| {
+                        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
+                    })
                 };
             diagnostic = result.diagnostic;
+            if passed && (check.retries == 3 || matches!(check.key, "imagemagick" | "gifsicle")) {
+                if let Some(output) = &check.output {
+                    if let Err(error) =
+                        crate::compatibility_image::verify(application, output, cancel)
+                    {
+                        passed = false;
+                        diagnostic = error;
+                    }
+                }
+            }
+            if !passed && diagnostic.is_empty() {
+                diagnostic = format!(
+                    "Probe did not produce a valid result (exit: {:?}).",
+                    result.exit_code
+                );
+            }
             if passed {
                 break;
             }
         }
         emit(json!({"kind":"windows", "key":check.key, "passed":passed, "diagnostic":diagnostic}))?;
     }
+    emit(
+        json!({"kind":"not_tested", "keys":["realesrgan", "realcugan", "ifrnet", "rtx", "maxine", "apng"]}),
+    )?;
     Ok(())
 }

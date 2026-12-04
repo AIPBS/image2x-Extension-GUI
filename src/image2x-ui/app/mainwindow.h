@@ -125,7 +125,8 @@ public:
     QSet<QString> compatibilityUntested;
     bool compatibilityShowGpuSupport = false;
     bool compatibilityAutoWaifu = false;
-    QStringList compatibilityResultLines;
+    QJsonArray compatibilityResultRows;
+    QJsonObject proprietaryCompatibilityPolicy;
     QJsonObject compatibilityRecommendation;
     QJsonObject compatibilityPairPolicy;
     QIcon *MainIcon_QIcon = new QIcon();
@@ -388,6 +389,7 @@ public:
     int Waifu2x_Compatibility_Test();//引擎兼容性检测
     void InitializeCompatibilityCpuCheckboxes();
     void InitializeProprietaryCompatibilityModels();
+    void RetranslateCompatibilityPresentation();
     void UpdateProprietaryModelAvailability(const QJsonObject &event);
     void ShowGpuSupportPanel();
     QMap<QCheckBox *, QCheckBox *> CompatibilityCpuCheckboxes;

@@ -236,6 +236,7 @@ void MainWindow::UpdateProprietaryModelAvailability(const QJsonObject &event)
         const bool enabled = model.value(QStringLiteral("enabled")).toBool();
         if (!enabled) {
             checkbox->setChecked(false);
+            checkbox->setProperty("compatibilityResult", QVariant());
             checkbox->setToolTip(tr("Proprietary W2xEX model. It is tested only when its model files are installed."));
         }
         checkbox->setEnabled(enabled);
@@ -245,37 +246,96 @@ void MainWindow::UpdateProprietaryModelAvailability(const QJsonObject &event)
         delete it.value();
         it = proprietaryCompatibilityCheckboxes.erase(it);
     }
-    const RuntimeDependencies dependencies(Current_Path, backendClient);
-    const QString status = policy.value(QStringLiteral("status")).toString();
-    const int availableCount = policy.value(QStringLiteral("available_count")).toInt();
+    proprietaryCompatibilityPolicy = policy;
     proprietaryCompatibilityGroup->setEnabled(policy.value(QStringLiteral("group_enabled")).toBool());
-
-    if (status == QStringLiteral("runtime_missing"))
-    {
-        proprietaryCompatibilityStatus->setText(tr(
-            "The proprietary model files may be present, but the Linux Real-ESRGAN runtime is missing. "
-            "Install it with:\n%1")
-            .arg(dependencies.installCommand(RuntimeEngine::RealESRGANNcnnVulkan)));
-    }
-    else if (status == QStringLiteral("models_missing"))
-    {
-        proprietaryCompatibilityStatus->setText(tr(
-            "Proprietary model files are not downloaded. To enable these tests, run "
-            "./scripts/download_non_free_models.sh --latest from the src directory."));
-    }
-    else if (status == QStringLiteral("available"))
-    {
-        proprietaryCompatibilityStatus->setText(
-            tr("Installed proprietary models available for testing: %1/%2."
-               " Missing rows remain disabled.")
-                .arg(availableCount)
-                .arg(policy.value(QStringLiteral("total_count")).toInt()));
-    }
-    else
-    {
+    if (policy.value(QStringLiteral("status")).toString() != QStringLiteral("runtime_missing")
+        && policy.value(QStringLiteral("status")).toString() != QStringLiteral("models_missing")
+        && policy.value(QStringLiteral("status")).toString() != QStringLiteral("available")) {
         proprietaryCompatibilityGroup->setEnabled(false);
-        qWarning() << "Invalid proprietary model policy status:" << status;
+        qWarning() << "Invalid proprietary model policy status:" << policy.value(QStringLiteral("status")).toString();
     }
+    RetranslateCompatibilityPresentation();
+}
+
+void MainWindow::RetranslateCompatibilityPresentation()
+{
+    for (auto it = CompatibilityCpuCheckboxes.cbegin(); it != CompatibilityCpuCheckboxes.cend(); ++it) {
+        QCheckBox *gpu = it.key();
+        QCheckBox *cpu = it.value();
+        QString name = gpu->text();
+        if (name.startsWith(QStringLiteral("GPU: "))) name.remove(0, 5);
+        gpu->setText(QStringLiteral("GPU: ") + name);
+        cpu->setText(QStringLiteral("CPU"));
+        cpu->setToolTip(tr("CPU fallback for %1").arg(name));
+    }
+#ifdef PLATFORM_WINDOWS
+    const QMap<QString, QCheckBox *> untestedWidgets = {
+        {"realesrgan", ui->checkBox_isCompatible_RealESRGAN},
+        {"realcugan", ui->checkBox_isCompatible_RealCUGAN},
+        {"ifrnet", ui->checkBox_isCompatible_IFRNetNcnnVulkan},
+        {"rtx", ui->checkBox_isCompatible_RTXSuperRes},
+        {"maxine", ui->checkBox_isCompatible_NvidiaMaxine},
+        {"apng", ui->checkBox_isCompatible_APNG}
+    };
+    for (auto it = untestedWidgets.cbegin(); it != untestedWidgets.cend(); ++it) {
+        if (!compatibilityUntested.contains(it.key())) continue;
+        if (!it.value()->text().endsWith(tr(" (not tested)")))
+            it.value()->setText(it.value()->text() + tr(" (not tested)"));
+        it.value()->setToolTip(tr("Not tested"));
+        QCheckBox *cpu = CompatibilityCpuCheckboxes.value(it.value(), nullptr);
+        if (cpu) cpu->setToolTip(tr("Not tested"));
+    }
+#endif
+    if (proprietaryCompatibilityGroup && proprietaryCompatibilityStatus) {
+        proprietaryCompatibilityGroup->setTitle(tr("Proprietary W2xEX models (optional)"));
+        const QString status = proprietaryCompatibilityPolicy.value(QStringLiteral("status")).toString();
+        if (status.isEmpty()) {
+            proprietaryCompatibilityStatus->setText(tr("Checking for proprietary model files..."));
+        } else if (status == QStringLiteral("runtime_missing")) {
+            const RuntimeDependencies dependencies(Current_Path, backendClient);
+            proprietaryCompatibilityStatus->setText(tr(
+                "The proprietary model files may be present, but the Linux Real-ESRGAN runtime is missing. "
+                "Install it with:\n%1")
+                .arg(dependencies.installCommand(RuntimeEngine::RealESRGANNcnnVulkan)));
+        } else if (status == QStringLiteral("models_missing")) {
+            proprietaryCompatibilityStatus->setText(tr(
+                "Proprietary model files are not downloaded. To enable these tests, run "
+                "./scripts/download_non_free_models.sh --latest from the src directory."));
+        } else if (status == QStringLiteral("available")) {
+            proprietaryCompatibilityStatus->setText(tr(
+                "Installed proprietary models available for testing: %1/%2."
+                " Missing rows remain disabled.")
+                .arg(proprietaryCompatibilityPolicy.value(QStringLiteral("available_count")).toInt())
+                .arg(proprietaryCompatibilityPolicy.value(QStringLiteral("total_count")).toInt()));
+        }
+        for (QCheckBox *checkbox : proprietaryCompatibilityCheckboxes) {
+#ifdef PLATFORM_LINUX
+            const QVariant stored = checkbox->property("compatibilityResult");
+            if (stored.isValid()) {
+                const QJsonObject result = QJsonObject::fromVariantMap(stored.toMap());
+                checkbox->setToolTip(tr("GPU: %1; CPU fallback: %2").arg(
+                    compatibilityState(result.value(QStringLiteral("gpu_state")).toString()),
+                    compatibilityState(result.value(QStringLiteral("cpu_state")).toString())));
+                continue;
+            }
+#endif
+            checkbox->setToolTip(tr("Proprietary W2xEX model. It is tested only when its model files are installed."));
+        }
+    }
+#ifdef PLATFORM_LINUX
+    for (QDialog *dialog : findChildren<QDialog *>(QStringLiteral("compatibilityResultsDialog"))) {
+        dialog->setWindowTitle(tr("Compatibility Test Results"));
+        QPlainTextEdit *text = dialog->findChild<QPlainTextEdit *>(QStringLiteral("compatibilityResultsText"));
+        if (text) {
+            QStringList lines;
+            const QJsonArray rows = QJsonArray::fromVariantList(dialog->property("compatibilityRows").toList());
+            for (const QJsonValue &row : rows) lines.append(compatibilityReportRow(row.toObject()));
+            text->setPlainText(lines.join("\n"));
+        }
+        QPushButton *close = dialog->findChild<QPushButton *>(QStringLiteral("compatibilityResultsCloseButton"));
+        if (close) close->setText(tr("Close"));
+    }
+#endif
 }
 
 void MainWindow::on_pushButton_compatibilityTest_clicked()
@@ -608,7 +668,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
     QMap<QString, QJsonObject> proprietaryResults;
     QJsonArray unsupportedOptions;
     QStringList summaryLines;
-    QStringList resultLines;
+    QJsonArray resultRows;
     bool showGpuSupport = false;
     bool autoWaifu = false;
     QJsonObject pairPolicy;
@@ -702,7 +762,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
         if (running) QThread::msleep(data.value(QStringLiteral("poll_after_ms")).toInt(150));
         else {
             for (const QJsonValue &line : data.value(QStringLiteral("localized_summary")).toArray()) summaryLines.append(compatibilityReportRow(line.toObject()));
-            for (const QJsonValue &line : data.value(QStringLiteral("localized_details")).toArray()) resultLines.append(compatibilityReportRow(line.toObject()));
+            resultRows = data.value(QStringLiteral("localized_details")).toArray();
         }
     }
     if (!suiteSucceeded)
@@ -722,7 +782,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }, Qt::QueuedConnection);
         return 1;
     }
-    compatibilityResultLines = resultLines;
+    compatibilityResultRows = resultRows;
     compatibilityShowGpuSupport = showGpuSupport;
     compatibilityAutoWaifu = autoWaifu;
     compatibilityPairPolicy = pairPolicy;
@@ -739,6 +799,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
             if (!checkbox || !checkbox->isEnabledTo(proprietaryCompatibilityGroup)) continue;
             const QJsonObject result = it.value();
             checkbox->setChecked(result.value(QStringLiteral("compatible")).toBool());
+            checkbox->setProperty("compatibilityResult", result.toVariantMap());
             checkbox->setToolTip(tr("GPU: %1; CPU fallback: %2").arg(
                 compatibilityState(result.value(QStringLiteral("gpu_state")).toString()),
                 compatibilityState(result.value(QStringLiteral("cpu_state")).toString())));
@@ -1031,17 +1092,21 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
         UiRouting::compatibilityTabIndex(ui->tabWidget, ui->tab_CompatibilityTest));
 #ifdef PLATFORM_LINUX
     QDialog *resultsDialog = new QDialog(this);
+    resultsDialog->setObjectName(QStringLiteral("compatibilityResultsDialog"));
+    resultsDialog->setProperty("compatibilityRows", compatibilityResultRows.toVariantList());
     resultsDialog->setAttribute(Qt::WA_DeleteOnClose);
     resultsDialog->setWindowTitle(tr("Compatibility Test Results"));
     resultsDialog->resize(780, 700);
     QVBoxLayout *resultsLayout = new QVBoxLayout(resultsDialog);
     QPlainTextEdit *resultsText = new QPlainTextEdit(resultsDialog);
+    resultsText->setObjectName(QStringLiteral("compatibilityResultsText"));
     resultsText->setReadOnly(true);
-    resultsText->setPlainText(compatibilityResultLines.join("\n"));
     resultsLayout->addWidget(resultsText);
     QPushButton *closeResultsButton = new QPushButton(tr("Close"), resultsDialog);
+    closeResultsButton->setObjectName(QStringLiteral("compatibilityResultsCloseButton"));
     connect(closeResultsButton, &QPushButton::clicked, resultsDialog, &QDialog::accept);
     resultsLayout->addWidget(closeResultsButton, 0, Qt::AlignRight);
+    RetranslateCompatibilityPresentation();
     resultsDialog->show();
     resultsDialog->raise();
     resultsDialog->activateWindow();

@@ -327,6 +327,7 @@ MainWindow::~MainWindow()
     // Backend shutdown may emit disconnect notifications after the UI is gone.
     disconnect(backendClient, nullptr, this, nullptr);
     delete ui;
+    ui = nullptr;
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -411,7 +412,13 @@ int MainWindow::Force_close()
 */
 void MainWindow::changeEvent(QEvent *e)
 {
-    if((e->type()==QEvent::WindowStateChange)&&this->isMinimized())
+    QMainWindow::changeEvent(e);
+    if (ui && e->type() == QEvent::LanguageChange)
+    {
+        ui->retranslateUi(this);
+        RetranslateCompatibilityPresentation();
+    }
+    if(ui && (e->type()==QEvent::WindowStateChange)&&this->isMinimized())
     {
         if(ui->checkBox_MinimizeToTaskbar->isChecked())
         {
@@ -929,6 +936,7 @@ void MainWindow::on_comboBox_language_currentIndexChanged(int index)
     {
         qApp->installTranslator(translator);
         ui->retranslateUi(this);
+        RetranslateCompatibilityPresentation();
         Table_FileCount_reload();
         Init_Table();
         Init_SystemTrayIcon();

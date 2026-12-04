@@ -58,6 +58,7 @@
 - Reject invalid Windows compatibility outputs and mark untested checks clearly.
 - Restore translated compatibility and installer messages.
 - Preserve compatibility results on inventory refresh and complete Chinese translations.
+- Refresh existing compatibility results when the language changes.
 
 ## v1.6.1 (2026-10-14)
 

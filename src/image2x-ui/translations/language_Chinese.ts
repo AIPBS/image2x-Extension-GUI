@@ -4,6 +4,10 @@
 <context>
     <name>MainWindow</name>
     <message>
+        <source>CPU fallback for %1</source>
+        <translation>%1 的 CPU 回退</translation>
+    </message>
+    <message>
         <source>pass</source>
         <translation>通过</translation>
     </message>

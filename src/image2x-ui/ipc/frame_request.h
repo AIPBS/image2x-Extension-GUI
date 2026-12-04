@@ -33,13 +33,6 @@ inline bool retryCount(BackendClient *backend, int attempts, bool autoAdjust,
     return *count >= 0;
 }
 
-inline QString modelForEngine(int engineIndex, const QString &selectedModel)
-{
-    if (engineIndex == 1) return QStringLiteral("cain");
-    if (engineIndex == 2) return QStringLiteral("best");
-    return selectedModel;
-}
-
 struct JobSettings
 {
     const int engineIndex;
@@ -50,30 +43,25 @@ struct JobSettings
     const bool showProgress;
 
     bool usesRifeBackend() const { return engineIndex == 0; }
-    QString engine() const
-    {
-        switch (engineIndex)
-        {
-            case 0: return QStringLiteral("rife-ncnn-vulkan");
-            case 1: return QStringLiteral("cain-ncnn-vulkan");
-            case 2: return QStringLiteral("dain-ncnn-vulkan");
-            case 3: return QStringLiteral("ifrnet-ncnn-vulkan");
-            default: return QString();
-        }
-    }
-    int initialMultiplier() const { return engineIndex == 2 ? fpsMultiple : 2; }
-    int expectedFrames(int sourceFrames) const { return sourceFrames * initialMultiplier(); }
-    QStringList roundArguments(const QString &input, const QString &output,
-                               int frameDigits, bool automaticUhd) const
-    {
-        QStringList arguments{QStringLiteral("-i"), input, QStringLiteral("-o"), output,
-                              QStringLiteral("-f"), QStringLiteral("%0") + QString::number(frameDigits) + QStringLiteral("d.png")};
-        arguments.append(options);
-        if (usesRifeBackend() && automaticUhd && !arguments.contains(QStringLiteral("-u")))
-            arguments.append(QStringLiteral("-u"));
-        return arguments;
-    }
 };
+
+inline QJsonObject plan(BackendClient *client, const JobSettings &settings,
+                        const QString &input, const QString &output,
+                        int sourceFrames, int targetFrames, bool automaticUhd)
+{
+    if (!client) return {};
+    const QJsonObject response = client->runRequestBlocking({
+        {"type", "plan_frames"}, {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {"engine_index", settings.engineIndex}, {"model", settings.model},
+        {"options", QJsonArray::fromStringList(settings.options)},
+        {"fps_multiple", settings.fpsMultiple}, {"source_frames", sourceFrames},
+        {"target_frames", targetFrames}, {"automatic_uhd", automaticUhd},
+        {"input_path", input}, {"output_path", output}
+    }, 3000);
+    if (!response.value("ok").toBool() || response.value("event").toString() != "frame_plan")
+        return {};
+    return response.value("data").toObject();
+}
 
 inline QString newId()
 {
@@ -132,6 +120,9 @@ inline BackendProcessResult result(const QJsonObject &response)
     result.exitCode = data.value(QStringLiteral("exit_code")).toInt(-1);
     result.timedOut = data.value(QStringLiteral("timed_out")).toBool();
     result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
+    result.success = response.value(QStringLiteral("ok")).toBool()
+        && response.value(QStringLiteral("event")).toString() == QStringLiteral("process_frames")
+        && data.value(QStringLiteral("succeeded")).toBool();
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();

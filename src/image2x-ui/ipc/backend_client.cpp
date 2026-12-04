@@ -32,6 +32,7 @@
 BackendClient::BackendClient(QObject *parent)
     : QObject(parent)
 {
+    progressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
     connect(&backendProcess, &QProcess::started, this, &BackendClient::connectSocket);
     connect(&backendProcess,
             QOverload<QProcess::ProcessError>::of(&QProcess::errorOccurred),
@@ -42,6 +43,16 @@ BackendClient::BackendClient(QObject *parent)
     connect(&socket, &QLocalSocket::connected, this, [this] {
         send(QJsonObject{{QStringLiteral("type"), QStringLiteral("hello")},
                          {QStringLiteral("id"), QString::number(nextRequestId++)}});
+        sendNextUiProgress();
+    });
+    connect(&socket, &QLocalSocket::disconnected, this, [this] {
+        progressInFlight = false;
+        fileEstimatePending = false;
+        pendingData.clear();
+        if (!progressRequests.isEmpty())
+            emit unavailable(QStringLiteral("Progress updates are waiting for the backend."));
+        if (backendProcess.state() != QProcess::NotRunning)
+            QTimer::singleShot(100, this, &BackendClient::connectSocket);
     });
     connect(&socket, &QLocalSocket::readyRead, this, &BackendClient::readSocket);
     connect(&socket,
@@ -82,6 +93,10 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
 
     QStringList arguments{QStringLiteral("--socket"), socketPath,
                           QStringLiteral("--application-directory"), applicationDirectory};
+#ifdef PLATFORM_LINUX
+    arguments << QStringLiteral("--app-data-directory")
+              << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+#endif
 #ifdef Q_OS_WIN
     arguments << QStringLiteral("--parent-pid") << QString::number(QCoreApplication::applicationPid());
 #endif
@@ -283,6 +298,8 @@ BackendProcessResult BackendClient::runCommandBlocking(const QString &program,
     result.exitCode = data.value(QStringLiteral("exit_code")).toInt(-1);
     result.timedOut = data.value(QStringLiteral("timed_out")).toBool();
     result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
+    result.success = response.value(QStringLiteral("ok")).toBool()
+        && data.value(QStringLiteral("succeeded")).toBool();
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
@@ -326,6 +343,8 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
     result.exitCode = data.value(QStringLiteral("exit_code")).toInt(-1);
     result.timedOut = data.value(QStringLiteral("timed_out")).toBool();
     result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
+    result.success = response.value(QStringLiteral("ok")).toBool()
+        && data.value(QStringLiteral("succeeded")).toBool();
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
@@ -384,6 +403,8 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
     result.exitCode = data.value(QStringLiteral("exit_code")).toInt(-1);
     result.timedOut = data.value(QStringLiteral("timed_out")).toBool();
     result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
+    result.success = response.value(QStringLiteral("ok")).toBool()
+        && data.value(QStringLiteral("succeeded")).toBool();
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
@@ -450,6 +471,52 @@ void BackendClient::listModels()
                      {QStringLiteral("id"), QString::number(nextRequestId++)}});
 }
 
+void BackendClient::requestSupporters(const QString &requestId)
+{
+    send(QJsonObject{{QStringLiteral("type"), QStringLiteral("supporters")},
+                     {QStringLiteral("id"), requestId}});
+}
+
+void BackendClient::queueUiProgress(QJsonObject request)
+{
+    const quint64 sequence = ++progressSequence;
+    request.insert(QStringLiteral("type"), QStringLiteral("ui_progress"));
+    request.insert(QStringLiteral("id"), QStringLiteral("ui-progress-%1").arg(sequence));
+    request.insert(QStringLiteral("session"), progressSession);
+    request.insert(QStringLiteral("sequence"), double(sequence));
+    progressRequests.enqueue(request);
+    if (!isConnected())
+        emit unavailable(QStringLiteral("Progress updates are waiting for the backend."));
+    sendNextUiProgress();
+}
+
+void BackendClient::sendNextUiProgress()
+{
+    if (progressInFlight || progressRequests.isEmpty() || !isConnected())
+        return;
+    progressInFlight = true;
+    send(progressRequests.head());
+}
+
+void BackendClient::requestUiEstimate(quint64 elapsed)
+{
+    if (isConnected() && progressRequests.isEmpty())
+        queueUiProgress({{QStringLiteral("action"), QStringLiteral("estimate")},
+                         {QStringLiteral("elapsed"), double(elapsed)}});
+}
+
+bool BackendClient::requestFileEstimate(QJsonObject request)
+{
+    if (!isConnected() || fileEstimatePending)
+        return false;
+    request.insert(QStringLiteral("type"), QStringLiteral("queue_progress"));
+    request.insert(QStringLiteral("id"), QStringLiteral("file-progress-estimate"));
+    fileEstimateGeneration = request.take(QStringLiteral("generation")).toDouble();
+    fileEstimatePending = true;
+    send(request);
+    return true;
+}
+
 void BackendClient::connectSocket()
 {
     if (socket.state() != QLocalSocket::UnconnectedState)
@@ -483,6 +550,36 @@ void BackendClient::readSocket()
             continue;
         }
         const QJsonObject event = document.object();
+        const QString id = event.value(QStringLiteral("id")).toString();
+        if (progressInFlight && !progressRequests.isEmpty()
+            && id == progressRequests.head().value(QStringLiteral("id")).toString())
+        {
+            progressInFlight = false;
+            if (event.value(QStringLiteral("ok")).toBool())
+            {
+                progressRequests.dequeue();
+                emit uiProgress(event.value(QStringLiteral("data")).toObject());
+                sendNextUiProgress();
+            }
+            else
+            {
+                emit unavailable(QStringLiteral("Progress update retained: ")
+                    + event.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+            }
+        }
+        if (id == QStringLiteral("file-progress-estimate"))
+        {
+            fileEstimatePending = false;
+            if (event.value(QStringLiteral("ok")).toBool())
+            {
+                QJsonObject data = event.value(QStringLiteral("data")).toObject();
+                data.insert(QStringLiteral("generation"), fileEstimateGeneration);
+                emit fileEstimate(data);
+            }
+            else
+                emit unavailable(QStringLiteral("Unable to estimate file progress: ")
+                    + event.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        }
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime"))
         {
             QMap<QString, QJsonObject> records;

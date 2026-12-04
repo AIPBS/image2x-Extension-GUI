@@ -128,10 +128,26 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
     QString ErrorMSG="";
     QString StanderMSG="";
 #endif
+#ifndef PLATFORM_LINUX
     int FrameNumDigits = CalNumDigits(FileNum_MAX);
+#endif
     //========
     int MultiFPS_MAX = ui->spinBox_MultipleOfFPS_VFI->value();
+#ifdef PLATFORM_LINUX
+    const FrameRequest::JobSettings frameSettings{
+        3, ui->comboBox_Model_VFI->currentText().trimmed(),
+        QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)),
+        MultiFPS_MAX, retryCount, ui->checkBox_ShowInterPro->isChecked()};
+    const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
+        file_getFileNames_in_Folder_nofilter(SourcePath).size(), FileNum_MAX, isUhdInput);
+    const int MultiFPS_Init = initialPlan.value("initial_multiplier").toInt();
+    if (MultiFPS_Init <= 0) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
+        return false;
+    }
+#else
     int MultiFPS_Init = 2;
+#endif
     //初始化进度讯息
     bool is_progressBar_CurrentFile_available = false;
     if(ui->checkBox_ShowInterPro->isChecked()==true && ui->progressBar_CurrentFile->isVisible()==false)
@@ -165,16 +181,20 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
         file_mkDir(OutputPath_Curr);
         //=======
 #ifdef PLATFORM_LINUX
-        const int expectedFrames = file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size() * MultiFPS_Init;
+        const QJsonObject plan = FrameRequest::plan(backendClient, frameSettings, SourcePath_Curr, OutputPath_Curr,
+            file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size(), FileNum_MAX, isUhdInput);
+        const int expectedFrames = plan.value("expected_frames").toInt();
+        if (expectedFrames <= 0) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
+            return false;
+        }
         if (backendClient && !waifu2x_STOP && !QProcess_stop)
         {
-            const QString model = ui->comboBox_Model_VFI->currentText().trimmed();
-            QStringList arguments{QStringLiteral("-i"), SourcePath_Curr,
-                                  QStringLiteral("-o"), OutputPath_Curr,
-                                  QStringLiteral("-f"), QStringLiteral("%0") + QString::number(FrameNumDigits) + QStringLiteral("d.png")};
-            arguments.append(QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)));
+            const QString model = plan.value("model").toString();
+            QStringList arguments;
+            for (const QJsonValue &value : plan.value("args").toArray()) arguments.append(value.toString());
             // The backend owns retries and runtime/model resolution. One bounded
-            // request per FPS round leaves Qt responsible for progress and decoding.
+            // request per FPS round leaves Qt responsible for progress.
             const QString requestId = FrameRequest::newId();
             std::atomic_bool stopRequested{false};
             std::future<BackendProcessResult> future = std::async(std::launch::async,
@@ -206,8 +226,7 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
                 }
             }
             const BackendProcessResult result = future.get();
-            isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded()
-                && FrameRequest::validOutput(OutputPath_Curr, expectedFrames);
+            isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded();
             if (!isThisRoundSucceed)
             {
                 emit Send_TextBrowser_NewMessage(result.diagnostic.isEmpty()

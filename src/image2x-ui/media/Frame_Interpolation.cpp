@@ -628,7 +628,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     const int selectedFpsMultiple = ui->spinBox_MultipleOfFPS_VFI->value();
     const int targetFrames = file_getFileNames_in_Folder_nofilter(SourcePath).size() * selectedFpsMultiple;
     const FrameRequest::JobSettings frameSettings{
-        selectedEngineIndex, FrameRequest::modelForEngine(selectedEngineIndex, ui->comboBox_Model_VFI->currentText().trimmed()),
+        selectedEngineIndex, ui->comboBox_Model_VFI->currentText().trimmed(),
         QProcess::splitCommand(FrameInterpolation_ReadConfig(false, targetFrames)),
         selectedFpsMultiple,
         retryCount,
@@ -705,7 +705,9 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     QString ErrorMSG="";
     QString StanderMSG="";
 #endif
+#ifndef PLATFORM_LINUX
     int FrameNumDigits = CalNumDigits(FileNum_MAX);
+#endif
     //========
 #ifdef PLATFORM_LINUX
     int MultiFPS_MAX = frameSettings.fpsMultiple;
@@ -713,7 +715,13 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     int MultiFPS_MAX = ui->spinBox_MultipleOfFPS_VFI->value();
 #endif
 #ifdef PLATFORM_LINUX
-    int MultiFPS_Init = frameSettings.initialMultiplier();
+    const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
+        file_getFileNames_in_Folder_nofilter(SourcePath).size(), FileNum_MAX, isUhdInput);
+    const int MultiFPS_Init = initialPlan.value("initial_multiplier").toInt();
+    if (MultiFPS_Init <= 0) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
+        return false;
+    }
 #else
     int MultiFPS_Init = 2;
     if(ui->comboBox_Engine_VFI->currentIndex()==2)MultiFPS_Init=MultiFPS_MAX;
@@ -756,13 +764,19 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
         //=======
 #ifdef PLATFORM_LINUX
         {
-            const int expectedFrames = frameSettings.expectedFrames(file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size());
+            const QJsonObject plan = FrameRequest::plan(backendClient, frameSettings, SourcePath_Curr, OutputPath_Curr,
+                file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size(), FileNum_MAX, isUhdInput);
+            const int expectedFrames = plan.value("expected_frames").toInt();
+            if (expectedFrames <= 0) {
+                emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
+                return false;
+            }
             if (backendClient && !waifu2x_STOP && !QProcess_stop)
             {
-                const QString model = frameSettings.model;
-                const QString engine = frameSettings.engine();
-                const QStringList arguments = frameSettings.roundArguments(SourcePath_Curr, OutputPath_Curr,
-                    FrameNumDigits, isUhdInput);
+                const QString model = plan.value("model").toString();
+                const QString engine = plan.value("engine").toString();
+                QStringList arguments;
+                for (const QJsonValue &value : plan.value("args").toArray()) arguments.append(value.toString());
                 const int retryCount = frameSettings.retryCount;
                 const QString requestId = FrameRequest::newId();
                 std::atomic_bool stopRequested{false};
@@ -797,8 +811,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                     }
                 }
                 const BackendProcessResult result = future.get();
-                isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded()
-                    && FrameRequest::validOutput(OutputPath_Curr, expectedFrames);
+                isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded();
                 if (!isThisRoundSucceed)
                 {
                     emit Send_TextBrowser_NewMessage(result.diagnostic.isEmpty()

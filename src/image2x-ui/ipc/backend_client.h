@@ -21,6 +21,7 @@
 #include <QMap>
 #include <QMutex>
 #include <QProcess>
+#include <QQueue>
 #include <QString>
 #include <QStringList>
 #include <atomic>
@@ -32,13 +33,14 @@ struct BackendProcessResult
     int exitCode = -1;
     bool timedOut = false;
     bool outputValid = false;
+    bool success = false;
     QByteArray standardOutput;
     QByteArray standardError;
     QString diagnostic;
 
     bool succeeded() const
     {
-        return started && finished && exitCode == 0 && !timedOut && outputValid;
+        return success;
     }
 };
 
@@ -61,6 +63,10 @@ public:
     void stop();
     void listModels();
     void validateRuntime();
+    void requestSupporters(const QString &requestId);
+    void queueUiProgress(QJsonObject request);
+    void requestUiEstimate(quint64 elapsed);
+    bool requestFileEstimate(QJsonObject request);
     bool isConnected() const;
     QString socketName() const { return socketPath; }
     bool hasRuntimeRecords() const;
@@ -115,10 +121,13 @@ signals:
     void modelsReady();
     void eventReceived(const QJsonObject &event);
     void unavailable(const QString &message);
+    void uiProgress(const QJsonObject &data);
+    void fileEstimate(const QJsonObject &data);
 
 private slots:
     void connectSocket();
     void readSocket();
+    void sendNextUiProgress();
 
 private:
     void send(const QJsonObject &request);
@@ -129,6 +138,12 @@ private:
     QString socketPath;
     QByteArray pendingData;
     quint64 nextRequestId = 1;
+    QString progressSession;
+    quint64 progressSequence = 0;
+    QQueue<QJsonObject> progressRequests;
+    bool progressInFlight = false;
+    bool fileEstimatePending = false;
+    double fileEstimateGeneration = 0;
     mutable QMutex runtimeMutex;
     QMap<QString, QJsonObject> runtimeRecords;
     mutable QMutex modelMutex;

@@ -1,4 +1,4 @@
-﻿/*
+/*
     Copyright (C) 2021  Aaron Feng
 
     This program is free software: you can redistribute it and/or modify
@@ -18,136 +18,154 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include <QUuid>
 
 //====== 自动关机===================================================================================
 /*
 60s倒计时
 */
-int MainWindow::SystemShutDown_Countdown(int action)
+bool MainWindow::CancelFinishAction(const QString &requestId)
 {
-    const QJsonObject countdown = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("finish_action")},
-        {QStringLiteral("id"), QStringLiteral("finish-countdown")},
-        {QStringLiteral("operation"), QStringLiteral("countdown")},
-        {QStringLiteral("action"), action}
-    }, 70000, &finishStopRequested);
-    if (finishStopRequested) return 1;
-    const QJsonObject data = countdown.value(QStringLiteral("data")).toObject();
-    if (!countdown.value(QStringLiteral("ok")).toBool()
-        || data.value(QStringLiteral("action")).toInt(-1) != action
-        || !data.value(QStringLiteral("save_queue")).isBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to schedule finish action: ")
-            + data.value(QStringLiteral("message")).toString());
-        return 1;
-    }
-    if (data.value(QStringLiteral("save_queue")).toBool())
-    {
-        emit Send_SystemShutDown(action);
-        return 0;
-    }
-    const QString target = QStringLiteral("finish-execute");
-    const QJsonObject reservation = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("finish_action")},
-        {QStringLiteral("id"), QStringLiteral("finish-reserve")},
-        {QStringLiteral("operation"), QStringLiteral("reserve")},
-        {QStringLiteral("target_id"), target}
-    }, 30000, &finishStopRequested);
-    if (!reservation.value(QStringLiteral("ok")).toBool())
-    {
-        if (!finishStopRequested)
-            emit Send_TextBrowser_NewMessage(tr("Unable to prepare finish action: ")
-                + reservation.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-        return 1;
-    }
-    const auto release = [this, target] {
-        backendClient->cancelFramesBlocking(target);
-        backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("finish_action")},
-            {QStringLiteral("id"), QStringLiteral("finish-release")},
-            {QStringLiteral("operation"), QStringLiteral("release")},
-            {QStringLiteral("target_id"), target}
-        }, 30000);
-    };
-    if (finishStopRequested)
-    {
-        release();
-        return 1;
-    }
+    if (!backendClient || requestId.isEmpty()) return false;
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("finish_action")},
-        {QStringLiteral("id"), target},
-        {QStringLiteral("operation"), QStringLiteral("execute")},
-        {QStringLiteral("action"), action},
-        {QStringLiteral("reserved"), true}
-    }, 60000, &finishStopRequested);
-    if (!response.value(QStringLiteral("ok")).toBool()) release();
-    if (finishStopRequested) return 1;
-    if (!response.value(QStringLiteral("ok")).toBool())
-        emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
+        {QStringLiteral("id"), QStringLiteral("finish-cancel")},
+        {QStringLiteral("operation"), QStringLiteral("transaction_cancel")},
+        {QStringLiteral("job_id"), requestId}
+    }, 50000);
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("finish_action")
+        || !response.value(QStringLiteral("data")).toObject().value(QStringLiteral("cancelled")).isBool()
+        || !response.value(QStringLiteral("data")).toObject().value(QStringLiteral("cancelled")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to cancel the finish action: ")
             + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        return false;
+    }
+    return true;
+}
+
+int MainWindow::SystemShutDown_Countdown(int action)
+{
+    const QString requestId = finishActionRequestId;
+    const auto clearPending = [this, requestId] {
+        QMetaObject::invokeMethod(this, [this, requestId] {
+            if (finishActionRequestId == requestId) finishActionPending = false;
+        }, Qt::QueuedConnection);
+    };
+    if (finishStopRequested) {
+        if (CancelFinishAction(requestId)) clearPending();
+        return 1;
+    }
+    // The backend retains the cancellation token across countdown and snapshot handoff.
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("finish_action")},
+        {QStringLiteral("id"), requestId},
+        {QStringLiteral("operation"), QStringLiteral("transaction_countdown")},
+        {QStringLiteral("job_id"), requestId},
+        {QStringLiteral("action"), action}
+    }, 100000, &finishStopRequested);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (finishStopRequested || !response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("finish_action")
+        || !data.value(QStringLiteral("snapshot_required")).isBool()
+        || data.value(QStringLiteral("snapshot_required")).toBool() != (action == 1 || action == 4)
+        || !data.value(QStringLiteral("commit_token")).isString()
+        || data.value(QStringLiteral("commit_token")).toString().isEmpty())
+    {
+        if (!finishStopRequested)
+            emit Send_TextBrowser_NewMessage(tr("Unable to schedule finish action: ")
+                + data.value(QStringLiteral("message")).toString());
+        if (CancelFinishAction(requestId)) clearPending();
+        return 1;
+    }
+    const QString commitToken = data.value(QStringLiteral("commit_token")).toString();
+    if (data.value(QStringLiteral("snapshot_required")).toBool()) {
+        emit Send_SystemShutDown(action, commitToken);
+    } else {
+        if (finishStopRequested) {
+            if (CancelFinishAction(requestId)) clearPending();
+            return 1;
+        }
+        const QJsonObject completed = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("finish_action")},
+            {QStringLiteral("id"), requestId},
+            {QStringLiteral("operation"), QStringLiteral("transaction_complete")},
+            {QStringLiteral("job_id"), requestId},
+            {QStringLiteral("commit_token"), commitToken},
+            {QStringLiteral("queue"), QJsonValue(QJsonValue::Null)}
+        }, 60000, &finishStopRequested);
+        if (!completed.value(QStringLiteral("ok")).toBool()
+            || completed.value(QStringLiteral("event")).toString() != QStringLiteral("finish_action")) {
+            if (!finishStopRequested)
+                emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
+                    + completed.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+            if (CancelFinishAction(requestId)) clearPending();
+            return 1;
+        }
+        clearPending();
+    }
     return 0;
 }
-/*
-关机
-保存列表,生成关机标志,关机
-*/
-bool MainWindow::SystemShutDown(int action)
+
+bool MainWindow::SystemShutDown(int action, QString commitToken)
 {
-    if (finishStopRequested) return false;
-    QString AutoShutDown = Current_Path+"/AutoShutDown_W2xEX";
-    const QJsonObject queue = Table_QueueSnapshot(Current_Path+"/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini");
-    finishActionRequestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    Q_UNUSED(action)
     const QString requestId = finishActionRequestId;
-    // The core owns the helper until it exits; Qt remains responsive.
-    finishActionFuture = QtConcurrent::run([this, action, AutoShutDown, queue, requestId] {
-        if (finishStopRequested) return;
-        const QJsonObject reservation = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("finish_action")},
-            {QStringLiteral("id"), QStringLiteral("finish-reserve")},
-            {QStringLiteral("operation"), QStringLiteral("reserve")},
-            {QStringLiteral("target_id"), requestId}
-        }, 30000, &finishStopRequested);
-        if (!reservation.value(QStringLiteral("ok")).toBool())
-        {
-            if (!finishStopRequested)
-                emit Send_TextBrowser_NewMessage(tr("Unable to prepare finish action: ")
-                    + reservation.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-            return;
-        }
-        if (finishStopRequested)
-        {
-            backendClient->cancelFramesBlocking(requestId);
-            backendClient->runRequestBlocking({
-                {QStringLiteral("type"), QStringLiteral("finish_action")},
-                {QStringLiteral("id"), QStringLiteral("finish-release")},
-                {QStringLiteral("operation"), QStringLiteral("release")},
-                {QStringLiteral("target_id"), requestId}
-            }, 30000);
+    if (finishStopRequested) {
+        if (CancelFinishAction(requestId)) finishActionPending = false;
+        return false;
+    }
+    if (inputDiscoveryActive || queueRestorePending || property("queueRemovalPending").toBool()) {
+        emit Send_TextBrowser_NewMessage(tr("The file list is changing; the finish action was cancelled."));
+        if (CancelFinishAction(requestId)) finishActionPending = false;
+        return false;
+    }
+    const QJsonObject queue = Table_QueueSnapshot(Current_Path + "/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini");
+    if (queue.isEmpty()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to capture the file list; the finish action was cancelled."));
+        if (CancelFinishAction(requestId)) finishActionPending = false;
+        return false;
+    }
+    const bool fileListEnabled = ui->groupBox_FileList->isEnabled();
+    const bool dropsEnabled = acceptDrops();
+    ui->groupBox_FileList->setEnabled(false);
+    setAcceptDrops(false);
+    // The future retains the window and backend until the transaction response is handled.
+    finishActionFuture = QtConcurrent::run([this, queue, requestId, commitToken, fileListEnabled, dropsEnabled] {
+        const auto restoreControls = [this, fileListEnabled, dropsEnabled] {
+            QMetaObject::invokeMethod(this, [this, fileListEnabled, dropsEnabled] {
+                if (isAlreadyClosed) return;
+                ui->groupBox_FileList->setEnabled(fileListEnabled);
+                setAcceptDrops(dropsEnabled);
+            }, Qt::QueuedConnection);
+        };
+        if (finishStopRequested) {
+            if (CancelFinishAction(requestId))
+                QMetaObject::invokeMethod(this, [this, requestId] {
+                    if (finishActionRequestId == requestId) finishActionPending = false;
+                }, Qt::QueuedConnection);
+            restoreControls();
             return;
         }
         const QJsonObject response = backendClient->runRequestBlocking({
             {QStringLiteral("type"), QStringLiteral("finish_action")},
             {QStringLiteral("id"), requestId},
-            {QStringLiteral("operation"), QStringLiteral("execute")},
-            {QStringLiteral("action"), action},
-            {QStringLiteral("marker"), AutoShutDown},
+            {QStringLiteral("operation"), QStringLiteral("transaction_complete")},
+            {QStringLiteral("job_id"), requestId},
+            {QStringLiteral("commit_token"), commitToken},
             {QStringLiteral("queue"), queue}
         }, 60000, &finishStopRequested);
-        if (!response.value(QStringLiteral("ok")).toBool())
-        {
-            backendClient->cancelFramesBlocking(requestId);
-            backendClient->runRequestBlocking({
-                {QStringLiteral("type"), QStringLiteral("finish_action")},
-                {QStringLiteral("id"), QStringLiteral("finish-release")},
-                {QStringLiteral("operation"), QStringLiteral("release")},
-                {QStringLiteral("target_id"), requestId}
-            }, 30000);
-            if (!finishStopRequested)
-                emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
-                    + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-        }
+        const bool ok = response.value(QStringLiteral("ok")).toBool()
+            && response.value(QStringLiteral("event")).toString() == QStringLiteral("finish_action");
+        const bool closed = ok || CancelFinishAction(requestId);
+        if (!ok && !finishStopRequested)
+            emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
+                + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        if (closed)
+            QMetaObject::invokeMethod(this, [this, requestId] {
+                if (finishActionRequestId == requestId) finishActionPending = false;
+            }, Qt::QueuedConnection);
+        restoreControls();
     });
     return true;
 }
@@ -166,7 +184,10 @@ int MainWindow::SystemShutDown_isAutoShutDown()
         {QStringLiteral("queue"), Table_FileList_ini}
     }, 30000);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    if (!response.value(QStringLiteral("ok")).toBool() || !data.value(QStringLiteral("notify")).isBool())
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("finish_action")
+        || !data.value(QStringLiteral("notify")).isBool()
+        || !data.value(QStringLiteral("uncertain")).isBool())
     {
         emit Send_TextBrowser_NewMessage(tr("Unable to check automatic shutdown recovery: ")
             + data.value(QStringLiteral("message")).toString());
@@ -176,8 +197,16 @@ int MainWindow::SystemShutDown_isAutoShutDown()
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Notification"));
-        if (data.value(QStringLiteral("uncertain")).toBool())
-            MSG->setText(tr("An automatic shutdown was scheduled during a previous run, but its completion cannot be verified. You can manually load the saved File List to view the file processing status."));
+        if (data.value(QStringLiteral("uncertain")).toBool()) {
+            QString message = tr("The previous shutdown outcome cannot be confirmed. Its marker has been retained, and another finish action is blocked.");
+            if (data.value(QStringLiteral("systemd_evidence")).toString() == QStringLiteral("record_present"))
+                message += tr("\n\nSystemd has a scheduled shutdown record. It is not known whether that record belongs to this application.");
+            if (data.value(QStringLiteral("queue_available")).toBool())
+                message += tr("\n\nThe saved File List is available for manual inspection.");
+            else
+                message += tr("\n\nThe saved File List is unavailable; the marker was retained.");
+            MSG->setText(message);
+        }
         else
             MSG->setText(tr("It was detected that the program executed an automatic shutdown of the computer when it was last run. The last File List was automatically saved before the shutdown. You can manually load the File List to view the file processing status."));
         MSG->setIcon(QMessageBox::Information);

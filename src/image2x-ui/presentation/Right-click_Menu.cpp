@@ -75,14 +75,14 @@ void MainWindow::RemoveAllCategory(int kind)
         paths.append(path);
         pathValues.append(path);
     }
-    const auto previous = Custom_resolution_list;
-    QJsonArray resolutions;
-    for (const auto &entry : previous) {
-        QJsonObject record;
-        for (auto it = entry.cbegin(); it != entry.cend(); ++it)
-            record.insert(it.key(), it.value());
-        resolutions.append(record);
+    QJsonObject state;
+    QString stateError;
+    if (!CustRes_snapshot(&state, &stateError)) {
+        QMessageBox::warning(this, tr("Error"), stateError);
+        return;
     }
+    const QJsonValue revision = state.value("revision");
+    const QJsonArray resolutions = state.value("records").toArray();
     const QJsonObject request{{"type", "queue_remove_category"}, {"id", "queue-remove-category"},
         {"counts", counts}, {"kind", kind}, {"paths", pathValues}, {"resolutions", resolutions}};
     auto *socket = new QLocalSocket(this);
@@ -114,7 +114,7 @@ void MainWindow::RemoveAllCategory(int kind)
         finish(socket->errorString());
     });
     connect(socket, &QLocalSocket::readyRead, socket,
-            [this, socket, finish, models, counts, kind, paths, previous] {
+            [this, socket, finish, models, counts, kind, paths, resolutions, revision] {
         if (!socket->canReadLine()) return;
         const QJsonDocument document = QJsonDocument::fromJson(socket->readLine());
         const QJsonObject response = document.object();
@@ -127,8 +127,7 @@ void MainWindow::RemoveAllCategory(int kind)
             finish(error.isEmpty() ? tr("Invalid response from Rust backend.") : error);
             return;
         }
-        bool unchanged = !socket->property("queueRowsChanged").toBool()
-            && Custom_resolution_list == previous;
+        bool unchanged = !socket->property("queueRowsChanged").toBool();
         for (int i = 0; unchanged && i < models.size(); ++i)
             unchanged = models.at(i)->rowCount() == counts.at(i).toInt();
         for (int i = 0; unchanged && i < paths.size(); ++i)
@@ -137,18 +136,30 @@ void MainWindow::RemoveAllCategory(int kind)
             finish(tr("File list changed before removal could be applied."));
             return;
         }
-        QList<QMap<QString, QString>> retained;
+        QJsonArray retained;
         int last = -1;
         for (const QJsonValue &value : data.value("kept").toArray()) {
             const int index = value.toInt(-1);
-            if (!value.isDouble() || index <= last || index >= previous.size()) {
+            if (!value.isDouble() || index <= last || index >= resolutions.size()) {
                 finish(tr("Invalid response from Rust backend."));
                 return;
             }
-            retained.append(previous.at(index));
+            retained.append(resolutions.at(index));
             last = index;
         }
-        Custom_resolution_list.swap(retained);
+        QString error;
+        if (!CustRes_mutate({{"action", "restore"}, {"revision", revision},
+                             {"records", retained}}, &error)) {
+            finish(error);
+            return;
+        }
+        QJsonArray removedRecords;
+        for (const QString &path : paths) removedRecords.append(QJsonObject{{"fullpath", path}});
+        CustRes_renderPaths(removedRecords, true);
+        QJsonArray survivingRecords;
+        for (int i = retained.size() - 1; i >= 0; --i)
+            survivingRecords.append(retained.at(i));
+        CustRes_renderPaths(survivingRecords, false);
         if (models.at(kind)->rowCount() > 0) {
             models.at(kind)->clear();
             Init_Table();

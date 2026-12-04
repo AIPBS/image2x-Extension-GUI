@@ -95,14 +95,15 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
         paths.append(modelPaths);
     }
     const QJsonObject request{{"type", "resolution_selection"}, {"id", "resolution-selection"},
-        {"apply_all", applyAll},
+        {"apply_all", ui->checkBox_custres_isAll->isChecked()},
+        {"allow_apply_all", EnableApply2All_CustRes},
         {"counts", counts}, {"selected", QJsonArray{curRow_image, curRow_gif, curRow_video}},
         {"cancel", cancel}, {"height", ui->spinBox_CustRes_height->value()},
         {"width", ui->spinBox_CustRes_width->value()}};
     auto *socket = new QLocalSocket(this);
     auto *timer = new QTimer(socket);
     timer->setSingleShot(true);
-    if (applyAll) {
+    {
         // These connections live only as long as the pending request socket.
         for (QStandardItemModel *model : models) {
             const auto changed = [socket] { socket->setProperty("resolutionRowsChanged", true); };
@@ -132,7 +133,7 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
         finish(socket->errorString());
     });
     connect(socket, &QLocalSocket::readyRead, socket,
-            [this, socket, finish, generation, indexes, paths, previous, cancel] {
+            [this, socket, finish, generation, indexes, paths, cancel, revision] {
         if (!socket->canReadLine()) return;
         const QJsonDocument document = QJsonDocument::fromJson(socket->readLine());
         const QJsonObject response = document.object();
@@ -141,8 +142,7 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
             finish(QString());
             return;
         }
-        if (!ui->pushButton_CustRes_cancel->isEnabled()
-            || socket->property("resolutionRowsChanged").toBool()) {
+        if (!ui->pushButton_CustRes_cancel->isEnabled()) {
             finish(tr("Items changed before the resolution could be applied."));
             return;
         }
@@ -150,14 +150,17 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
             || response.value("id").toString() != "resolution-selection"
             || response.value("event").toString() != "resolution_selection"
             || !data.value("actions").isArray() || !data.value("cancel").isBool()
-            || data.value("cancel").toBool() != cancel || !data.value("corrected").isBool()) {
+            || data.value("cancel").toBool() != cancel || !data.value("corrected").isBool()
+            || !data.value("apply_all").isBool()) {
             QString error = data.value("message").toString();
             finish(error.isEmpty() ? tr("Invalid response from Rust backend.") : error);
             return;
         }
+        if (data.value("apply_all").toBool() && socket->property("resolutionRowsChanged").toBool()) {
+            finish(tr("Items changed before the resolution could be applied."));
+            return;
+        }
         const QJsonArray actions = data.value("actions").toArray();
-        const auto current = resolutionSnapshot(Custom_resolution_list);
-        QSet<QString> targets;
         for (const QJsonValue &value : actions) {
             const QJsonObject action = value.toObject();
             const int kind = action.value("kind").toInt(-1);
@@ -167,12 +170,10 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
                 || !action.value("width").isDouble() || action.value("height").toInt(-1) < 0
                 || action.value("width").toInt(-1) < 0 || paths.at(kind).at(row).isEmpty()
                 || !indexes.at(kind).at(row).isValid()
-                || indexes.at(kind).at(row).data().toString() != paths.at(kind).at(row)
-                || current.value(paths.at(kind).at(row)) != previous.value(paths.at(kind).at(row))) {
+                || indexes.at(kind).at(row).data().toString() != paths.at(kind).at(row)) {
                 finish(tr("Items changed before the resolution could be applied."));
                 return;
             }
-            targets.insert(paths.at(kind).at(row));
         }
         if (data.value("corrected").toBool()) {
             auto *message = new QMessageBox(QMessageBox::Warning, tr("Warning"),
@@ -181,49 +182,21 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
             message->setAttribute(Qt::WA_DeleteOnClose);
             message->show();
         }
-        QList<QMap<QString, QString>> retained;
-        retained.reserve(Custom_resolution_list.size());
-        for (const auto &entry : Custom_resolution_list) {
-            if (!targets.contains(entry.value("fullpath")))
-                retained.append(entry);
-        }
-        QHash<QString, QMap<QString, QString>> replacements;
-        if (!cancel) {
-            for (const QJsonValue &value : actions) {
-                const QJsonObject action = value.toObject();
-                const QString path = paths.at(action.value("kind").toInt()).at(action.value("row").toInt());
-                replacements.insert(path, {{"fullpath", path},
-                    {"height", QString::number(action.value("height").toInt())},
-                    {"width", QString::number(action.value("width").toInt())}});
-            }
-            QSet<QString> appended;
-            for (const QJsonValue &value : actions) {
-                const QJsonObject action = value.toObject();
-                const QString path = paths.at(action.value("kind").toInt()).at(action.value("row").toInt());
-                if (!appended.contains(path)) {
-                    retained.append(replacements.value(path));
-                    appended.insert(path);
-                }
-            }
-        }
-        Custom_resolution_list.swap(retained);
+        QJsonArray records;
         for (const QJsonValue &value : actions) {
             const QJsonObject action = value.toObject();
-            const int kind = action.value("kind").toInt();
-            const int originalRow = action.value("row").toInt();
-            const int row = indexes.at(kind).at(originalRow).row();
-            if (cancel) {
-                if (kind == 0) Table_image_CustRes_Cancel_rowNumInt(row);
-                else if (kind == 1) Table_gif_CustRes_Cancel_rowNumInt(row);
-                else Table_video_CustRes_Cancel_rowNumInt(row);
-            } else {
-                const QString height = QString::number(action.value("height").toInt());
-                const QString width = QString::number(action.value("width").toInt());
-                if (kind == 0) Table_image_CustRes_rowNumInt_HeightQString_WidthQString(row, height, width);
-                else if (kind == 1) Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(row, height, width);
-                else Table_video_CustRes_rowNumInt_HeightQString_WidthQString(row, height, width);
-            }
+            const QString path = paths.at(action.value("kind").toInt()).at(action.value("row").toInt());
+            records.append(QJsonObject{{"fullpath", path},
+                {"height", QString::number(action.value("height").toInt())},
+                {"width", QString::number(action.value("width").toInt())}});
         }
+        QString error;
+        if (!CustRes_mutate({{"action", "apply"}, {"revision", revision},
+                             {"records", records}, {"cancel", cancel}}, &error)) {
+            finish(error);
+            return;
+        }
+        CustRes_renderPaths(records, cancel);
         finish(QString());
     });
     timer->start(3000);
@@ -231,44 +204,15 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
     return 0;
 }
 
-void MainWindow::CustRes_remove(QString fullpath)
+bool MainWindow::CustRes_remove(QString fullpath)
 {
-    for(int i=0; i<Custom_resolution_list.size(); i++)
-    {
-        QMap<QString, QString> map_res = Custom_resolution_list.at(i);
-        if(map_res["fullpath"]==fullpath)
-        {
-            Custom_resolution_list.removeAll(map_res);
-        }
+    QString error;
+    if (!CustRes_mutate({{"action", "remove"}, {"fullpath", fullpath}}, &error)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to remove custom resolution: ") + error);
+        return false;
     }
-}
-
-bool MainWindow::CustRes_isContained(QString fullpath)
-{
-    for(int i=0; i<Custom_resolution_list.size(); i++)
-    {
-        QMap<QString, QString> map_res = Custom_resolution_list.at(i);
-        if(map_res["fullpath"]==fullpath)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-QMap<QString, QString> MainWindow::CustRes_getResMap(QString fullpath)
-{
-    for(int i=0; i<Custom_resolution_list.size(); i++)
-    {
-        QMap<QString, QString> map_res = Custom_resolution_list.at(i);
-        if(map_res["fullpath"]==fullpath)
-        {
-            return map_res;
-        }
-    }
-    QMap<QString, QString> empty;
-    empty.clear();
-    return empty;
+    CustRes_renderPaths(QJsonArray{QJsonObject{{"fullpath", fullpath}}}, true);
+    return true;
 }
 
 int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int width_new)

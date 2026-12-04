@@ -130,6 +130,9 @@ pub(crate) fn run_generic(
     run_inner(program, args, cwd, deadline, cancellation, &[], None, false, contain_tree)
 }
 
+mod image_conversion;
+pub(crate) use image_conversion::run_image_conversion;
+
 pub(crate) fn run_with_environment(
     program: &Path,
     args: &[String],

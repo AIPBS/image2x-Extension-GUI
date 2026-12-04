@@ -42,7 +42,7 @@ pub enum FileOperation {
         path: String,
         source: String,
         scale: i32,
-        denoise: i32,
+        denoise: Option<i32>,
         width: Option<i32>,
         height: Option<i32>,
     },

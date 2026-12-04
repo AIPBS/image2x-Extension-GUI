@@ -107,7 +107,11 @@ fn run_command_inner(
     (result, cleanup_confirmed)
 }
 mod image_job;
+mod image_direct;
 pub(crate) use image_job::run_image_job_cancellable;
+pub(crate) use image_job::run_image_job_in_scope;
+pub(crate) use image_job::run_image_job_in_scope_with_allocator;
+pub(crate) use image_job::run_srmd_job_in_scope;
 
 pub fn run_image_job(
     program: &str,
@@ -119,6 +123,7 @@ pub fn run_image_job(
     run_image_job_cancellable(
         program, cwd, stages, timeout_ms, retry_count,
         &crate::frame_cancel::Cancellation::local(),
+        None,
     )
 }
 #[cfg(test)]

@@ -7,6 +7,7 @@
 
 mod animation;
 mod animation_flow;
+mod anime4k_image;
 mod boot_identity;
 mod compatibility_image;
 mod compatibility_localized;
@@ -45,6 +46,9 @@ mod gif_media;
 mod gpu_support;
 mod image_media;
 mod image_media_request;
+mod image_publish;
+mod image_rename;
+mod image_still;
 mod install_nonfree;
 mod install_public;
 mod installer_manifest;
@@ -59,12 +63,19 @@ mod queue;
 pub mod queue_progress;
 pub mod queue_slots;
 mod realcugan_plan;
+mod realesrgan_plan;
+mod realesrgan_still_job;
+mod real_image_job;
+mod realsr_plan;
 mod resolution;
 pub mod resolution_state;
 pub mod runtime;
 pub mod runtime_paths;
 pub mod settings_policy;
 mod settings_store;
+mod srmd_plan;
+mod srmd_gpu;
+mod srmd_job;
 mod ui_progress;
 mod utility_probe;
 mod video_audio;
@@ -75,6 +86,9 @@ mod video_policy;
 mod video_progress;
 mod video_workflow;
 mod waifu2x_plan;
+mod waifu2x_image;
+mod waifu2x_gpu;
+mod waifu2x_job;
 #[cfg(windows)]
 mod windows_job;
 
@@ -258,7 +272,7 @@ pub fn handle_line_with_disconnect(
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "srmd_gpu_poll", "srmd_gpu_supply", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_srmd_image", "srmd_image", "plan_realsr_image", "real_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {
@@ -602,8 +616,101 @@ pub fn handle_line_with_disconnect(
             Ok(plan) => Response::ok(id, "waifu2x_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
+        Request::Waifu2xImage { id, operation } => match waifu2x_image::run(&id, operation, application_directory) {
+            Ok(data) => Response::ok(id, "waifu2x_image_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::WaifuGpuPoll { id, job_id } => match waifu2x_gpu::poll(&job_id) {
+            Ok((count, generation)) => Response::ok(id, "waifu_gpu_poll", serde_json::json!({"count": count, "generation": generation})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::WaifuGpuReply { id, job_id, generation, devices } => match waifu2x_gpu::reply(&job_id, generation, devices) {
+            Ok(()) => Response::ok(id, "waifu_gpu_reply", serde_json::json!({})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::ProcessWaifu2xImage { id, plan, options, timeout_ms, retry_count } => {
+            let plan = match waifu2x_plan::plan(&plan) {
+                Ok(plan) => plan,
+                Err(message) => return Ok(Response::error(id, message).to_json_line()),
+            };
+            let runtime = match runtime_records(application_directory).into_iter()
+                .find(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available) {
+                Some(runtime) => runtime,
+                None => return Ok(Response::error(id, "waifu2x runtime is unavailable".into()).to_json_line()),
+            };
+            let stages = match waifu2x_plan::executable_stages(&plan, &options, &runtime.directory) {
+                Ok(stages) => stages,
+                Err(message) => return Ok(Response::error(id, message).to_json_line()),
+            };
+            if !model_records(application_directory).into_iter()
+                .any(|record| record.name == options.model && record.available) {
+                return Ok(Response::error(id, format!("model is unavailable: {}", options.model)).to_json_line());
+            }
+            let program = match runtime.executable.to_str() {
+                Some(program) => program,
+                None => return Ok(Response::error(id, "waifu2x executable path is not UTF-8".into()).to_json_line()),
+            };
+            let cancellation = match frame_cancel::Cancellation::register(&id) {
+                Ok(cancellation) => cancellation,
+                Err(message) => return Ok(Response::error(id, message).to_json_line()),
+            };
+            let mut result = run_image_job_cancellable(
+                program, &runtime.directory, &stages, timeout_ms, retry_count, &cancellation, None,
+            );
+            if result.diagnostic.contains("process tree cleanup was not confirmed") {
+                // The Qt owner must retain staging while descendants may still run.
+                result.finished = false;
+            }
+            match cancellation.try_complete() {
+                Ok(true) => {
+                    result.output_valid = false;
+                    if !result.diagnostic.contains("cancelled") {
+                        result.diagnostic = format!("image job cancelled; {}", result.diagnostic);
+                    }
+                }
+                Ok(false) => {}
+                Err(message) => return Ok(Response::error(id, message).to_json_line()),
+            }
+            let mut data = result.wire_value()?;
+            data["scale"] = plan.scale.into();
+            data["output_path"] = plan.stages.last().map(|stage| stage.output_path.as_str()).into();
+            Response::ok(id, "image_result", data)
+        },
         Request::PlanRealcuganImage { id, plan } => match realcugan_plan::plan(&plan) {
             Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::PlanRealesrganImage { id, plan } => match realesrgan_plan::plan(&plan) {
+            Ok(plan) => Response::ok(id, "realesrgan_image_plan", serde_json::to_value(plan)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::RealesrganStillJob { id, job } => match realesrgan_still_job::run(&id, application_directory, job) {
+            Ok(data) => Response::ok(id, "realesrgan_still_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::PlanSrmdImage { id, plan } => match srmd_plan::plan(&plan) {
+            Ok(plan) => Response::ok(id, "srmd_image_plan", serde_json::to_value(plan)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::SrmdImage { id, job } => match srmd_job::run(&id, job, application_directory) {
+            Ok(data) => Response::ok(id, "srmd_image_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::SrmdGpuPoll { id, target_id } => match srmd_gpu::poll(&target_id) {
+            Ok(data) => Response::ok(id, "srmd_gpu_poll", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::SrmdGpuSupply { id, target_id, stage, generation, gpu, tile } =>
+            match srmd_gpu::supply(&target_id, stage, generation, gpu, tile) {
+                Ok(data) => Response::ok(id, "srmd_gpu_supply", data),
+                Err(message) => Response::error(id, message),
+            },
+        Request::PlanRealsrImage { id, plan } => match realsr_plan::plan(&plan) {
+            Ok(plan) => Response::ok(id, "realsr_image_plan", serde_json::to_value(plan)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::RealImage { id, job } => match real_image_job::run(&id, job, application_directory) {
+            Ok(data) => Response::ok(id, "real_image_result", data),
             Err(message) => Response::error(id, message),
         },
         Request::CancelFrames { id, target_id } => match frame_cancel::check_registry()
@@ -666,6 +773,16 @@ pub fn handle_line_with_disconnect(
             );
             Response::ok(id, "run_result", result.wire_value()?)
         }
+        Request::ProcessAnime4kImage { id, job } => {
+            match anime4k_image::run(application_directory, &id, &job) {
+                Ok((result, attempts)) => {
+                    let mut data = result.wire_value()?;
+                    data["attempts"] = attempts.into();
+                    Response::ok(id, "image_result", data)
+                }
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::ProcessImage {
             id,
             engine,
@@ -676,7 +793,11 @@ pub fn handle_line_with_disconnect(
             timeout_ms,
             stages,
             retry_count,
+            srmd_gpu_on_demand,
         } => {
+            if srmd_gpu_on_demand && engine != "srmd-ncnn-vulkan" {
+                return Ok(Response::error(id, "on-demand SRMD GPU allocation requires SRMD".into()).to_json_line());
+            }
             let cancellation = match frame_cancel::Cancellation::register(&id) {
                 Ok(cancellation) => cancellation,
                 Err(message) => {
@@ -698,6 +819,12 @@ pub fn handle_line_with_disconnect(
             } else {
                 stages
             };
+            let gpu_lease = if srmd_gpu_on_demand {
+                match srmd_gpu::Lease::register(&id) {
+                    Ok(lease) => Some(lease),
+                    Err(message) => return Ok(Response::error(id, message).to_json_line()),
+                }
+            } else { None };
             let mut result = match runtime {
                 None => ProcessResult {
                     started: false,
@@ -736,6 +863,7 @@ pub fn handle_line_with_disconnect(
                     timeout_ms,
                     retry_count,
                     &cancellation,
+                    gpu_lease.as_ref(),
                 ),
             };
             match cancellation.try_complete() {

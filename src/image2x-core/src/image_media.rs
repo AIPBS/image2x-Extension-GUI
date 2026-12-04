@@ -1,4 +1,6 @@
 //! Non-model image inspection, preparation, resizing and encoding.
+mod still_policy;
+mod image_inspect;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,64 +8,22 @@ use std::time::{Duration, Instant};
 
 use crate::frame_cancel::Cancellation;
 use crate::image_media_request::ImageMediaRequest;
-use crate::video_media::{canonical_file, execute, output_path, text};
+use crate::video_media::{canonical_file, output_path, text};
 use serde_json::{json, Value};
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
-struct Context {
+pub(crate) struct Context<'a> {
     deadline: Instant,
-    cancel: Cancellation,
+    pub(crate) cancel: &'a Cancellation,
     cwd: PathBuf,
+    cleanup_unconfirmed: std::cell::Cell<bool>,
     #[cfg(windows)]
     application_directory: PathBuf,
 }
-impl Context {
-    fn command(&self, program: &str, args: &[String]) -> Result<String, String> {
-        // The supervisor owns and reaps the child and its pipe readers before returning.
-        #[cfg(windows)]
-        let program = self
-            .application_directory
-            .join(format!("{program}_waifu2xEX.exe"));
-        #[cfg(windows)]
-        let program = program
-            .to_str()
-            .ok_or("media executable path is not UTF-8")?;
-        execute(program, args, &self.cwd, self.deadline, &self.cancel)
-    }
-    fn inspect(&self, input: &Path) -> Result<(u32, u32, bool), String> {
-        let args = vec![
-            "-format".into(),
-            "%w %h %[channels]\\n".into(),
-            format!("{}[0]", text(input)?),
-        ];
-        let output = self.command("identify", &args)?;
-        let line = output.lines().next().ok_or("image metadata is empty")?;
-        let mut fields = line.split_whitespace();
-        let width = fields
-            .next()
-            .ok_or("missing image width")?
-            .parse::<u32>()
-            .map_err(|_| "invalid image width")?;
-        let height = fields
-            .next()
-            .ok_or("missing image height")?
-            .parse::<u32>()
-            .map_err(|_| "invalid image height")?;
-        let channels = fields
-            .next()
-            .ok_or("missing image channels")?
-            .to_ascii_lowercase();
-        if width == 0 || height == 0 {
-            return Err("invalid image dimensions".into());
-        }
-        Ok((
-            width,
-            height,
-            channels.ends_with('a') || channels.contains("alpha"),
-        ))
-    }
-    fn encode(
+impl Context<'_> {
+    pub(crate) fn is_cancelled(&self) -> bool { self.cancel.is_cancelled() }
+    pub(crate) fn encode(
         &mut self,
         input: &Path,
         output: &Path,
@@ -105,7 +65,7 @@ impl Context {
                 quality.to_string(),
                 format!("{format}:{}", text(&temp)?),
             ]);
-            self.command("convert", &args)?;
+            self.command("convert", &args, true)?;
             if fs::metadata(&temp)
                 .map_err(|e| format!("image output: {e}"))?
                 .len()
@@ -113,19 +73,27 @@ impl Context {
             {
                 return Err("empty image output".into());
             }
-            if self.cancel.is_cancelled() {
-                return Err("image processing cancelled".into());
-            }
-            fs::rename(&temp, &output).map_err(|e| format!("image publication: {e}"))?;
-            Ok(())
+            self.cancel.run_if_active(|| {
+                if output == input {
+                    fs::rename(&temp, &output).map_err(|e| format!("image publication: {e}"))
+                } else {
+                    crate::image_rename::no_replace(&temp, &output)
+                        .map_err(|e| format!("image publication: {e}"))
+                }
+            })
         })();
-        if temp.exists() {
-            let _ = fs::remove_file(&temp);
+        if self.cleanup_unconfirmed.get() {
+            return Err(format!("{}; image staging retained at {}", result.err().unwrap_or_else(|| "process cleanup unconfirmed".into()), temp.display()));
+        }
+        if let Err(error) = fs::remove_file(&temp) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("image staging cleanup failed at {}: {error}", temp.display()));
+            }
         }
         result
     }
 }
-fn geometry(width: u32, height: u32, aspect: &str) -> Result<String, String> {
+pub(crate) fn geometry(width: u32, height: u32, aspect: &str) -> Result<String, String> {
     if width == 0 || height == 0 {
         return Err("invalid resize dimensions".into());
     }
@@ -137,30 +105,47 @@ fn geometry(width: u32, height: u32, aspect: &str) -> Result<String, String> {
     };
     Ok(format!("{width}x{height}{suffix}"))
 }
-fn basename(path: &Path) -> Result<&str, String> {
+pub(crate) fn basename(path: &Path) -> Result<&str, String> {
     path.file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| "image filename is invalid".into())
 }
-fn extension(path: &Path) -> &str {
+pub(crate) fn extension(path: &Path) -> &str {
     path.extension().and_then(|s| s.to_str()).unwrap_or("")
 }
+
 
 pub(crate) fn run(
     id: &str,
     request: ImageMediaRequest,
     application_directory: &Path,
 ) -> Result<Value, String> {
+    let cancel = Cancellation::register(id)?;
+    let value = run_in_scope(request, application_directory, &cancel)?;
+    if cancel.try_complete()? {
+        return Err("image processing cancelled".into());
+    }
+    Ok(value)
+}
+
+/// Runs one media operation under a caller-owned reservation. Publication commits it.
+pub(crate) fn run_in_scope(
+    request: ImageMediaRequest,
+    application_directory: &Path,
+    cancel: &Cancellation,
+) -> Result<Value, String> {
     #[cfg(not(windows))]
     let _ = application_directory;
     let mut ctx = Context {
         deadline: Instant::now() + Duration::from_secs(3600),
-        cancel: Cancellation::register(id)?,
+        cancel,
         cwd: std::env::current_dir().map_err(|e| e.to_string())?,
+        cleanup_unconfirmed: std::cell::Cell::new(false),
         #[cfg(windows)]
         application_directory: application_directory.to_path_buf(),
     };
     let value = match request {
+        ImageMediaRequest::FinishStill { request } => crate::image_still::finish(&mut ctx, request)?,
         ImageMediaRequest::Inspect { input_path } => {
             let input = canonical_file(&input_path)?;
             let (width, height, alpha) = ctx.inspect(&input)?;
@@ -180,6 +165,22 @@ pub(crate) fn run(
             };
             json!({"alpha_lost": lost})
         }
+        ImageMediaRequest::StillAlphaRetry {
+            original_path,
+            output_path,
+            enabled,
+            reprocessing,
+        } => still_policy::alpha_retry(&ctx, &original_path, &output_path, enabled, reprocessing)?,
+        ImageMediaRequest::StillResizePlan {
+            input_path,
+            requested_scale,
+            actual_scale,
+            custom,
+            width,
+            height,
+        } => still_policy::resize_plan(
+            &ctx, &input_path, requested_scale, actual_scale, custom, width, height,
+        )?,
         ImageMediaRequest::Preprocess {
             input_path,
             directory,
@@ -245,7 +246,8 @@ pub(crate) fn run(
                     NEXT_FILE.fetch_add(1, Ordering::Relaxed)
                 ));
                 ctx.encode(&input, &tmp, "png", 100, Some(size.clone()))?;
-                fs::rename(&tmp, &input).map_err(|e| format!("frame replacement: {e}"))?;
+                ctx.cancel.run_if_active(|| fs::rename(&tmp, &input)
+                    .map_err(|e| format!("frame replacement: {e}")))?;
             }
             json!({})
         }
@@ -304,10 +306,6 @@ pub(crate) fn run(
                     return Err("image conversion would overwrite the original".into());
                 }
                 ctx.encode(&input, &output, &format, quality, None)?;
-                if input != output {
-                    fs::remove_file(&input)
-                        .map_err(|e| format!("remove converted intermediate: {e}"))?;
-                }
                 json!({"output_path": text(&output)?})
             }
         }
@@ -323,7 +321,7 @@ pub(crate) fn run(
         } => {
             let original = canonical_file(&original_path)?;
             let input = canonical_file(&input_path)?;
-            if auto_alpha && ctx.inspect(&original)?.2 && (format == "jpg" || format == "tga") {
+            if auto_alpha && (format == "jpg" || format == "tga") && ctx.inspect(&original)?.2 {
                 format = "png".into();
             }
             if format == "png" && quality == 100 {
@@ -371,14 +369,11 @@ pub(crate) fn run(
             {
                 return Err("output is the original image".into());
             }
-            if ctx.cancel.complete() {
-                return Err("image processing cancelled".into());
-            }
-            fs::rename(&input, &output).map_err(|e| format!("image publication: {e}"))?;
+            crate::image_publish::publish(&input, &output, ctx.cancel)?;
             json!({"output_path": text(&output)?})
         }
     };
-    if ctx.cancel.complete() {
+    if ctx.cancel.is_cancelled() {
         return Err("image processing cancelled".into());
     }
     Ok(value)

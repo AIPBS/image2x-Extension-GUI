@@ -34,13 +34,14 @@ pub(crate) fn image_names(
     input: &str,
     source: &str,
     scale: i32,
-    denoise: i32,
+    denoise: Option<i32>,
     custom: Option<(i32, i32)>,
 ) -> io::Result<Value> {
     let (base, extension) = filename(input)?;
     let directory = folder(source)?;
-    let name = |dimensions: &str| {
-        format!("{directory}/{base}_waifu2x_{dimensions}_{denoise}n_{extension}.png")
+    let name = |dimensions: &str| match denoise {
+        Some(denoise) => format!("{directory}/{base}_waifu2x_{dimensions}_{denoise}n_{extension}.png"),
+        None => format!("{directory}/{base}_waifu2x_{dimensions}_{extension}.png"),
     };
     let output = name(&format!("{scale}x"));
     let custom_output = custom.map(|(width, height)| name(&format!("{width}x{height}")));

@@ -5,12 +5,30 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ImageMediaRequest {
+    FinishStill {
+        #[serde(flatten)]
+        request: crate::image_still::FinishStill,
+    },
     Inspect {
         input_path: String,
     },
     CheckAlphaLoss {
         original_path: String,
         output_path: String,
+    },
+    StillAlphaRetry {
+        original_path: String,
+        output_path: String,
+        enabled: bool,
+        reprocessing: bool,
+    },
+    StillResizePlan {
+        input_path: String,
+        requested_scale: i32,
+        actual_scale: i32,
+        custom: bool,
+        width: i32,
+        height: i32,
     },
     Preprocess {
         input_path: String,

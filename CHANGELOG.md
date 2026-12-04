@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Move Linux still-image upscaler workflows into the Rust backend.
 - Move Linux video resolution correction and waifu2x still-image stage planning
   into the Rust backend.
 - Move Linux video and animation media operations into the Rust backend.

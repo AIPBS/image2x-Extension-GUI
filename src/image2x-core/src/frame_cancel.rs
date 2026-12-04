@@ -46,6 +46,30 @@ impl Cancellation {
         self.flag.load(Ordering::Acquire)
     }
 
+    pub(crate) fn commit<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        // Locks cover the final filesystem operation, not copying or child execution.
+        let mut id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;
+        let mut active = ACTIVE.get_or_init(Default::default).lock()
+            .map_err(|_| "frame cancellation registry is poisoned")?;
+        if self.is_cancelled() {
+            return Err("image processing cancelled".into());
+        }
+        if let Some(key) = id.take() {
+            active.remove(&key);
+        }
+        action()
+    }
+
+    pub(crate) fn run_if_active<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        // Hold the registry only across publication to serialize cancellation.
+        let _active = ACTIVE.get_or_init(Default::default).lock()
+            .map_err(|_| "frame cancellation registry is poisoned")?;
+        if self.is_cancelled() {
+            return Err("image processing cancelled".into());
+        }
+        action()
+    }
+
     pub(crate) fn try_complete(&self) -> Result<bool, String> {
         // Completion and cancellation use the same mutex. Once success commits
         // here, cancel returns false. If cancel wins first, even a child that

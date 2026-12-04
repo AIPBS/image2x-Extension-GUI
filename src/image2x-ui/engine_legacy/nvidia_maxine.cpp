@@ -1,4 +1,4 @@
-/*
+﻿/*
     Copyright (C) 2021  Aaron Feng
 
     This program is free software: you can redistribute it and/or modify
@@ -67,6 +67,7 @@
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 #include "platform_compat.h"
 
 #include <QFileInfo>
@@ -350,14 +351,17 @@ QImage QImage_source(SourceFile_fullPath_Original);
     // ========== Delete / replace original ==========
     if (DelOriginal)
     {
-        if (ReplaceOriginalFile(SourceFile_fullPath, OutPutPath_Final) == false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath, OutPutPath_Final);
+        if (replacement == ReplacementResult::Failed) { Image_ProcessingFailed(rowNum, tr("Unable to replace the original file.")); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if (QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
             else
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
         }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -447,8 +451,13 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
         return 0;
     }
 
-    QString AudioPath = file_path + "/Audio_" + file_name + "_" + file_ext + "_W2xEX.wav";
-    QString SplitFramesFolderPath = file_path + "/" + file_name + "_" + file_ext + "_SplitFrames_W2xEX";
+    QJsonObject jobNames;
+    if (!processingVideoNames(backendClient, SourceFile_fullPath, &jobNames)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
+    }
+    QString AudioPath = jobNames.value("audio").toString();
+    QString SplitFramesFolderPath = jobNames.value("split").toString();
 
     // ========== Split video ==========
     file_DelDir(SplitFramesFolderPath);
@@ -474,7 +483,7 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
     }
 
     // ========== Create scaled frames folder ==========
-    QString ScaledFramesFolderPath = SplitFramesFolderPath + "/ScaledFrames_W2xEX";
+    QString ScaledFramesFolderPath = jobNames.value("scaled").toString();
     if (file_isDirExist(ScaledFramesFolderPath))
     {
         file_DelDir(ScaledFramesFolderPath);
@@ -578,8 +587,7 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
     }
 
     // ========== Assemble video ==========
-    QString video_mp4_scaled_fullpath = file_path + "/" + file_name
-        + "_maxine_" + file_ext + ".mp4";
+    QString video_mp4_scaled_fullpath = jobNames.value("maxine_output").toString();
 
     const int assemblyResult = video_images2video(video_mp4_fullpath, video_mp4_scaled_fullpath,
                        ScaledFramesFolderPath, AudioPath,
@@ -616,14 +624,17 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
     // ========== Delete / replace original ==========
     if (DelOriginal)
     {
-        if (ReplaceOriginalFile(SourceFile_fullPath, video_mp4_scaled_fullpath) == false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath, video_mp4_scaled_fullpath);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if (QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             else
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
         }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {

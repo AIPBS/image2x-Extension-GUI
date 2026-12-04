@@ -1,4 +1,4 @@
-/*
+﻿/*
     Copyright (C) 2021  Aaron Feng
 
     This program is free software: you can redistribute it and/or modify
@@ -52,6 +52,7 @@
 */
 std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath)
 {
+    CurrentFileProgressScope progressScope(this);
 #ifdef PLATFORM_LINUX
     if (QThread::currentThread() == qApp->thread())
     {
@@ -172,7 +173,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     if(ui->checkBox_ShowInterPro->isChecked()==true && ui->progressBar_CurrentFile->isVisible()==false)
     {
         is_progressBar_CurrentFile_available=true;
-        emit Send_CurrentFileProgress_Start(SourcePath.split("/").last(),FileNum_MAX);
+        ReportCurrentFileStart(SourcePath.split("/").last(),FileNum_MAX);
     }
     //========
     for(int MultiFPS_curr = MultiFPS_Init; MultiFPS_curr<=MultiFPS_MAX; MultiFPS_curr*=2)
@@ -199,7 +200,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         QStringList roundSourceFrames;
         if (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &roundSourceFrames))
         {
-            if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+            if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
             emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath_Curr);
             return std::nullopt;
         }
@@ -253,7 +254,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                     if (FileNum_New != FileNum_Old)
                     {
                         if (is_progressBar_CurrentFile_available)
-                            emit Send_CurrentFileProgress_progressbar_SetFinishedValue(FileNum_New);
+                            ReportCurrentFileSet(FileNum_New);
                         else
                             emit Send_TextBrowser_NewMessage(tr("Interpolating frames (IFRNet) in:[")
                                 + SourcePath_Curr + tr("] Progress:[") + QString::number(FileNum_New)
@@ -265,7 +266,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
             const BackendProcessResult result = future.get();
             if (listingFailed)
             {
-                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                 return std::nullopt;
             }
             isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded();
@@ -307,7 +308,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                     if(SourcePath_Curr != SourcePath)file_DelDir(SourcePath_Curr);
                     if(is_progressBar_CurrentFile_available)
                     {
-                        emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+                        ReportCurrentFileStop();//停止当前文件进度条
                     }
                     return false;
                 }
@@ -328,7 +329,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                     if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &listedFrames))
                     {
                         FrameInterpolation_QProcess.close();
-                        if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                        if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                         emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + OutputPath_Curr);
                         return std::nullopt;
                     }
@@ -341,7 +342,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                         }
                         else
                         {
-                            emit Send_CurrentFileProgress_progressbar_SetFinishedValue(FileNum_New);
+                            ReportCurrentFileSet(FileNum_New);
                         }
                         FileNum_Old=FileNum_New;
                     }
@@ -364,7 +365,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                  !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)))
             {
                 FrameInterpolation_QProcess.close();
-                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                 emit Send_TextBrowser_NewMessage(tr("Unable to list frames while interpolating: ") + SourcePath_Curr);
                 return std::nullopt;
             }
@@ -401,7 +402,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                 emit Send_TextBrowser_NewMessage(tr("Finish interpolating frames (IFRNet) in:[")+SourcePath+"]");
                 if(is_progressBar_CurrentFile_available)
                 {
-                    emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+                    ReportCurrentFileStop();//停止当前文件进度条
                 }
                 return true;
             }
@@ -416,7 +417,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
             //=======
             if(is_progressBar_CurrentFile_available)
             {
-                emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+                ReportCurrentFileStop();//停止当前文件进度条
             }
             //========
             return false;
@@ -426,7 +427,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames (IFRNet) in:[")+SourcePath+"]");
     if(is_progressBar_CurrentFile_available)
     {
-        emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+        ReportCurrentFileStop();//停止当前文件进度条
     }
     //=======
     return false;

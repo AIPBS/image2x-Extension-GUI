@@ -1,0 +1,103 @@
+//! SRMD still-image attempts under one cancellation and staging lifetime.
+use std::path::Path;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use crate::frame_cancel::Cancellation;
+use crate::srmd_plan::{SrmdDevice, SrmdPlanRequest};
+use crate::waifu2x_image::{run_in_scope, Request};
+
+#[derive(Debug, Deserialize)]
+pub struct Job {
+    original: String,
+    directory: String,
+    preprocess: bool,
+    alpha: bool,
+    scale: f64,
+    custom: Option<[i32; 2]>,
+    denoise: i32,
+    tta: bool,
+    multi_gpu: bool,
+    gpu: Option<String>,
+    tile: i32,
+    timeout_ms: u64,
+    retry_count: u32,
+    aspect: String,
+    format: String,
+    quality: u32,
+    auto_alpha: bool,
+    check_alpha: bool,
+    scale_label: String,
+    source_has_alpha: Option<bool>,
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing image {key}"))
+}
+
+pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, String> {
+    let cancel = Cancellation::register(id)?;
+    let runtime = crate::runtime::runtime_records(application).into_iter()
+        .find(|record| record.engine == "srmd-ncnn-vulkan" && record.available)
+        .ok_or("SRMD runtime is unavailable")?;
+    if !crate::manifest::model_records(application).into_iter()
+        .any(|record| record.name == "srmd" && record.engine == "srmd-ncnn-vulkan" && record.available) {
+        return Err("SRMD model is unavailable".into());
+    }
+    let executable = runtime.executable.to_str().ok_or("invalid SRMD executable path")?;
+    let model = runtime.directory.join("models-srmd");
+    let model = model.to_str().ok_or("invalid SRMD model path")?;
+    let lease = if job.multi_gpu { Some(crate::srmd_gpu::Lease::register(id)?) } else { None };
+    for attempt in 0..2 {
+        if cancel.is_cancelled() { return Err("image job cancelled".into()); }
+        let directory = if attempt == 0 { job.directory.clone() } else {
+            let path = Path::new(&job.directory).join("alpha-retry");
+            std::fs::create_dir(&path).map_err(|e| format!("alpha retry staging: {e}"))?;
+            path.to_str().ok_or("invalid alpha retry directory")?.to_owned()
+        };
+        let prepared = run_in_scope(Request::Prepare {
+            original: job.original.clone(), directory: directory.clone(),
+            preprocess: job.preprocess, alpha: job.alpha || attempt == 1,
+            scale: job.scale, custom: job.custom, denoise: job.denoise,
+        }, application, &cancel)?;
+        let source = field(&prepared, "source")?.to_owned();
+        let scale = prepared["scale"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid image scale")?;
+        let custom = if prepared["custom"].as_bool().ok_or("invalid custom resolution")? {
+            Some([
+                prepared["width"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid width")?,
+                prepared["height"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid height")?,
+            ])
+        } else { None };
+        let names = &prepared["names"];
+        let plan = crate::srmd_plan::plan(&SrmdPlanRequest {
+            input_path: source.clone(), directory: directory.clone(),
+            base_name: field(names, "base_name")?.to_owned(),
+            extension: field(names, "extension")?.to_owned(),
+            scale, denoise: job.denoise, model_path: model.to_owned(), tta: job.tta,
+            devices: vec![SrmdDevice { gpu: job.gpu.clone(), tile: job.tile }],
+        })?;
+        let stages: Vec<crate::protocol::ImageJobStage> = plan.stages.into_iter().map(|stage| crate::protocol::ImageJobStage {
+            input_path: stage.input_path, output_path: stage.output_path, args: stage.args,
+        }).collect();
+        let result = crate::process::run_srmd_job_in_scope(
+            executable, &runtime.directory, &stages, job.timeout_ms, job.retry_count, &cancel, lease.as_ref(),
+        );
+        if !result.succeeded() {
+            let cleanup_confirmed = !result.diagnostic.contains("cleanup was not confirmed")
+                && (!result.started || result.finished);
+            return Ok(json!({"succeeded": false, "cleanup_confirmed": cleanup_confirmed, "diagnostic": result.diagnostic}));
+        }
+        let input = stages.last().ok_or("SRMD image plan has no stages")?.output_path.clone();
+        let output = field(names, if custom.is_some() { "custom_output" } else { "output" })?.to_owned();
+        let finished = run_in_scope(Request::Finish {
+            original: job.original.clone(), input, source, directory,
+            scale, engine_scale: plan.scale, custom, aspect: job.aspect.clone(), output,
+            format: job.format.clone(), quality: job.quality, auto_alpha: job.auto_alpha,
+            check_alpha: job.check_alpha && attempt == 0, scale_label: job.scale_label.clone(),
+            denoise: job.denoise, source_has_alpha: job.source_has_alpha,
+        }, application, &cancel)?;
+        if finished["retry_alpha"].as_bool().ok_or("invalid alpha retry decision")? { continue; }
+        return Ok(json!({"succeeded": true, "cleanup_confirmed": true,
+            "output_path": field(&finished, "output_path")?, "alpha_reprocessed": attempt == 1}));
+    }
+    Err("alpha retry did not complete".into())
+}

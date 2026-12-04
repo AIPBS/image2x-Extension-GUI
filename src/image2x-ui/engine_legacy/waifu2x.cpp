@@ -953,6 +953,12 @@ int MainWindow::Waifu2xMainThread()
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
+            if (!temporaryRemoved) {
+#ifdef PLATFORM_LINUX
+                abortQueue();
+#endif
+                return 0;
+            }
 #ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("end_exclusive"), 1, currentRowNumber))
             { abortQueue(); return 0; }
@@ -1032,7 +1038,13 @@ int MainWindow::Waifu2xMainThread()
             }
             if (skipVideo)
 #else
-            if(Video_AutoSkip_CustRes(currentRowNumber))
+            const auto skipVideo = Video_AutoSkip_CustRes(currentRowNumber);
+            if (!skipVideo) {
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                emit Send_progressbar_Add();
+                continue;
+            }
+            if (*skipVideo)
 #endif
             {
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
@@ -1045,12 +1057,21 @@ int MainWindow::Waifu2xMainThread()
             bool isNeedRemoveFromCustResList = false;
             if(isDoubleVideoScaleRatio)
             {
-                isNeedRemoveFromCustResList = video_DoubleScaleRatioPrep(currentRowNumber);
+                const auto prepared = video_DoubleScaleRatioPrep(currentRowNumber);
+                if (!prepared) {
+                    emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                    emit Send_progressbar_Add();
+                    continue;
+                }
+                isNeedRemoveFromCustResList = *prepared;
             }
             //============= 获取时长, 判断是否需要分段处理 =================
 #ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("begin_exclusive"), 2, currentRowNumber))
-            { abortQueue(); return 0; }
+            {
+                if (isNeedRemoveFromCustResList) video_RemoveFromCustResList(currentRowNumber);
+                abortQueue(); return 0;
+            }
 #endif
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
@@ -1155,11 +1176,19 @@ int MainWindow::Waifu2xMainThread()
                     }
             }
             //=======
-            if(isNeedRemoveFromCustResList == true)video_RemoveFromCustResList(currentRowNumber);
+            const bool temporaryRemoved = !isNeedRemoveFromCustResList || video_RemoveFromCustResList(currentRowNumber);
+            if (!temporaryRemoved)
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
             //========
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
+            if (!temporaryRemoved) {
+#ifdef PLATFORM_LINUX
+                abortQueue();
+#endif
+                return 0;
+            }
 #ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("end_exclusive"), 2, currentRowNumber))
             { abortQueue(); return 0; }
@@ -1207,16 +1236,22 @@ void MainWindow::Waifu2x_Finished()
     if(!isAlreadyClosed && ui->comboBox_FinishAction->currentIndex()>0)
     {
         //关机前自动保存设置
-        if (ui->checkBox_AutoSaveSettings->isChecked() && !Settings_isReseted
-            && Settings_Save() != 0)
+        bool saveReady = true;
+        if (ui->checkBox_AutoSaveSettings->isChecked()) {
+            const auto allowed = Settings_AutoSaveAllowed();
+            saveReady = allowed.has_value() && (!*allowed || Settings_Save() == 0);
+        }
+        if (!saveReady)
         {
             QMessageBox::warning(this, tr("Error"), tr("Unable to save settings. The finish action was cancelled."));
         }
-        else if (!finishCountdownFuture.isRunning() && !finishActionFuture.isRunning())
+        else if (!finishActionPending && !finishCountdownFuture.isRunning() && !finishActionFuture.isRunning())
         {
             AutoFinishAction_Message();
             const int finishAction = ui->comboBox_FinishAction->currentIndex();
             finishStopRequested = false;
+            finishActionPending = true;
+            finishActionRequestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
             finishCountdownFuture = QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown, finishAction);
         }
         else
@@ -1236,7 +1271,8 @@ void MainWindow::Waifu2x_Finished()
 void MainWindow::Waifu2x_Finished_manual()
 {
     backendClient->invalidateProgressEstimates();
-    currentFileGeneration++;
+    currentFileGeneration = ++currentFileIssued;
+    currentFileSelected = 0;
     TimeCostTimer->stop();
     //================== 界面恢复 ===============================
     ui->checkBox_EnableVFI_Home->setEnabled(1);
@@ -1277,7 +1313,8 @@ void MainWindow::Waifu2x_Finished_manual()
     }
     on_comboBox_model_vulkan_currentIndexChanged(0);
     isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格combobox
-    emit Send_CurrentFileProgress_Stop();
+    CurrentFileProgress_ForceStop();
+    backendClient->allowCurrentProgressRecovery();
     ui->checkBox_PreProcessImage->setEnabled(1);
     ui->checkBox_AlwaysPreProcessAlphaPNG->setEnabled(1);
     checkBox_ReplaceOriginalFile_setEnabled_True_Self();

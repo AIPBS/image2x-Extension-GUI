@@ -637,7 +637,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     //==== 检查是否正在使用rife,若使用则检测是否需要启用uhd模式 ====
     bool isUhdInput=false;
 #ifdef PLATFORM_LINUX
-    if(frameSettings.usesRifeBackend() && !frameSettings.options.contains(QStringLiteral("-u")))
+    if(frameSettings.engineIndex == 0 && !frameSettings.options.contains(QStringLiteral("-u")))
 #else
     if(ui->comboBox_Engine_VFI->currentIndex()==0 && ui->checkBox_UHD_VFI->isChecked()==false)
 #endif

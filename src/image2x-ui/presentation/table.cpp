@@ -22,7 +22,6 @@
 #ifdef PLATFORM_LINUX
 #include <QJsonArray>
 #include <QTemporaryFile>
-#include "storage_request.h"
 #endif
 /*
 初始化tableview

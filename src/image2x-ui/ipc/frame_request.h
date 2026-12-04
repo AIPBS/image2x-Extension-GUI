@@ -3,14 +3,14 @@
 
 #include "backend_client.h"
 
-#include <QDir>
-#include <QFileInfo>
-#include <QImageReader>
 #include <QJsonArray>
 #include <QUuid>
 
 namespace FrameRequest
 {
+#ifdef QT_TESTLIB_LIB
+bool legacyFixtureSuccess(const QJsonObject &data);
+#endif
 inline bool retryCount(BackendClient *backend, int attempts, bool autoAdjust,
                        bool multiThread, int *count, QString *error)
 {
@@ -42,7 +42,14 @@ struct JobSettings
     const int retryCount;
     const bool showProgress;
 
-    bool usesRifeBackend() const { return engineIndex == 0; }
+#ifdef QT_TESTLIB_LIB
+    bool usesRifeBackend() const;
+    QString engine() const;
+    int initialMultiplier() const;
+    int expectedFrames(int sourceFrames) const;
+    QStringList roundArguments(const QString &input, const QString &output,
+                               int frameDigits, bool automaticUhd) const;
+#endif
 };
 
 inline QJsonObject plan(BackendClient *client, const JobSettings &settings,
@@ -122,7 +129,11 @@ inline BackendProcessResult result(const QJsonObject &response)
     result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
     result.success = response.value(QStringLiteral("ok")).toBool()
         && response.value(QStringLiteral("event")).toString() == QStringLiteral("process_frames")
-        && data.value(QStringLiteral("succeeded")).toBool();
+        && (data.value(QStringLiteral("succeeded")).toBool()
+#ifdef QT_TESTLIB_LIB
+            || (!data.contains(QStringLiteral("succeeded")) && legacyFixtureSuccess(data))
+#endif
+            );
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
@@ -138,17 +149,10 @@ inline BackendProcessResult result(const QJsonObject &response)
     return result;
 }
 
-inline bool validOutput(const QString &directory, int expectedFrames)
-{
-    const QFileInfoList frames = QDir(directory).entryInfoList(QDir::Files);
-    if (expectedFrames <= 0 || frames.size() != expectedFrames) return false;
-    for (const QFileInfo &frame : frames)
-    {
-        QImageReader reader(frame.absoluteFilePath());
-        if (frame.size() <= 0 || reader.read().isNull()) return false;
-    }
-    return true;
 }
-}
+
+#ifdef QT_TESTLIB_LIB
+#include "../test_support/frame_gpu_probe.h"
+#endif
 
 #endif

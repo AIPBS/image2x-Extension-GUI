@@ -21,7 +21,7 @@
 #include "ui_mainwindow.h"
 #ifdef PLATFORM_LINUX
 #include <QTemporaryFile>
-#include "storage_request.h"
+#include "qt_settings_codec.h"
 #endif
 
 QString MainWindow::Settings_FilePath() const

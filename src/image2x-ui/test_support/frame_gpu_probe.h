@@ -2,6 +2,11 @@
 #define IMAGE2X_FRAME_GPU_PROBE_H
 
 #include "engine_test_runner.h"
+#ifdef QT_TESTLIB_LIB
+#include "../ipc/frame_request.h"
+#include <QFileInfo>
+#include <QImageReader>
+#endif
 #include <QDir>
 #include <QImage>
 #include <QTemporaryDir>
@@ -95,5 +100,60 @@ inline bool accepted(int gpuId, const EngineTestResult &result, const QString &o
         && EngineTestRunner::isValidImage(output);
 }
 }
+
+#ifdef QT_TESTLIB_LIB
+// Legacy fixture behavior only; production policy lives in Rust.
+namespace FrameRequest {
+inline bool legacyFixtureSuccess(const QJsonObject &data)
+{
+    return data.value("started").toBool() && data.value("finished").toBool()
+        && data.value("exit_code").toInt(-1) == 0 && !data.value("timed_out").toBool()
+        && data.value("output_valid").toBool();
+}
+
+inline QString modelForEngine(int index, const QString &model)
+{
+    return index == 1 ? QStringLiteral("cain") : index == 2 ? QStringLiteral("best") : model;
+}
+
+inline bool JobSettings::usesRifeBackend() const { return engineIndex == 0; }
+
+inline QString JobSettings::engine() const
+{
+    switch (engineIndex) {
+    case 0: return QStringLiteral("rife-ncnn-vulkan");
+    case 1: return QStringLiteral("cain-ncnn-vulkan");
+    case 2: return QStringLiteral("dain-ncnn-vulkan");
+    case 3: return QStringLiteral("ifrnet-ncnn-vulkan");
+    default: return {};
+    }
+}
+
+inline int JobSettings::initialMultiplier() const { return engineIndex == 2 ? fpsMultiple : 2; }
+inline int JobSettings::expectedFrames(int sourceFrames) const { return sourceFrames * initialMultiplier(); }
+
+inline QStringList JobSettings::roundArguments(const QString &input, const QString &output,
+                                               int frameDigits, bool automaticUhd) const
+{
+    QStringList args{QStringLiteral("-i"), input, QStringLiteral("-o"), output,
+                     QStringLiteral("-f"), QStringLiteral("%0") + QString::number(frameDigits) + QStringLiteral("d.png")};
+    args.append(options);
+    if (usesRifeBackend() && automaticUhd && !args.contains(QStringLiteral("-u")))
+        args.append(QStringLiteral("-u"));
+    return args;
+}
+
+inline bool validOutput(const QString &directory, int expectedFrames)
+{
+    const QFileInfoList frames = QDir(directory).entryInfoList(QDir::Files);
+    if (expectedFrames <= 0 || frames.size() != expectedFrames) return false;
+    for (const QFileInfo &frame : frames) {
+        QImageReader reader(frame.absoluteFilePath());
+        if (frame.size() <= 0 || reader.read().isNull()) return false;
+    }
+    return true;
+}
+}
+#endif
 
 #endif

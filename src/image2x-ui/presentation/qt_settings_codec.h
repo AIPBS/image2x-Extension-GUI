@@ -2,12 +2,14 @@
  * Copyright (C) 2026 AIPEAC
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#ifndef IMAGE2X_STORAGE_REQUEST_H
-#define IMAGE2X_STORAGE_REQUEST_H
+#ifndef IMAGE2X_QT_SETTINGS_CODEC_H
+#define IMAGE2X_QT_SETTINGS_CODEC_H
 
-#include "backend_client.h"
+#include <QJsonObject>
 #include <QJsonArray>
 #include <QDataStream>
+#include <QIODevice>
+#include <QMetaType>
 #include <QVariant>
 
 class IniCapture
@@ -18,15 +20,15 @@ public:
         QJsonObject encoded;
         if (!value.isValid())
             encoded.insert(QStringLiteral("kind"), QStringLiteral("invalid"));
-        else if (value.type() == QVariant::StringList)
+        else if (value.userType() == QMetaType::QStringList)
         {
             encoded.insert(QStringLiteral("kind"), QStringLiteral("list"));
             encoded.insert(QStringLiteral("value"), QJsonArray::fromStringList(value.toStringList()));
         }
-        else if (value.type() == QVariant::String || value.type() == QVariant::Bool
-                 || value.type() == QVariant::Int || value.type() == QVariant::UInt
-                 || value.type() == QVariant::LongLong || value.type() == QVariant::ULongLong
-                 || value.type() == QVariant::Double)
+        else if (value.userType() == QMetaType::QString || value.userType() == QMetaType::Bool
+                 || value.userType() == QMetaType::Int || value.userType() == QMetaType::UInt
+                 || value.userType() == QMetaType::LongLong || value.userType() == QMetaType::ULongLong
+                 || value.userType() == QMetaType::Double)
         {
             encoded.insert(QStringLiteral("kind"), QStringLiteral("string"));
             encoded.insert(QStringLiteral("value"), value.toString());

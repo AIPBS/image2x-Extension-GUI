@@ -19,6 +19,10 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include <QTemporaryFile>
+#include "storage_request.h"
+#endif
 
 QString MainWindow::Settings_FilePath() const
 {
@@ -41,11 +45,21 @@ QString MainWindow::Settings_OldFilePath() const
 */
 int MainWindow::Settings_Save()
 {
+#ifdef PLATFORM_LINUX
+    if (settingsLoadFailed) return 1;
+#endif
     const QString settings_ini = Settings_FilePath();
+#ifdef PLATFORM_LINUX
+    IniCapture capture;
+    IniCapture *configIniWrite = &capture;
+#else
     QFile::remove(settings_ini);
     //=================
     QSettings *configIniWrite = new QSettings(settings_ini, QSettings::IniFormat);
+#endif
+#ifndef PLATFORM_LINUX
     configIniWrite->setIniCodec(QTextCodec::codecForName("UTF-8"));
+#endif
     //================= 添加警告 =========================
     configIniWrite->setValue("/Warning/.", "Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.");
     //==================== 存储版本识别 ==================================
@@ -258,10 +272,33 @@ int MainWindow::Settings_Save()
     configIniWrite->setValue("/settings/spinBox_MultipleOfFPS_VFI", ui->spinBox_MultipleOfFPS_VFI->value());
     configIniWrite->setValue("/settings/spinBox_TileSize_VFI", ui->spinBox_TileSize_VFI->value());
     //========
+#ifdef PLATFORM_LINUX
+    if (!capture.valid) return 1;
+    if (backendClient)
+    {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("storage")},
+            {QStringLiteral("id"), QStringLiteral("save-settings")},
+            {QStringLiteral("operation"), QStringLiteral("save_ini")},
+            {QStringLiteral("path"), settings_ini},
+            {QStringLiteral("values"), capture.values},
+            {QStringLiteral("utf8"), true}
+        }, 30000);
+        if (!response.value(QStringLiteral("ok")).toBool())
+        {
+            qWarning() << "Unable to save settings:"
+                       << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+            return 1;
+        }
+    }
+    else return 1;
+    return 0;
+#else
     configIniWrite->sync();
     const QSettings::Status settingsStatus = configIniWrite->status();
     delete configIniWrite;
     return settingsStatus == QSettings::NoError ? 0 : 1;
+#endif
 }
 /*
 读取&应用设置
@@ -271,6 +308,96 @@ int MainWindow::Settings_Read_Apply()
 {
     const QString settings_ini = Settings_FilePath();
     const QString legacySettingsPath = Current_Path+"/settings.ini";
+#ifdef PLATFORM_LINUX
+    const QJsonObject loadResponse = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("storage")},
+        {QStringLiteral("id"), QStringLiteral("load-settings")},
+        {QStringLiteral("operation"), QStringLiteral("load_settings")},
+        {QStringLiteral("path"), settings_ini},
+        {QStringLiteral("legacy_path"), legacySettingsPath},
+        {QStringLiteral("backup_path"), Settings_OldFilePath()}
+    }, 30000);
+    const QJsonObject metadata = loadResponse.value(QStringLiteral("data")).toObject();
+    if (!loadResponse.value(QStringLiteral("ok")).toBool())
+    {
+        qWarning() << "Unable to load settings:" << metadata.value(QStringLiteral("message")).toString();
+        return 1;
+    }
+    if (!metadata.value(QStringLiteral("exists")).toBool())
+    {
+        QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->setChecked(1);
+        QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->setChecked(1);
+        if (isBetaVer) comboBox_UpdateChannel_setCurrentIndex_self(1);
+        if (Settings_Save() != 0) return 1;
+        return Settings_Read_Apply();
+    }
+    if (!metadata.value(QStringLiteral("values")).isObject()
+        || !decodeIniValues(metadata.value(QStringLiteral("values")).toObject(), &loadedSettings))
+    {
+        qWarning() << "Unable to decode settings file:" << settings_ini;
+        return 1;
+    }
+    if (metadata.value(QStringLiteral("backup_exists")).toBool() && !isReadOldSettings)
+    {
+        if (!metadata.value(QStringLiteral("previous")).isObject()
+            || !decodeIniValues(metadata.value(QStringLiteral("previous")).toObject(), &previousSettings))
+        {
+            qWarning() << "Unable to decode previous settings.";
+            return 1;
+        }
+        isReadOldSettings = true;
+    }
+    const QJsonObject plan = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("storage")},
+        {QStringLiteral("id"), QStringLiteral("prepare-settings")},
+        {QStringLiteral("operation"), QStringLiteral("prepare_settings")},
+        {QStringLiteral("path"), settings_ini},
+        {QStringLiteral("backup_path"), Settings_OldFilePath()},
+        {QStringLiteral("stored_version"), loadedSettings.value(QStringLiteral("settings/VERSION")).toString()},
+        {QStringLiteral("expected_version"), VERSION}
+    }, 30000);
+    if (!plan.value(QStringLiteral("ok")).toBool())
+    {
+        qWarning() << "Unable to prepare settings:"
+                   << plan.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+        return 1;
+    }
+    if (plan.value(QStringLiteral("data")).toObject().value(QStringLiteral("upgrade")).toBool())
+    {
+        if (!isReadOldSettings)
+        {
+            previousSettings = loadedSettings;
+            isReadOldSettings = true;
+        }
+        if (isBetaVer) comboBox_UpdateChannel_setCurrentIndex_self(1);
+        if (Settings_Save() != 0) return 1;
+        return Settings_Read_Apply();
+    }
+    QJsonArray currentKeys;
+    QJsonArray previousKeys;
+    for (auto it = loadedSettings.cbegin(); it != loadedSettings.cend(); ++it)
+        currentKeys.append(it.key());
+    if (isReadOldSettings)
+        for (auto it = previousSettings.cbegin(); it != previousSettings.cend(); ++it)
+            if (it.value().isValid()) previousKeys.append(it.key());
+    const QJsonObject selectionResponse = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("storage")},
+        {QStringLiteral("id"), QStringLiteral("merge-settings")},
+        {QStringLiteral("operation"), QStringLiteral("merge_settings")},
+        {QStringLiteral("current_keys"), currentKeys},
+        {QStringLiteral("previous_keys"), previousKeys}
+    }, 30000);
+    if (!selectionResponse.value(QStringLiteral("ok")).toBool())
+    {
+        qWarning() << "Unable to merge settings.";
+        return 1;
+    }
+    const QJsonObject selection = selectionResponse.value(QStringLiteral("data")).toObject()
+                                      .value(QStringLiteral("selected")).toObject();
+    for (auto it = selection.begin(); it != selection.end(); ++it)
+        if (it.value().toString() == QStringLiteral("previous"))
+            loadedSettings.insert(it.key(), previousSettings.value(it.key()));
+#else
     if (!QFile::exists(settings_ini) && settings_ini != legacySettingsPath && QFile::exists(legacySettingsPath))
     {
         QFile::copy(legacySettingsPath, settings_ini);
@@ -308,6 +435,7 @@ int MainWindow::Settings_Read_Apply()
     //=================
     QSettings *configIniRead = new QSettings(settings_ini, QSettings::IniFormat);
     configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
+#endif
     //=================== 加载全局字体设置 =========================
     ui->spinBox_GlobalFontSize->setValue(Settings_Read_value("/settings/GlobalFontSize").toInt());
     ui->fontComboBox_CustFont->setCurrentFont(Settings_Read_value("/settings/CustFont").value<QFont>());
@@ -610,15 +738,36 @@ int MainWindow::Settings_Read_Apply()
     on_checkBox_vcodec_copy_2mp4_stateChanged(1);
     on_checkBox_MultiThread_VFI_stateChanged(1);
     //==================================
+#ifdef PLATFORM_LINUX
+    if (Settings_Save() != 0) return 1;
+    if (isReadOldSettings)
+    {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("storage")},
+            {QStringLiteral("id"), QStringLiteral("remove-settings-backup")},
+            {QStringLiteral("operation"), QStringLiteral("remove_backup")},
+            {QStringLiteral("path"), Settings_OldFilePath()}
+        }, 30000);
+        if (!response.value(QStringLiteral("ok")).toBool())
+            qWarning() << "Unable to remove settings backup.";
+    }
+    isReadOldSettings = false;
+    previousSettings.clear();
+#else
     isReadOldSettings=false;
     QFile::remove(Settings_OldFilePath());
     Settings_Save();
+#endif
     //==================================
     return 0;
 }
 
 QVariant MainWindow::Settings_Read_value(QString Key)
 {
+#ifdef PLATFORM_LINUX
+    if (Key.startsWith('/')) Key.remove(0, 1);
+    return loadedSettings.value(Key);
+#else
     const QString settings_ini_old = Settings_OldFilePath();
     const QString settings_ini_new = Settings_FilePath();
     QSettings *configIniRead_new = new QSettings(settings_ini_new, QSettings::IniFormat);
@@ -640,6 +789,7 @@ QVariant MainWindow::Settings_Read_value(QString Key)
     }
     //====
     return configIniRead_new->value(Key);
+#endif
 }
 
 /*
@@ -648,7 +798,11 @@ QVariant MainWindow::Settings_Read_value(QString Key)
 */
 void MainWindow::on_pushButton_SaveSettings_clicked()
 {
-    Settings_Save();
+    if (Settings_Save() != 0)
+    {
+        QMessageBox::warning(this, tr("Error"), tr("Unable to save settings."));
+        return;
+    }
     QMessageBox *MSG = new QMessageBox();
     MSG->setWindowTitle(tr("Notification"));
     MSG->setText(tr("Settings saved successfully!"));

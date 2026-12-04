@@ -23,15 +23,47 @@
 /*
 60s倒计时
 */
-int MainWindow::SystemShutDown_Countdown()
+int MainWindow::SystemShutDown_Countdown(int action)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject countdown = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("finish_action")},
+        {QStringLiteral("id"), QStringLiteral("finish-countdown")},
+        {QStringLiteral("operation"), QStringLiteral("countdown")},
+        {QStringLiteral("action"), action}
+    }, 70000);
+    const QJsonObject data = countdown.value(QStringLiteral("data")).toObject();
+    if (!countdown.value(QStringLiteral("ok")).toBool()
+        || data.value(QStringLiteral("action")).toInt(-1) != action
+        || !data.value(QStringLiteral("save_queue")).isBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to schedule finish action: ")
+            + data.value(QStringLiteral("message")).toString());
+        return 1;
+    }
+    if (data.value(QStringLiteral("save_queue")).toBool())
+    {
+        emit Send_SystemShutDown(action);
+        return 0;
+    }
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("finish_action")},
+        {QStringLiteral("id"), QStringLiteral("finish-execute")},
+        {QStringLiteral("operation"), QStringLiteral("execute")},
+        {QStringLiteral("action"), action}
+    }, 60000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
+            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+    return 0;
+#else
     Delay_sec_sleep(60);
-    switch(ui->comboBox_FinishAction->currentIndex())
+    switch(action)
     {
         case 1:
         case 4:
             {
-                emit Send_SystemShutDown();
+                emit Send_SystemShutDown(action);
                 break;
             }
         case 2:
@@ -46,23 +78,23 @@ int MainWindow::SystemShutDown_Countdown()
             }
     }
     return 0;
+#endif
 }
 /*
 关机
 保存列表,生成关机标志,关机
 */
-bool MainWindow::SystemShutDown()
+bool MainWindow::SystemShutDown(int action)
 {
-    Table_Save_Current_Table_Filelist(Current_Path+"/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini");
+    if (Table_Save_Current_Table_Filelist(Current_Path+"/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini") != 0)
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to save the file list; automatic shutdown cancelled."));
+        return false;
+    }
     //================
     QString AutoShutDown = Current_Path+"/AutoShutDown_W2xEX";
-    QFile file(AutoShutDown);
-    file.remove();
-    if (file.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&file);
-        stream << "Don't delete this file!!";
-    }
+    if (!file_generateMarkFile(AutoShutDown, "Don't delete this file!!"))
+        return false;
     //================
 #ifdef PLATFORM_WINDOWS
     HANDLE hToken;
@@ -78,7 +110,7 @@ bool MainWindow::SystemShutDown()
     AdjustTokenPrivileges(hToken, false, &tkp, 0, (PTOKEN_PRIVILEGES)NULL, 0);
     if (GetLastError() != ERROR_SUCCESS) return false;
     //===
-    switch(ui->comboBox_FinishAction->currentIndex())
+    switch(action)
     {
         case 1://关机
             {
@@ -96,7 +128,27 @@ bool MainWindow::SystemShutDown()
             }
     }
 #endif
+#ifdef PLATFORM_LINUX
+    // The core owns the helper until it exits; Qt remains responsive.
+    QtConcurrent::run([this, action, AutoShutDown] {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("finish_action")},
+            {QStringLiteral("id"), QStringLiteral("finish-execute")},
+            {QStringLiteral("operation"), QStringLiteral("execute")},
+            {QStringLiteral("action"), action}
+        }, 60000);
+        if (!response.value(QStringLiteral("ok")).toBool())
+        {
+            if (!QFile::remove(AutoShutDown))
+                emit Send_TextBrowser_NewMessage(tr("Unable to remove the automatic shutdown marker."));
+            emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
+                + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        }
+    });
+    return true;
+#else
     return false;
+#endif
 }
 /*
 判断上次软件启动后是否执行了自动关机

@@ -32,6 +32,28 @@ void MainWindow::on_pushButton_CheckUpdate_clicked()
 int MainWindow::CheckUpadte_Auto()
 {
     QString updateType = ui->comboBox_UpdateChannel->currentText();
+#ifdef PLATFORM_LINUX
+    emit Send_TextBrowser_NewMessage(tr("Starting to download update information(for auto-check update) from Github."));
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("check_update")},
+        {QStringLiteral("id"), QStringLiteral("check-update")},
+        {QStringLiteral("current_version"), VERSION}
+    }, 40000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to check for updates! Please check your network or check for updates manually."));
+        qWarning() << "Update check failed:" << data.value(QStringLiteral("message")).toString();
+        return 0;
+    }
+    emit Send_TextBrowser_NewMessage(tr("Successfully downloaded update information from Github."));
+    if (data.value(QStringLiteral("update_available")).toBool())
+        emit Send_CheckUpadte_NewUpdate(data.value(QStringLiteral("latest_version")).toString(),
+                                        data.value(QStringLiteral("change_log")).toString());
+    else
+        emit Send_TextBrowser_NewMessage(tr("No update found, you are using the latest ")+updateType+tr(" version."));
+    return 0;
+#else
     QString updateInfoUrl = "https://api.github.com/repos/AIPBS/image2x-Extension-GUI/releases/latest";
     QString updateCacheDirectory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if(updateCacheDirectory.isEmpty() || !QDir().mkpath(updateCacheDirectory))
@@ -85,6 +107,7 @@ int MainWindow::CheckUpadte_Auto()
         emit Send_TextBrowser_NewMessage(tr("No update found, you are using the latest ")+updateType+tr(" version."));
     }
     return 0;
+#endif
 }
 
 int MainWindow::CheckUpadte_NewUpdate(QString update_str,QString Change_log)

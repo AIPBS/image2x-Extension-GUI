@@ -23,6 +23,9 @@
 #include "runtime_dependencies.h"
 
 #include <cstdio>
+#include <QDebug>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QScrollArea>
 #include <QSignalBlocker>
 
@@ -96,10 +99,10 @@ MainWindow::MainWindow(QWidget *parent)
     ui->pushButton_InstallLinuxRuntime->setVisible(false);
     ui->pushButton_DownloadProprietaryModels->setVisible(false);
 #endif
-    refreshComponentDownloadButtons();
     backendClient->start(QDir(QCoreApplication::applicationDirPath())
                              .filePath(QStringLiteral("image2x-core")),
                          QCoreApplication::applicationDirPath());
+    refreshComponentDownloadButtons();
     connect(ui->pushButton_TileSize_Add_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked);
     connect(ui->pushButton_TileSize_Minus_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Minus_TileSize_RealESRGAN_clicked);
     connect(ui->checkBox_TTA_RealESRGAN, &QCheckBox::clicked, this, &MainWindow::on_checkBox_TTA_RealESRGAN_clicked);
@@ -192,14 +195,23 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_Waifu2x_DetectGPU_finished()), this, SLOT(Waifu2x_DetectGPU_finished()));
     connect(this, SIGNAL(Send_Realsr_ncnn_vulkan_DetectGPU_finished()), this, SLOT(Realsr_ncnn_vulkan_DetectGPU_finished()));
     connect(this, SIGNAL(Send_CheckUpadte_NewUpdate(QString,QString)), this, SLOT(CheckUpadte_NewUpdate(QString,QString)));
-    connect(this, SIGNAL(Send_SystemShutDown()), this, SLOT(SystemShutDown()));
+    connect(this, SIGNAL(Send_SystemShutDown(int)), this, SLOT(SystemShutDown(int)));
     connect(this, SIGNAL(Send_Waifu2x_DumpProcessorList_converter_finished()), this, SLOT(Waifu2x_DumpProcessorList_converter_finished()));
     connect(this, SIGNAL(Send_Read_urls_finfished()), this, SLOT(Read_urls_finfished()));
     connect(this, SIGNAL(Send_SRMD_DetectGPU_finished()), this, SLOT(SRMD_DetectGPU_finished()));
     connect(this, SIGNAL(Send_FrameInterpolation_DetectGPU_finished()), this, SLOT(FrameInterpolation_DetectGPU_finished()));
+#ifdef PLATFORM_LINUX
+    // Checkpoints must finish in the emitting worker before the next segment advances.
+    connect(this, SIGNAL(Send_video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), this, SLOT(video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), Qt::DirectConnection);
+#else
     connect(this, SIGNAL(Send_video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), this, SLOT(video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)));
+#endif
     connect(this, SIGNAL(Send_Settings_Save()), this, SLOT(Settings_Save()));
+#ifdef PLATFORM_LINUX
+    connect(this, SIGNAL(Send_video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), this, SLOT(video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), Qt::DirectConnection);
+#else
     connect(this, SIGNAL(Send_video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), this, SLOT(video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)));
+#endif
     connect(this, SIGNAL(Send_CurrentFileProgress_Start(QString,int)), this, SLOT(CurrentFileProgress_Start(QString,int)));
     connect(this, SIGNAL(Send_CurrentFileProgress_Stop()), this, SLOT(CurrentFileProgress_Stop()));
     connect(this, SIGNAL(Send_CurrentFileProgress_progressbar_Add()), this, SLOT(CurrentFileProgress_progressbar_Add()));
@@ -209,7 +221,16 @@ MainWindow::MainWindow(QWidget *parent)
     TimeCostTimer = new QTimer();
     connect(TimeCostTimer, SIGNAL(timeout()), this, SLOT(TimeSlot()));
     //==================================================
+#ifdef PLATFORM_LINUX
+    if (Settings_Read_Apply() != 0)
+    {
+        settingsLoadFailed = true;
+        QMessageBox::critical(this, tr("Error"),
+            tr("Unable to load settings. Settings will not be saved during this session."));
+    }
+#else
     Settings_Read_Apply();//读取与应用设置
+#endif
     //=====================================
     Set_Font_fixed();//固定字体
     //=====================================
@@ -339,6 +360,32 @@ void MainWindow::changeEvent(QEvent *e)
 */
 void MainWindow::TimeSlot()
 {
+#ifdef PLATFORM_LINUX
+    auto estimate = [this](unsigned long elapsed, unsigned long finished,
+                           unsigned long total, unsigned long previous, bool changed,
+                           unsigned long *result) {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("queue_progress")},
+            {QStringLiteral("id"), QStringLiteral("progress-estimate")},
+            {QStringLiteral("action"), QStringLiteral("estimate")},
+            {QStringLiteral("elapsed"), double(elapsed)},
+            {QStringLiteral("finished"), double(finished)},
+            {QStringLiteral("total"), double(total)},
+            {QStringLiteral("previous"), double(previous)},
+            {QStringLiteral("changed"), changed}
+        }, 3000);
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (!response.value(QStringLiteral("ok")).toBool()
+            || !data.value(QStringLiteral("available")).toBool()
+            || !data.value(QStringLiteral("eta")).isDouble())
+        {
+            qWarning() << "Unable to estimate progress:" << data.value(QStringLiteral("message")).toString();
+            return false;
+        }
+        *result = static_cast<unsigned long>(data.value(QStringLiteral("eta")).toDouble());
+        return true;
+    };
+#endif
     TimeCost++;
     //====================总进度==================
     QString TimeCostStr = tr("Time taken:[")+Seconds2hms(TimeCost)+"]";
@@ -350,6 +397,12 @@ void MainWindow::TimeSlot()
         long unsigned int TaskNumTotal_tmp = TaskNumTotal;
         if(TaskNumFinished_tmp>0&&TimeCost_tmp>0&&TaskNumTotal_tmp>0)
         {
+#ifdef PLATFORM_LINUX
+            if (!estimate(TimeCost_tmp, TaskNumFinished_tmp, TaskNumTotal_tmp,
+                          ETA, NewTaskFinished, &ETA))
+                return;
+            NewTaskFinished = false;
+#else
             if(NewTaskFinished)
             {
                 NewTaskFinished=false;
@@ -363,6 +416,7 @@ void MainWindow::TimeSlot()
                     ETA--;
                 }
             }
+#endif
             QString TimeRemainingStr = tr("Time remaining:[")+Seconds2hms(ETA)+"]";
             ui->label_TimeRemain->setText(TimeRemainingStr);
             QDateTime time = QDateTime::currentDateTime();
@@ -385,6 +439,13 @@ void MainWindow::TimeSlot()
         long unsigned int TaskNumTotal_tmp_CurrentFile = TaskNumTotal_CurrentFile;
         if(TaskNumFinished_tmp_CurrentFile>0&&TimeCost_tmp_CurrentFile>0&&TaskNumTotal_tmp_CurrentFile>0)
         {
+#ifdef PLATFORM_LINUX
+            if (!estimate(TimeCost_tmp_CurrentFile, TaskNumFinished_tmp_CurrentFile,
+                          TaskNumTotal_tmp_CurrentFile, ETA_CurrentFile,
+                          NewTaskFinished_CurrentFile, &ETA_CurrentFile))
+                return;
+            NewTaskFinished_CurrentFile = false;
+#else
             if(NewTaskFinished_CurrentFile)
             {
                 NewTaskFinished_CurrentFile=false;
@@ -398,6 +459,7 @@ void MainWindow::TimeSlot()
                     ETA_CurrentFile--;
                 }
             }
+#endif
             QString TimeRemainingStr_CurrentFile = tr("Time remaining:[")+Seconds2hms(ETA_CurrentFile)+"]";
             ui->label_TimeRemain_CurrentFile->setText(TimeRemainingStr_CurrentFile);
             QDateTime time_CurrentFile = QDateTime::currentDateTime();
@@ -1441,7 +1503,27 @@ void MainWindow::on_checkBox_OutPath_isEnabled_stateChanged(int)
 //强制重试
 void MainWindow::on_pushButton_ForceRetry_clicked()
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_progress")},
+        {QStringLiteral("id"), QStringLiteral("force-retry")},
+        {QStringLiteral("action"), QStringLiteral("force_retry")},
+        {QStringLiteral("enabled"), isForceRetryEnabled},
+        {QStringLiteral("attempts"), ForceRetryCount}
+    }, 3000);
+    const QJsonObject retry = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || !retry.value(QStringLiteral("allowed")).isBool()
+        || !retry.value(QStringLiteral("attempts")).isDouble())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan forced retry: ")
+            + retry.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (!retry.value(QStringLiteral("allowed")).toBool())
+#else
     if(isForceRetryEnabled==false)//处理视频和gif时禁用强制重试
+#endif
     {
         emit Send_TextBrowser_NewMessage(tr("Force retry is disabled when processing Video or GIF."));
         return;
@@ -1451,7 +1533,11 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     //========
     QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);//block a4k引擎线程 防止无效图片污染缓存
     //========
+#ifdef PLATFORM_LINUX
+    ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
+#else
     ForceRetryCount++;
+#endif
     //========
     QProcess Close;
     StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq Anime4K_waifu2xEX.exe\"");
@@ -1757,11 +1843,18 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int i
 bool MainWindow::ValidateRuntimeDependencies()
 {
 #ifdef PLATFORM_LINUX
-    if (Table_model_gif->rowCount() > 0 || Table_model_video->rowCount() > 0)
+    bool unsupportedGif = Table_model_gif->rowCount() > 0
+        && ui->comboBox_Engine_GIF->currentIndex() != 8;
+    for (int row = 0; row < Table_model_gif->rowCount(); ++row)
+    {
+        const QStandardItem *item = Table_model_gif->item(row, 2);
+        if (!item || QFileInfo(item->text()).suffix().compare(QStringLiteral("gif"), Qt::CaseInsensitive) != 0)
+            unsupportedGif = true;
+    }
+    if (unsupportedGif || Table_model_video->rowCount() > 0)
     {
         const QString message = tr(
-            "The Linux runtime currently supports still-image upscaling only. "
-            "GIF and video processing are unavailable until their media dependencies are packaged.");
+            "Linux supports GIF processing with Real-CUGAN only. APNG, other GIF engines and video processing are unavailable.");
         emit Send_TextBrowser_NewMessage(message);
         QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
         return false;
@@ -1775,6 +1868,26 @@ bool MainWindow::ValidateRuntimeDependencies()
         QMessageBox::warning(this, tr("Runtime discovery unavailable"), message);
         return false;
     }
+
+    if (Table_model_gif->rowCount() > 0)
+    {
+        const QJsonObject hello = backendClient->runRequestBlocking(
+            QJsonObject{{QStringLiteral("type"), QStringLiteral("hello")},
+                        {QStringLiteral("id"), QStringLiteral("gif-capability")}}, 5000);
+        const QJsonArray capabilities = hello.value(QStringLiteral("data")).toObject()
+                                            .value(QStringLiteral("capabilities")).toArray();
+        if (!hello.value(QStringLiteral("ok")).toBool()
+            || !capabilities.contains(QStringLiteral("process_gif"))
+            || !backendClient->runtimeAvailable(QStringLiteral("realcugan-ncnn-vulkan")))
+        {
+            const QString message = tr("The Rust GIF backend or the Real-CUGAN runtime is unavailable.");
+            emit Send_TextBrowser_NewMessage(message);
+            QMessageBox::warning(this, tr("Linux runtime missing"), message);
+            return false;
+        }
+    }
+    if (Table_model_image->rowCount() == 0)
+        return true;
 
     const int imageEngine = ui->comboBox_Engine_Image->currentIndex();
     RuntimeEngine runtimeEngine = RuntimeEngine::Waifu2xNcnnVulkan;

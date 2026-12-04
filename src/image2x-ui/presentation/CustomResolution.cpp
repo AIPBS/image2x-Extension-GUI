@@ -19,15 +19,122 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include <QJsonDocument>
+#include <QPersistentModelIndex>
+#include <QTimer>
+#include <functional>
+
+static void correctedVideoResolution(BackendClient *backend, QObject *context, int height, int width,
+    const std::function<void(int, int, bool, const QString &)> &done)
+{
+    if (!backend)
+    {
+        done(0, 0, false, QStringLiteral("Rust backend is unavailable."));
+        return;
+    }
+    const QString socketName = backend->socketName();
+    if (socketName.isEmpty())
+    {
+        done(0, 0, false, QStringLiteral("Rust backend socket is unavailable."));
+        return;
+    }
+    const QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("video_resolution")},
+         {QStringLiteral("id"), QStringLiteral("video-resolution")},
+         {QStringLiteral("height"), height}, {QStringLiteral("width"), width}};
+    auto *socket = new QLocalSocket(context);
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    const auto finish = [socket, timer, done](int h, int w, bool corrected, const QString &error) {
+        timer->stop();
+        socket->disconnect();
+        socket->abort();
+        socket->deleteLater();
+        done(h, w, corrected, error);
+    };
+    QObject::connect(timer, &QTimer::timeout, socket, [finish] {
+        finish(0, 0, false, QStringLiteral("Rust backend request timed out."));
+    });
+    QObject::connect(socket, &QLocalSocket::connected, context, [socket, request] {
+        socket->write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    });
+    QObject::connect(socket, &QLocalSocket::errorOccurred, context,
+                     [socket, finish](QLocalSocket::LocalSocketError) {
+        finish(0, 0, false, socket->errorString());
+    });
+    QObject::connect(socket, &QLocalSocket::readyRead, context, [socket, finish] {
+        if (!socket->canReadLine()) return;
+        const QJsonDocument document = QJsonDocument::fromJson(socket->readLine());
+        const QJsonObject response = document.object();
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (!document.isObject() || !response.value(QStringLiteral("ok")).toBool()
+            || response.value(QStringLiteral("id")).toString() != QStringLiteral("video-resolution")
+            || response.value(QStringLiteral("event")).toString() != QStringLiteral("video_resolution")
+            || !data.value(QStringLiteral("height")).isDouble()
+            || !data.value(QStringLiteral("width")).isDouble()
+            || !data.value(QStringLiteral("corrected")).isBool())
+        {
+            QString error = data.value(QStringLiteral("message")).toString();
+            if (error.isEmpty()) error = QStringLiteral("Invalid response from Rust backend.");
+            finish(0, 0, false, error);
+            return;
+        }
+        const int h = data.value(QStringLiteral("height")).toInt(-1);
+        const int w = data.value(QStringLiteral("width")).toInt(-1);
+        if (h < 0 || w < 0)
+        {
+            finish(0, 0, false, QStringLiteral("Invalid video dimensions from Rust backend."));
+            return;
+        }
+        finish(h, w, data.value(QStringLiteral("corrected")).toBool(), QString());
+    });
+    timer->start(3000);
+    socket->connectToServer(socketName);
+}
+#endif
 /*
 Apply自定义分辨率
 */
 int MainWindow::CustRes_SetCustRes()
 {
+#ifdef PLATFORM_LINUX
+    if (property("image2xVideoResolutionPending").toBool())
+        return 0;
+#endif
     int CustRes_height_spinBoxIntValue = ui->spinBox_CustRes_height->value();
     int CustRes_width_spinBoxIntValue = ui->spinBox_CustRes_width->value();
     QString CustRes_height_qStr = QString::number(CustRes_height_spinBoxIntValue,10);
     QString CustRes_width_qStr = QString::number(CustRes_width_spinBoxIntValue,10);
+#ifdef PLATFORM_LINUX
+    const bool applyToAll = ui->checkBox_custres_isAll->isChecked() && EnableApply2All_CustRes;
+    const bool needsVideo = applyToAll ? Table_video_get_rowNum() > 0
+        : curRow_image < 0 && curRow_gif < 0 && curRow_video >= 0;
+    const int selectedVideo = curRow_video;
+    QStringList videoTargets;
+    QList<QPersistentModelIndex> videoIndexes;
+    bool validTargets = true;
+    if (needsVideo)
+    {
+        const int first = applyToAll ? 0 : selectedVideo;
+        const int end = applyToAll ? Table_video_get_rowNum() : selectedVideo + 1;
+        for (int row = first; row < end; ++row)
+        {
+            const QStandardItem *item = Table_model_video->item(row, 2);
+            if (!item || item->text().isEmpty())
+            {
+                validTargets = false;
+                break;
+            }
+            videoTargets.append(item->text());
+            videoIndexes.append(QPersistentModelIndex(Table_model_video->index(row, 2)));
+        }
+    }
+    const auto apply = [this, CustRes_height_spinBoxIntValue, CustRes_width_spinBoxIntValue,
+                        CustRes_height_qStr, CustRes_width_qStr]
+                       (int linuxVideoHeight, int linuxVideoWidth, bool linuxVideoCorrected,
+                        bool skipNonVideo, bool onlyNonVideo) -> int {
+#endif
     //========
     if(ui->checkBox_custres_isAll->isChecked()&&EnableApply2All_CustRes)
     {
@@ -46,6 +153,10 @@ int MainWindow::CustRes_SetCustRes()
             return 0;
         }
         //====
+#ifdef PLATFORM_LINUX
+        if (!skipNonVideo)
+        {
+#endif
         for(int i=0; i<row_count_image; i++)
         {
             QMap<QString,QString> res_map;
@@ -71,6 +182,10 @@ int MainWindow::CustRes_SetCustRes()
             Custom_resolution_list.append(res_map);
             Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(i,res_map["height"],res_map["width"]);
         }
+#ifdef PLATFORM_LINUX
+        }
+        if (onlyNonVideo) return 0;
+#endif
         //========
         if(row_count_video==0)//如果列表里没视频,直接return
         {
@@ -79,8 +194,14 @@ int MainWindow::CustRes_SetCustRes()
         //读取自定义分辨率设定
         int CustRes_width_video=CustRes_width_spinBoxIntValue;
         int CustRes_height_video=CustRes_height_spinBoxIntValue;
+#ifdef PLATFORM_LINUX
+        CustRes_width_video = linuxVideoWidth;
+        CustRes_height_video = linuxVideoHeight;
+        if(linuxVideoCorrected)
+#else
         //判断自定义分辨率是否包含奇数
         if(CustRes_height_spinBoxIntValue%2!=0||CustRes_width_spinBoxIntValue%2!=0)
+#endif
         {
             QMessageBox *MSG = new QMessageBox();
             MSG->setWindowTitle(tr("Warning"));
@@ -89,8 +210,10 @@ int MainWindow::CustRes_SetCustRes()
             MSG->setModal(false);
             MSG->show();
             //自动校正分辨率
+#ifndef PLATFORM_LINUX
             if(CustRes_height_video%2!=0)CustRes_height_video++;
             if(CustRes_width_video%2!=0)CustRes_width_video++;
+#endif
         }
         QString CustRes_height_video_qStr = QString::number(CustRes_height_video,10);
         QString CustRes_width_video_qStr = QString::number(CustRes_width_video,10);
@@ -151,8 +274,14 @@ int MainWindow::CustRes_SetCustRes()
         //读取自定义分辨率设定
         int CustRes_width_video=CustRes_width_spinBoxIntValue;
         int CustRes_height_video=CustRes_height_spinBoxIntValue;
+#ifdef PLATFORM_LINUX
+        CustRes_width_video = linuxVideoWidth;
+        CustRes_height_video = linuxVideoHeight;
+        if(linuxVideoCorrected)
+#else
         //判断自定义分辨率是否包含奇数
         if(CustRes_height_spinBoxIntValue%2!=0||CustRes_width_spinBoxIntValue%2!=0)
+#endif
         {
             QMessageBox *MSG = new QMessageBox();
             MSG->setWindowTitle(tr("Warning"));
@@ -161,8 +290,10 @@ int MainWindow::CustRes_SetCustRes()
             MSG->setModal(false);
             MSG->show();
             //自动校正分辨率
+#ifndef PLATFORM_LINUX
             if(CustRes_height_video%2!=0)CustRes_height_video++;
             if(CustRes_width_video%2!=0)CustRes_width_video++;
+#endif
         }
         //====
         QMap<QString,QString> res_map;
@@ -177,12 +308,93 @@ int MainWindow::CustRes_SetCustRes()
         return 0;
     }
     return 0;
+#ifdef PLATFORM_LINUX
+    };
+    if (!needsVideo)
+        return apply(0, 0, false, false, false);
+    const bool applyWasEnabled = ui->pushButton_CustRes_apply->isEnabled();
+    setProperty("image2xVideoResolutionPending", true);
+    setProperty("image2xVideoResolutionCancelled", false);
+    ui->pushButton_CustRes_apply->setEnabled(false);
+    if (applyToAll)
+        apply(0, 0, false, false, true);
+    if (!validTargets)
+    {
+        setProperty("image2xVideoResolutionPending", false);
+        if (applyWasEnabled && ui->pushButton_CustRes_cancel->isEnabled())
+            ui->pushButton_CustRes_apply->setEnabled(true);
+        QMessageBox::warning(this, tr("Error"), tr("Unable to identify the selected video items."));
+        return 0;
+    }
+    QList<QMap<QString, QString>> previousResolutions;
+    for (const QString &target : videoTargets)
+        previousResolutions.append(CustRes_getResMap(target));
+    correctedVideoResolution(backendClient, this, CustRes_height_spinBoxIntValue,
+                             CustRes_width_spinBoxIntValue,
+                             [this, applyWasEnabled, videoTargets, videoIndexes, previousResolutions]
+                             (int height, int width, bool corrected, const QString &error) {
+        const bool cancelled = property("image2xVideoResolutionCancelled").toBool();
+        const auto finish = [this, applyWasEnabled] {
+            setProperty("image2xVideoResolutionPending", false);
+            setProperty("image2xVideoResolutionCancelled", false);
+            if (applyWasEnabled && ui->pushButton_CustRes_cancel->isEnabled())
+                ui->pushButton_CustRes_apply->setEnabled(true);
+        };
+        if (cancelled) { finish(); return; }
+        if (!error.isEmpty())
+        {
+            finish();
+            QMessageBox::warning(this, tr("Error"), tr("Unable to calculate video resolution: %1").arg(error));
+            return;
+        }
+        bool unchanged = ui->pushButton_CustRes_cancel->isEnabled();
+        for (int i = 0; unchanged && i < videoTargets.size(); ++i)
+        {
+            const QPersistentModelIndex &index = videoIndexes.at(i);
+            unchanged = index.isValid() && index.model() == Table_model_video
+                && index.data().toString() == videoTargets.at(i)
+                && CustRes_getResMap(videoTargets.at(i)) == previousResolutions.at(i);
+        }
+        if (!unchanged)
+        {
+            finish();
+            QMessageBox::warning(this, tr("Error"), tr("Video items changed before the resolution could be applied."));
+            return;
+        }
+        if (corrected)
+        {
+            QMessageBox *MSG = new QMessageBox();
+            MSG->setWindowTitle(tr("Warning"));
+            MSG->setText(tr("When setting a custom resolution for a video, neither the height value nor the width value can be odd.\n\nTherefore, the custom resolution for video has been automatically corrected by this software."));
+            MSG->setIcon(QMessageBox::Warning);
+            MSG->setModal(false);
+            MSG->show();
+        }
+        for (int i = 0; i < videoTargets.size(); ++i)
+        {
+            QMap<QString, QString> res_map;
+            res_map["fullpath"] = videoTargets.at(i);
+            res_map["height"] = QString::number(height, 10);
+            res_map["width"] = QString::number(width, 10);
+            CustRes_remove(res_map["fullpath"]);
+            Custom_resolution_list.append(res_map);
+            Table_video_CustRes_rowNumInt_HeightQString_WidthQString(
+                videoIndexes.at(i).row(), res_map["height"], res_map["width"]);
+        }
+        finish();
+    });
+    return 0;
+#endif
 }
 /*
 取消 自定义分辨率设定
 */
 int MainWindow::CustRes_CancelCustRes()
 {
+#ifdef PLATFORM_LINUX
+    if (property("image2xVideoResolutionPending").toBool())
+        setProperty("image2xVideoResolutionCancelled", true);
+#endif
     if(ui->checkBox_custres_isAll->isChecked()&&EnableApply2All_CustRes)
     {
         int row_count_image = Table_image_get_rowNum();
@@ -293,8 +505,6 @@ QMap<QString, QString> MainWindow::CustRes_getResMap(QString fullpath)
 
 int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int width_new)
 {
-    QImage qimage_original;
-    qimage_original.load(fullpath);
     int original_height = 0;
     int original_width = 0;
     //===================== 判断文件类型,获取分辨率 =============================
@@ -364,8 +574,6 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
 {
     QMap<QString, QString> Res_map;
     //===========
-    QImage qimage_original;
-    qimage_original.load(fullpath);
     int original_height = 0;
     int original_width = 0;
     //===================== 判断文件类型,获取分辨率 =============================

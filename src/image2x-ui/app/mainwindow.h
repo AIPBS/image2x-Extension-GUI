@@ -64,6 +64,7 @@
 #include <QMenu>
 #include "platform_compat.h"
 #include "backend_client.h"
+#include <QJsonArray>
 #include <QMetaType>
 #include <QRandomGenerator>
 #include <QScrollBar>
@@ -105,6 +106,9 @@ public:
     //=======================
     QTranslator * translator;
     BackendClient *backendClient = nullptr;
+    QJsonArray queuePhases[3];
+    QJsonArray queueResetStatuses;
+    int queueProgressMax = 0;
     QProcess *componentDownloadProcess = nullptr;
     QDialog *componentDownloadDialog = nullptr;
     QLabel *componentDownloadStatus = nullptr;
@@ -135,7 +139,7 @@ public:
     void Add_File_Folder(QString Full_Path);//添加文件or文件夹(判断一个路径是文件还是文件夹,然后处理判断类型添加到table和file list)
     void Add_File_Folder_IncludeSubFolder(QString Full_Path);//添加文件文件夹(扫描子文件夹
     QStringList getFileNames_IncludeSubFolder(QString path);//读取文件列表, 包括文件夹
-    int FileList_Add(QString fileName, QString SourceFile_fullPath);//直接向file list和tableview添加文件
+    int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool duplicate = false);//直接向file list和tableview添加文件
     //判断一个文件是否已存在于一个文件列表中(输入list和完整路径,然后判断返回bool)
     bool Deduplicate_filelist(QString SourceFile_fullPath);
     bool file_isDirExist(QString SourceFile_fullPath);//判断文件夹是否存在
@@ -490,7 +494,7 @@ public:
     int Gif_getDuration(QString gifPath);//获取帧间隔时长
     int Gif_getFrameDigits(QString gifPath);//获取帧数量的位数
     void Gif_splitGif(QString gifPath,QString SplitFramesFolderPath);//拆分gif
-    void Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int Duration,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled,QString SourceGifFullPath);//组装gif
+    bool Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int Duration,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled,QString SourceGifFullPath);//组装gif
     QString Gif_compressGif(QString gifPath,QString gifPath_compressd);//压缩gif
     //================================= video ===============================
     void video_RemoveFromCustResList(int RowNumber);
@@ -526,6 +530,9 @@ public:
     QString video_AudioDenoise(QString OriginalAudioPath);
     //获取时长(秒)
     int video_get_duration(QString videoPath);
+    int video_SegmentDuration(int duration, int start, int segmentDuration, int resumedDuration);
+    int video_AdvanceSegment(const QString &path, int start, int duration, int clip);
+    QJsonObject video_NextSegment(const QString &path, int duration, int segmentDuration);
     //转换为mp4
     QString video_To_CFRMp4(QString VideoPath);
     //提取音频
@@ -557,6 +564,11 @@ public:
     bool Settings_isReseted = false;//是否重置设置标记
     QVariant Settings_Read_value(QString Key);
     bool isReadOldSettings = false;
+#ifdef PLATFORM_LINUX
+    QVariantMap loadedSettings;
+    QVariantMap previousSettings;
+    bool settingsLoadFailed = false;
+#endif
     //================================ Other =======================================
     bool isCustomVideoSettingsClicked=true;
 
@@ -580,7 +592,7 @@ public:
     void isForceRetryClicked_SetTrue_Block_Anime4k();
 
     void AutoFinishAction_Message();
-    int SystemShutDown_Countdown();//自动关机倒计时
+    int SystemShutDown_Countdown(int action);//自动关机倒计时
     int SystemShutDown_isAutoShutDown();//判断之前是否执行过自动关机
     //阻塞延时(安全
     void Delay_sec_sleep(int time);
@@ -727,7 +739,7 @@ public:
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
     void APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder);
-    void APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFramesFolder,QString resultFileFullPath,bool isOverScaled);
+    bool APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFramesFolder,QString resultFileFullPath,bool isOverScaled);
     bool APNG_isAnimatedPNG(int rowNum);
     //Waifu2x-NCNN-Vulkan
     bool APNG_Waifu2xNCNNVulkan(QString splitFramesFolder,QString scaledFramesFolder,QString sourceFileFullPath,QStringList framesFileName_qStrList,QString resultFileFullPath);
@@ -833,7 +845,7 @@ public slots:
 
     void on_pushButton_ClearList_clicked();//清空列表
 
-    bool SystemShutDown();//关机
+    bool SystemShutDown(int action);//关机
 
     int Waifu2x_DumpProcessorList_converter_finished();
 
@@ -1296,7 +1308,7 @@ signals:
     void Send_Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_ini);
     void Send_Table_Save_Current_Table_Filelist_Finished();
 
-    void Send_SystemShutDown();
+    void Send_SystemShutDown(int action);
 
     void Send_Waifu2x_DumpProcessorList_converter_finished();
 

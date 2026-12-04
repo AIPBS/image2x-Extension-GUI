@@ -24,6 +24,18 @@
 */
 bool MainWindow::DownloadTo(QString OnlineLink,QString LocalPath)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("download_file")},
+        {QStringLiteral("id"), QStringLiteral("download-file")},
+        {QStringLiteral("url"), OnlineLink},
+        {QStringLiteral("destination"), LocalPath}
+    }, 40000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        qWarning() << "Download failed:" << response.value(QStringLiteral("data"))
+            .toObject().value(QStringLiteral("message")).toString();
+    return response.value(QStringLiteral("ok")).toBool();
+#else
     QFile::remove(LocalPath);
     QString user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.96 Safari/537.36";
     QString program = Current_Path+"/wget_waifu2xEX.exe";
@@ -35,6 +47,7 @@ bool MainWindow::DownloadTo(QString OnlineLink,QString LocalPath)
     QFileInfo *LocalPath_QFileInfo = new QFileInfo(LocalPath);
     if(LocalPath_QFileInfo->size()<1 || Downlad2_OutPutStr.contains("saved")==false)QFile::remove(LocalPath);
     return QFile::exists(LocalPath);
+#endif
 }
 /*
 判断与github的链接状态以告知用户是否可以禁用gitee

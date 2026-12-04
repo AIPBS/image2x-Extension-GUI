@@ -24,6 +24,45 @@ online update for QR Code at donate tab
 */
 int MainWindow::Donate_DownloadOnlineQRCode()
 {
+#ifdef PLATFORM_LINUX
+    emit Send_TextBrowser_NewMessage(tr("Starting to update Top Supporters List."));
+    emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Github."));
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("donation_assets")},
+        {QStringLiteral("id"), QStringLiteral("donation-assets")},
+        {QStringLiteral("directory"), Current_Path},
+        {QStringLiteral("allow_gitee"), !ui->checkBox_BanGitee->isChecked()}
+    }, 160000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to update Top Supporters List."));
+        emit Send_Donate_ReplaceQRCode("");
+        return 0;
+    }
+    emit Send_TextBrowser_NewMessage(data.value(QStringLiteral("list_downloaded")).toBool()
+        ? tr("Successfully updated Top Supporters List.") : tr("Unable to update Top Supporters List."));
+    if (data.value(QStringLiteral("github_qr")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Github."));
+        emit Send_Donate_ReplaceQRCode(Current_Path + "/Online_Donate_QRCode_Github.jpg");
+        return 1;
+    }
+    emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Github."));
+    if (data.value(QStringLiteral("gitee_attempted")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Gitee."));
+        if (data.value(QStringLiteral("gitee_qr")).toBool())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Gitee."));
+            emit Send_Donate_ReplaceQRCode(Current_Path + "/Online_Donate_QRCode_Gitee.jpg");
+            return 1;
+        }
+        emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Gitee."));
+    }
+    emit Send_Donate_ReplaceQRCode("");
+    return 0;
+#else
     bool isGiteeBanned = ui->checkBox_BanGitee->isChecked();
     //============================
     //     更新支持者列表
@@ -31,15 +70,14 @@ int MainWindow::Donate_DownloadOnlineQRCode()
     QString Github_TopSupporterList_online = "https://raw.githubusercontent.com/AaronFeng753/Waifu2x-Extension-GUI/master/.github/TopSupportersList_W2xEX.ini";
     QString Gitee_TopSupporterList_online = "https://gitee.com/aaronfeng0711/Waifu2x-Extension-GUI/raw/master/.github/TopSupportersList_W2xEX.ini";
     QString TopSupporterList_local = Current_Path+"/TopSupportersList_W2xEX.ini";
-    QFile::remove(TopSupporterList_local);
     //===
     emit Send_TextBrowser_NewMessage(tr("Starting to update Top Supporters List."));
-    DownloadTo(Github_TopSupporterList_online,TopSupporterList_local);
-    if(QFile::exists(TopSupporterList_local)==false && isGiteeBanned==false)
+    bool listDownloaded = DownloadTo(Github_TopSupporterList_online,TopSupporterList_local);
+    if(!listDownloaded && isGiteeBanned==false)
     {
-        DownloadTo(Gitee_TopSupporterList_online,TopSupporterList_local);
+        listDownloaded = DownloadTo(Gitee_TopSupporterList_online,TopSupporterList_local);
     }
-    if(QFile::exists(TopSupporterList_local)==false)
+    if(!listDownloaded)
     {
         emit Send_TextBrowser_NewMessage(tr("Unable to update Top Supporters List."));
     }
@@ -57,10 +95,10 @@ int MainWindow::Donate_DownloadOnlineQRCode()
     QString Gitee_OnlineQRCode_local = Current_Path+"/Online_Donate_QRCode_Gitee.jpg";
     //==================== 从Github下载文件 ========================
     emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Github."));
-    DownloadTo(Github_OnlineQRCode_online,Github_OnlineQRCode_local);
+    const bool githubDownloaded = DownloadTo(Github_OnlineQRCode_online,Github_OnlineQRCode_local);
     //========= 检查github的文件是否下载成功 =================
     QFileInfo *Github_OnlineQRCode_QFileInfo = new QFileInfo(Github_OnlineQRCode_local);
-    if(QFile::exists(Github_OnlineQRCode_local)&&(Github_OnlineQRCode_QFileInfo->size()>100000))
+    if(githubDownloaded && QFile::exists(Github_OnlineQRCode_local)&&(Github_OnlineQRCode_QFileInfo->size()>100000))
     {
         emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Github."));
         emit Send_Donate_ReplaceQRCode(Github_OnlineQRCode_local);
@@ -74,10 +112,10 @@ int MainWindow::Donate_DownloadOnlineQRCode()
     if(isGiteeBanned==false)
     {
         emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Gitee."));
-        DownloadTo(Gitee_OnlineQRCode_online,Gitee_OnlineQRCode_local);
+        const bool giteeDownloaded = DownloadTo(Gitee_OnlineQRCode_online,Gitee_OnlineQRCode_local);
         //========= 检查gitee的文件是否下载成功 =================
         QFileInfo *Gitee_OnlineQRCode_QFileInfo = new QFileInfo(Gitee_OnlineQRCode_local);
-        if(QFile::exists(Gitee_OnlineQRCode_local)&&(Gitee_OnlineQRCode_QFileInfo->size()>100000))
+        if(giteeDownloaded && QFile::exists(Gitee_OnlineQRCode_local)&&(Gitee_OnlineQRCode_QFileInfo->size()>100000))
         {
             emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Gitee."));
             emit Send_Donate_ReplaceQRCode(Gitee_OnlineQRCode_local);
@@ -90,6 +128,7 @@ int MainWindow::Donate_DownloadOnlineQRCode()
     }
     emit Send_Donate_ReplaceQRCode("");//下载失败,直接跳转
     return 0;
+#endif
 }
 
 void MainWindow::Donate_ReplaceQRCode(QString QRCodePath)

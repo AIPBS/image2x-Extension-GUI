@@ -29,6 +29,7 @@
 #include <QJsonArray>
 #include <QPlainTextEdit>
 #include <QProcessEnvironment>
+#include <QSharedPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QtMath>
@@ -251,15 +252,36 @@ void MainWindow::on_pushButton_compatibilityTest_clicked()
     QtConcurrent::run(this, &MainWindow::Waifu2x_Compatibility_Test);
 }
 
+#ifdef PLATFORM_LINUX
+static QJsonObject componentInventory(BackendClient *backend, const RuntimeDependencies &dependencies)
+{
+    if (!backend) return {};
+    const QJsonObject response = backend->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("component_inventory")},
+        {QStringLiteral("id"), QStringLiteral("component-inventory")},
+        {QStringLiteral("runtime_directory"), dependencies.runtimeDirectory()},
+        {QStringLiteral("model_directory"), dependencies.proprietaryModelDirectory()}
+    }, 30000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+    {
+        qWarning() << "Unable to inspect components:"
+                   << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+        return {};
+    }
+    return response.value(QStringLiteral("data")).toObject();
+}
+#endif
+
 void MainWindow::refreshComponentDownloadButtons()
 {
 #ifdef PLATFORM_LINUX
     const RuntimeDependencies dependencies(Current_Path);
+    const QJsonObject inventory = componentInventory(backendClient, dependencies);
     const bool downloadRunning = componentDownloadProcess != nullptr;
-    ui->pushButton_InstallLinuxRuntime->setVisible(dependencies.hasMissingDistributable());
+    ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool(true));
     ui->pushButton_InstallLinuxRuntime->setEnabled(!downloadRunning);
     ui->pushButton_DownloadProprietaryModels->setVisible(
-        dependencies.hasMissingProprietaryModels());
+        inventory.value(QStringLiteral("missing_proprietary")).toBool(true));
     ui->pushButton_DownloadProprietaryModels->setEnabled(!downloadRunning);
 #endif
 }
@@ -309,8 +331,15 @@ bool MainWindow::showComponentDownloadDialog()
 {
 #ifdef PLATFORM_LINUX
     const RuntimeDependencies dependencies(Current_Path);
-    if (!dependencies.hasMissingDistributable()
-        && !dependencies.hasMissingProprietaryModels())
+    const QJsonObject inventory = componentInventory(backendClient, dependencies);
+    if (inventory.isEmpty())
+    {
+        QMessageBox::warning(this, tr("Component download failed"), tr("Unable to inspect components."));
+        return false;
+    }
+    const bool missingDistributable = inventory.value(QStringLiteral("missing_distributable")).toBool();
+    const bool missingProprietary = inventory.value(QStringLiteral("missing_proprietary")).toBool();
+    if (!missingDistributable && !missingProprietary)
     {
         return true;
     }
@@ -332,9 +361,8 @@ bool MainWindow::showComponentDownloadDialog()
     layout.addWidget(&progress);
     layout.addWidget(&distributableButton);
     layout.addWidget(&allButton);
-    distributableButton.setEnabled(dependencies.hasMissingDistributable());
-    allButton.setEnabled(dependencies.hasMissingDistributable()
-                         || dependencies.hasMissingProprietaryModels());
+    distributableButton.setEnabled(missingDistributable);
+    allButton.setEnabled(missingDistributable || missingProprietary);
     componentDownloadDialog = &dialog;
     componentDownloadStatus = &description;
     componentDownloadProgress = &progress;
@@ -392,42 +420,55 @@ void MainWindow::startComponentPhase(bool proprietary)
 #ifdef PLATFORM_LINUX
     componentProcessHandled = false;
     const RuntimeDependencies dependencies(Current_Path);
-    const QString script = proprietary
-        ? dependencies.proprietaryInstallerScriptPath()
-        : dependencies.installerScriptPath();
-    if (script.isEmpty())
-    {
-        finishComponentDownload(false, tr("The selected component installer is not included."));
-        return;
-    }
-
     if (componentDownloadStatus != nullptr)
     {
         componentDownloadStatus->setText(proprietary
             ? tr("Downloading proprietary W2xEX models...")
             : tr("Downloading distributable engines and public models..."));
     }
-    const int progressOffset = proprietary
-        && componentDownloadMode == ComponentDownloadMode::DistributableAndNonFree ? 10 : 0;
-    const int progressScale = proprietary ? 1 : 10;
     componentDownloadProcess = new QProcess(this);
+    componentDownloadProcess->setProcessChannelMode(QProcess::MergedChannels);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("IMAGE2X_RUNTIME_DIRECTORY"),
                        dependencies.runtimeDirectory());
     environment.insert(QStringLiteral("MODEL_OUTPUT_DIRECTORY"),
                        dependencies.proprietaryModelDirectory());
     componentDownloadProcess->setProcessEnvironment(environment);
-    componentDownloadProcess->setProgram(script);
-    componentDownloadProcess->setArguments(proprietary
-        ? QStringList{QStringLiteral("--latest")}
-        : QStringList{Current_Path});
+    const QString mode = componentDownloadMode == ComponentDownloadMode::NonFree
+        ? QStringLiteral("non-free")
+        : componentDownloadMode == ComponentDownloadMode::DistributableAndNonFree
+            ? QStringLiteral("all") : QStringLiteral("distributable");
+    componentDownloadProcess->setProgram(QDir(QCoreApplication::applicationDirPath())
+                                             .filePath(QStringLiteral("image2x-core")));
+    componentDownloadProcess->setArguments({
+        QStringLiteral("--install-components"), mode,
+        QStringLiteral("--application-directory"), Current_Path,
+        QStringLiteral("--runtime-directory"), dependencies.runtimeDirectory(),
+        QStringLiteral("--model-directory"), dependencies.proprietaryModelDirectory()
+    });
 
-    const auto consumeOutput = [this, progressOffset, progressScale](const QByteArray &bytes) {
-        const QString output = QString::fromLocal8Bit(bytes);
-        for (const QString &line : output.split('\n'))
+    const auto pending = QSharedPointer<QByteArray>::create();
+    const auto consumeOutput = [this, pending](const QByteArray &bytes) {
+        pending->append(bytes);
+        if (pending->size() > 65536 && !pending->contains('\n'))
         {
+            emit Send_TextBrowser_NewMessage(QString::fromLocal8Bit(pending->right(1024)).trimmed());
+            pending->clear();
+        }
+        while (pending->contains('\n'))
+        {
+            const int newline = pending->indexOf('\n');
+            const QString line = QString::fromLocal8Bit(pending->left(newline));
+            pending->remove(0, newline + 1);
             const QStringList parts = line.split(' ', Qt::SkipEmptyParts);
-            if (parts.size() >= 3 && parts.at(0) == QStringLiteral("IMAGE2X_PROGRESS"))
+            if (parts.size() >= 2 && parts.at(0) == QStringLiteral("IMAGE2X_PHASE"))
+            {
+                if (componentDownloadStatus != nullptr)
+                    componentDownloadStatus->setText(parts.at(1) == QStringLiteral("non-free")
+                        ? tr("Downloading proprietary W2xEX models...")
+                        : tr("Downloading distributable engines and public models..."));
+            }
+            else if (parts.size() >= 3 && parts.at(0) == QStringLiteral("IMAGE2X_PROGRESS"))
             {
                 bool doneOk = false;
                 bool totalOk = false;
@@ -436,7 +477,7 @@ void MainWindow::startComponentPhase(bool proprietary)
                 if (doneOk && totalOk && total > 0 && componentDownloadProgress != nullptr)
                 {
                     componentDownloadProgress->setValue(
-                        progressOffset + qRound((done * progressScale) / static_cast<double>(total)));
+                        qRound((done * componentDownloadProgress->maximum()) / static_cast<double>(total)));
                 }
             }
             else if (!line.trimmed().isEmpty())
@@ -447,25 +488,16 @@ void MainWindow::startComponentPhase(bool proprietary)
     };
     connect(componentDownloadProcess, &QProcess::readyReadStandardOutput, this,
             [this, consumeOutput] { consumeOutput(componentDownloadProcess->readAllStandardOutput()); });
-    connect(componentDownloadProcess, &QProcess::readyReadStandardError, this,
-            [this, consumeOutput] { consumeOutput(componentDownloadProcess->readAllStandardError()); });
     connect(componentDownloadProcess,
             qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, proprietary](int exitCode, QProcess::ExitStatus exitStatus) {
+            [this, consumeOutput](int exitCode, QProcess::ExitStatus exitStatus) {
         if (componentProcessHandled)
         {
             return;
         }
         componentProcessHandled = true;
+        consumeOutput(componentDownloadProcess->readAllStandardOutput() + '\n');
         const bool success = exitStatus == QProcess::NormalExit && exitCode == 0;
-        if (success && !proprietary
-            && componentDownloadMode == ComponentDownloadMode::DistributableAndNonFree)
-        {
-            componentDownloadProcess->deleteLater();
-            componentDownloadProcess = nullptr;
-            startComponentPhase(true);
-            return;
-        }
         finishComponentDownload(success, success ? QString() : tr(
             "The component download process exited unsuccessfully."));
     });
@@ -504,6 +536,7 @@ void MainWindow::finishComponentDownload(bool success, const QString &message)
     else
     {
         backendClient->validateRuntime();
+        backendClient->listModels();
     }
     if (componentDownloadDialog != nullptr)
     {

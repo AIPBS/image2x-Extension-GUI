@@ -19,6 +19,48 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include <QJsonArray>
+
+static QJsonObject discoverFiles(BackendClient *backend, const QString &path, bool recursive,
+                                 const QString &images, const QString &videos,
+                                 const QList<QStandardItemModel *> &models)
+{
+    if (!backend)
+        return {};
+    QJsonArray existing;
+    for (const QStandardItemModel *model : models)
+        for (int row = 0; row < model->rowCount(); ++row)
+            existing.append(model->index(row, 2).data().toString());
+    return backend->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("discover_files")},
+        {QStringLiteral("id"), QStringLiteral("discover-files")},
+        {QStringLiteral("path"), path},
+        {QStringLiteral("recursive"), recursive},
+        {QStringLiteral("image_extensions"), images},
+        {QStringLiteral("video_extensions"), videos},
+        {QStringLiteral("existing_paths"), existing}
+    }, 120000);
+}
+
+static bool fileOperation(BackendClient *backend, const QString &operation, const QString &path,
+                          const QString &message = QString())
+{
+    if (!backend)
+        return false;
+    const QJsonObject response = backend->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("file_operation")},
+        {QStringLiteral("id"), QStringLiteral("file-operation")},
+        {QStringLiteral("operation"), operation},
+        {QStringLiteral("path"), path},
+        {QStringLiteral("message"), message}
+    }, 120000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        qWarning() << "Filesystem operation failed:" << operation << path
+                   << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+    return response.value(QStringLiteral("ok")).toBool();
+}
+#endif
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
@@ -152,6 +194,28 @@ void MainWindow::Read_urls_finfished()
 */
 void MainWindow::Add_File_Folder(QString Full_Path)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = discoverFiles(backendClient, Full_Path, false,
+                                                ui->Ext_image->text(), ui->Ext_video->text(),
+                                                {Table_model_image, Table_model_gif, Table_model_video});
+    if (!response.value(QStringLiteral("ok")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
+                                        + response.value(QStringLiteral("data")).toObject()
+                                              .value(QStringLiteral("message")).toString());
+        return;
+    }
+    for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
+                                      .value(QStringLiteral("files")).toArray())
+    {
+        const QJsonObject file = value.toObject();
+        FileList_Add(file.value(QStringLiteral("name")).toString(),
+                     file.value(QStringLiteral("path")).toString(),
+                     file.value(QStringLiteral("kind")).toString(),
+                     file.value(QStringLiteral("duplicate")).toBool());
+    }
+    return;
+#endif
     QFileInfo fileinfo(Full_Path);
     if(fileinfo.isFile())
     {
@@ -180,6 +244,28 @@ void MainWindow::Add_File_Folder(QString Full_Path)
 */
 void MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = discoverFiles(backendClient, Full_Path, true,
+                                                ui->Ext_image->text(), ui->Ext_video->text(),
+                                                {Table_model_image, Table_model_gif, Table_model_video});
+    if (!response.value(QStringLiteral("ok")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
+                                        + response.value(QStringLiteral("data")).toObject()
+                                              .value(QStringLiteral("message")).toString());
+        return;
+    }
+    for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
+                                      .value(QStringLiteral("files")).toArray())
+    {
+        const QJsonObject file = value.toObject();
+        FileList_Add(file.value(QStringLiteral("name")).toString(),
+                     file.value(QStringLiteral("path")).toString(),
+                     file.value(QStringLiteral("kind")).toString(),
+                     file.value(QStringLiteral("duplicate")).toBool());
+    }
+    return;
+#endif
     QFileInfo fileinfo(Full_Path);
     if(fileinfo.isFile())
     {
@@ -265,8 +351,30 @@ QStringList MainWindow::file_getFileNames_in_Folder_nofilter(QString path)
 /*
 向文件列表和table添加文件
 */
-int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath)
+int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind, bool duplicate)
 {
+#ifdef PLATFORM_LINUX
+    if (kind == QStringLiteral("image")) AddNew_image = true;
+    else if (kind == QStringLiteral("video")) AddNew_video = true;
+    else if (kind == QStringLiteral("gif")) AddNew_gif = true;
+    else return 0;
+    if (!duplicate)
+    {
+        mutex_Table_insert_finished.lock();
+        Table_insert_finished = false;
+        mutex_Table_insert_finished.unlock();
+        if (kind == QStringLiteral("image"))
+            emit Send_Table_image_insert_fileName_fullPath(fileName, SourceFile_fullPath);
+        else if (kind == QStringLiteral("video"))
+            emit Send_Table_video_insert_fileName_fullPath(fileName, SourceFile_fullPath);
+        else
+            emit Send_Table_gif_insert_fileName_fullPath(fileName, SourceFile_fullPath);
+        while (!Table_insert_finished) Delay_msec_sleep(10);
+    }
+    return 0;
+#else
+    Q_UNUSED(kind);
+    Q_UNUSED(duplicate);
     QFileInfo fileinfo(SourceFile_fullPath);
     QString file_ext = fileinfo.suffix().toLower();
     //============================  判断是否为图片 ===============================
@@ -341,6 +449,7 @@ int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath)
         return 0;
     }
     return 0;
+#endif
 }
 /*
 判断是否已经在文件列表内
@@ -386,6 +495,13 @@ bool MainWindow::file_isDirExist(QString SourceFile_fullPath)
 */
 void MainWindow::file_mkDir(QString SourceFile_fullPath)
 {
+#ifdef PLATFORM_LINUX
+    if (backendClient && backendClient->isConnected())
+    {
+        fileOperation(backendClient, QStringLiteral("make_directory"), SourceFile_fullPath);
+        return;
+    }
+#endif
     QDir dir(SourceFile_fullPath);
     if(dir.exists() == false)
     {
@@ -397,8 +513,26 @@ void MainWindow::file_mkDir(QString SourceFile_fullPath)
 */
 bool MainWindow::file_isDirEmpty(QString FolderPath)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("file_operation")},
+        {QStringLiteral("id"), QStringLiteral("directory-empty")},
+        {QStringLiteral("operation"), QStringLiteral("directory_empty")},
+        {QStringLiteral("path"), FolderPath}
+    }, 30000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || !data.value(QStringLiteral("empty")).isBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect directory: ")
+            + data.value(QStringLiteral("message")).toString());
+        return false;
+    }
+    return data.value(QStringLiteral("empty")).toBool();
+#else
     QDir dir(FolderPath);
     return dir.isEmpty();
+#endif
 }
 
 /*
@@ -406,6 +540,9 @@ bool MainWindow::file_isDirEmpty(QString FolderPath)
 */
 bool MainWindow::file_DelDir(const QString &path)
 {
+#ifdef PLATFORM_LINUX
+    return fileOperation(backendClient, QStringLiteral("remove_directory"), path);
+#else
     if (path.isEmpty())
     {
         return false;
@@ -429,6 +566,7 @@ bool MainWindow::file_DelDir(const QString &path)
         }
     }
     return dir.rmpath(dir.absolutePath()); // 删除文件夹
+#endif
 }
 /*
 重写的获取basename函数
@@ -470,6 +608,8 @@ void MainWindow::file_MoveToTrash( QString file )
     fileop.pFrom = from;
     fileop.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
     SHFileOperation( &fileop );
+#elif defined(PLATFORM_LINUX)
+    fileOperation(backendClient, QStringLiteral("trash"), file);
 #else
     QProcess::execute("gio", QStringList() << "trash" << file);
 #endif
@@ -492,6 +632,9 @@ QString MainWindow::file_getFolderPath(QFileInfo fileInfo)
 */
 bool MainWindow::file_isDirWritable(QString DirPath)
 {
+#ifdef PLATFORM_LINUX
+    return fileOperation(backendClient, QStringLiteral("directory_writable"), DirPath);
+#else
     if(DirPath.right(1)=="/")
     {
         DirPath = DirPath.left(DirPath.length() - 1);
@@ -514,6 +657,7 @@ bool MainWindow::file_isDirWritable(QString DirPath)
         file_TestTemp.remove();
         return false;
     }
+#endif
 }
 /*
 判断当前处理的文件所在的文件夹是否可以写入
@@ -609,6 +753,10 @@ bool MainWindow::file_OpenFile(QString FilePath)
 
 bool MainWindow::file_generateMarkFile(QString FileFullPath,QString Msg)
 {
+#ifdef PLATFORM_LINUX
+    if (backendClient && backendClient->isConnected())
+        return fileOperation(backendClient, QStringLiteral("write_marker"), FileFullPath, Msg);
+#endif
     QFile file(FileFullPath);
     file.remove();
     if (file.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
@@ -625,4 +773,3 @@ bool MainWindow::file_generateMarkFile(QString FileFullPath,QString Msg)
     }
     return file.exists();
 }
-

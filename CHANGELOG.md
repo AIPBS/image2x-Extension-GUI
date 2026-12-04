@@ -1,5 +1,31 @@
 # Change log
 
+## Unreleased
+
+### Changed
+- Move Linux video resolution correction and waifu2x still-image stage planning
+  into the Rust backend.
+- Move Linux video and animation media operations into the Rust backend.
+- Move Linux Real-CUGAN still-image stage planning into the Rust backend.
+- Move Linux file discovery, queue operations, and selected file actions into
+  the Rust backend.
+- Move Linux queue eligibility and initial progress planning into the Rust
+  backend.
+- Move Linux video segment, bitrate, resize, and audio planning into the Rust
+  backend.
+- Move settings storage and queue restoration decisions into the Rust backend.
+- Move worker admission, frame retry planning, and video checkpoint decisions
+  into the Rust backend.
+- Move output placement and queue lifecycle decisions into the Rust backend.
+- Move Linux image inspection, resizing, and output encoding into the Rust
+  backend.
+- Move component installation and update-check decisions into the Rust backend.
+- Move component downloads, extraction, and installation into the Rust backend.
+- Move video resume and segment-selection decisions into the Rust backend.
+- Move queue phase, progress, and completion planning into the Rust backend.
+- Move Linux animated PNG workflow planning into the Rust backend.
+- Move queue advancement and finish-action execution into the Rust backend.
+
 ## v1.6.1 (2026-10-14)
 
 ### Fixed

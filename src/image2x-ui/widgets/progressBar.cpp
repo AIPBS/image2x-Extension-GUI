@@ -41,8 +41,29 @@ void MainWindow::progressbar_SetToMax(int maxval)
 */
 void MainWindow::progressbar_Add()
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_progress")},
+        {QStringLiteral("id"), QStringLiteral("progress-advance")},
+        {QStringLiteral("action"), QStringLiteral("advance")},
+        {QStringLiteral("current"), Progressbar_CurrentVal},
+        {QStringLiteral("finished"), double(TaskNumFinished)}
+    }, 3000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || !data.value(QStringLiteral("current")).isDouble()
+        || !data.value(QStringLiteral("finished")).isDouble())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to update progress: ")
+            + data.value(QStringLiteral("message")).toString());
+        return;
+    }
+    Progressbar_CurrentVal = data.value(QStringLiteral("current")).toInt();
+    TaskNumFinished = static_cast<unsigned long>(data.value(QStringLiteral("finished")).toDouble());
+#else
     Progressbar_CurrentVal++;
     TaskNumFinished++;
+#endif
     NewTaskFinished=true;
     ui->progressBar->setValue(Progressbar_CurrentVal);
     ui->label_progressBar_filenum->setText(QString::number(Progressbar_CurrentVal,10)+"/"+QString::number(Progressbar_MaxVal,10));
@@ -56,4 +77,3 @@ void MainWindow::progressbar_clear()
     ui->progressBar->setValue(0);
     ui->label_progressBar_filenum->setText("0/0");
 }
-

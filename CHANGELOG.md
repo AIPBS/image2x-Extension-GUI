@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Preserve video retry isolation, silent audio handling, and cache recovery.
 - Preserve selected video retry counts and report retained recovery files.
 - Correct video bitrate and fractional resolution handling, and validate resumable caches.
 - Preserve segmented video timing and report retained recovery caches.

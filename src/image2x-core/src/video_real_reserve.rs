@@ -4,11 +4,18 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use crate::frame_cancel::Cancellation;
 
 static ACTIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn prepare_frames(output: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn prepare_frames(output: &Path, cancel: &Cancellation) -> Result<Option<PathBuf>, String> {
+    // Serialize the recovery rename and directory reservation with Stop;
+    // the registry lock is released before extraction starts.
+    cancel.run_if_active(|| prepare_frames_active(output))
+}
+
+fn prepare_frames_active(output: &Path) -> Result<Option<PathBuf>, String> {
     let retained = match std::fs::symlink_metadata(output) {
         Ok(metadata) if metadata.file_type().is_dir()
             && std::fs::read_dir(output).map_err(|e| format!("video frame cache: {e}"))?.next().is_none() => {

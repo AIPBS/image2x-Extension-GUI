@@ -77,6 +77,21 @@ fn dimensions(path: &Path) -> Result<(u32, u32), String> {
     Ok((reader.info().width, reader.info().height))
 }
 
+fn wait_real_video_retry(deadline: Instant, cancellation: &Cancellation) -> Result<(), String> {
+    let until = Instant::now().checked_add(std::time::Duration::from_secs(5))
+        .ok_or("video retry delay is too large")?;
+    loop {
+        if cancellation.is_cancelled() { return Err("video retry cancelled".into()); }
+        let now = Instant::now();
+        if now >= deadline { return Err("video retry deadline exceeded".into()); }
+        if now >= until { return Ok(()); }
+        // The retry registry lock is not held while waiting, so Stop can
+        // interrupt the pause without waiting for the full delay.
+        std::thread::sleep(until.min(deadline).saturating_duration_since(now)
+            .min(std::time::Duration::from_millis(100)));
+    }
+}
+
 fn validate_frames(folder: &Path, input: &Path, names: &[std::ffi::OsString], scale: u32) -> Result<(), String> {
     if frame_names(folder, names.len())? != names {
         return Err("scaled animation frame names do not match input".into());
@@ -264,9 +279,11 @@ fn run_with_retry_policy(
         (plan.scale as u32, plan.initial_scale as u32)
     };
     let retry = if engine == "srmd-ncnn-vulkan" {
-        Retry::Srmd(crate::srmd_retry::Lease::register(&request.id)?)
+        Retry::Srmd(if video { crate::srmd_retry::Lease::register_video(&request.id)? }
+            else { crate::srmd_retry::Lease::register(&request.id)? })
     } else {
-        Retry::Other(crate::waifu2x_retry::Lease::register_for(&request.id, engine)?)
+        Retry::Other(if video { crate::waifu2x_retry::Lease::register_video(&request.id, engine)? }
+            else { crate::waifu2x_retry::Lease::register_for(&request.id, engine)? })
     };
     let mut generation = retry.generation().load(std::sync::atomic::Ordering::Acquire);
     let mut current = 1u32;
@@ -339,6 +356,9 @@ fn run_with_retry_policy(
             attempts = attempts.saturating_sub(1).saturating_add(next.saturating_sub(generation));
             generation = next;
             if attempts == 0 { return Err(error); }
+            if video && matches!(engine, "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan") {
+                wait_real_video_retry(deadline, cancellation).map_err(|wait| format!("{error}; {wait}"))?;
+            }
         }
         source = output;
         current = current.checked_mul(base).ok_or("animation scale overflow")?;

@@ -62,7 +62,7 @@ impl std::fmt::Debug for Request {
             .field("retry_count", &self.retry_count)
             .field("timeout_ms", &self.timeout_ms)
             .field("bitrate_kbps", &self.bitrate_kbps)
-            .field("options", &self.output_options())
+            .field("options", &self.output_options(true))
             .field("audio_denoise", &self.audio_denoise)
             .field("keep_cache", &self.keep_cache)
             .field("finish", &self.finish)
@@ -76,7 +76,7 @@ impl std::fmt::Debug for Request {
 }
 
 impl Request {
-    pub(crate) fn output_options(&self) -> Vec<String> {
+    pub(crate) fn output_options(&self, audio_available: bool) -> Vec<String> {
         let Some(settings) = &self.output_settings else {
             return self.options.clone();
         };
@@ -86,11 +86,11 @@ impl Request {
                 options.push("-c:v".into());
                 options.extend(settings.video_encoder.iter().cloned());
             }
-            if !settings.audio_encoder.is_empty() {
+            if audio_available && !settings.audio_encoder.is_empty() {
                 options.push("-c:a".into());
                 options.extend(settings.audio_encoder.iter().cloned());
             }
-            if settings.audio_bitrate_kbps > 0 {
+            if audio_available && settings.audio_bitrate_kbps > 0 {
                 options.extend(["-b:a".into(), format!("{}k", settings.audio_bitrate_kbps)]);
             }
         }
@@ -362,7 +362,7 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     let mut options = output["options"].as_array().ok_or("video output options unavailable")?
         .iter().map(|v| v.as_str().map(str::to_owned).ok_or("invalid video output option"))
         .collect::<Result<Vec<_>, _>>()?;
-    options.extend(request.output_options());
+    options.extend(request.output_options(artifacts["audio_path"].as_str().is_some()));
     let dimensions = target.map_or_else(|| format!("{}x", request.requested_scale),
         |(w, h)| format!("{w}x{h}"));
     let audio = artifacts["audio_path"].as_str().map(str::to_owned);

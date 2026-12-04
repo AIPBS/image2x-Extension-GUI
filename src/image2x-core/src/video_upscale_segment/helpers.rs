@@ -67,6 +67,13 @@ impl Adapter<'_> {
     }
 
     pub(super) fn preserve(&mut self, original: &Path) -> Result<(), String> {
+        // The cancellation registry covers this filesystem transition only;
+        // it is never held while a media child or engine is running.
+        let cancel = self.cancel;
+        cancel.run_if_active(|| self.preserve_active(original))
+    }
+
+    fn preserve_active(&mut self, original: &Path) -> Result<(), String> {
         match fs::symlink_metadata(original) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(format!("video cache: {e}")),
@@ -77,10 +84,11 @@ impl Adapter<'_> {
             .starts_with(fs::canonicalize(&self.root).map_err(|e| format!("owned video cache: {e}"))?) {
             return Err("refusing to modify an unowned video cache".into());
         }
-        let was_created = self.created.remove(original);
-        if was_created { self.created.retain(|entry| !entry.starts_with(original)); }
+        let was_created = self.created.contains(original);
         let history = reserve_dir(&self.root, "retained")?;
-        fs::rename(original, history.join("data")).map_err(|e| format!("preserve video cache: {e}"))?;
+        fs::rename(original, history.join("data"))
+            .map_err(|e| format!("preserve video cache: {e}; recovery directory retained at {}", history.display()))?;
+        if was_created { self.created.retain(|entry| !entry.starts_with(original)); }
         if was_created { self.owned_history.insert(history); }
         else { self.retained.push(path(&history)?); }
         Ok(())

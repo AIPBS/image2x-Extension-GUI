@@ -35,12 +35,12 @@ pub(crate) fn proven(clip: &Path) -> Result<bool, String> {
 }
 
 /// Move unproven data to a unique owned recovery directory, never overwrite it.
-pub(crate) fn retain_unproven(clip: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn retain_unproven(clip: &Path, cancel: &Cancellation) -> Result<Vec<PathBuf>, String> {
     let parent = clip.parent().and_then(Path::parent).ok_or("video cache parent missing")?;
     let mut retained = Vec::new();
     for path in [clip.to_path_buf(), proof(clip)?] {
         let result = match fs::symlink_metadata(&path) {
-            Ok(_) => crate::video_real_reserve::retain_directory(&path, parent).map(Some),
+            Ok(_) => cancel.run_if_active(|| crate::video_real_reserve::retain_directory(&path, parent)).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("video clip recovery: {error}")),
         };
@@ -135,7 +135,7 @@ pub(crate) fn assemble(context: Clip<'_>) -> Result<Option<String>, String> {
             Err(error) => warning = Some(format!("Existing video clip was retained after inspection failed: {error}")),
         }
     }
-    let retained = retain_unproven(context.output)?;
+    let retained = retain_unproven(context.output, job.cancellation)?;
     let result = (|| -> Result<(), String> {
     let staging = staging(&context.segment.clips)?;
     let assemble = (|| -> Result<(), String> {

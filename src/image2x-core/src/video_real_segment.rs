@@ -45,7 +45,7 @@ impl VideoStages<'_> {
     fn media(&self, request: VideoMediaRequest) -> Result<Value, String> {
         crate::video_media::run_scoped(&request, self.job.deadline, self.job.cancellation)
     }
-    fn options(&self, actual: u32) -> Result<Vec<String>, String> {
+    fn options(&self, actual: u32, audio_available: bool) -> Result<Vec<String>, String> {
         let request = self.job.request;
         let (width, height) = self.job.target.unwrap_or((
             self.job.width.checked_mul(self.job.requested_scale).ok_or("video width overflow")?,
@@ -66,7 +66,7 @@ impl VideoStages<'_> {
         let mut options = plan["options"].as_array().ok_or("video options unavailable")?.iter()
             .map(|v| v.as_str().map(str::to_owned).ok_or("invalid video option"))
             .collect::<Result<Vec<_>, _>>()?;
-        options.extend(request.output_options());
+        options.extend(request.output_options(audio_available));
         Ok(options)
     }
 }
@@ -98,7 +98,7 @@ impl Stages for VideoStages<'_> {
         crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
         self.job.progress.segment_context(segment.start as u32, segment.duration as u32, self.video_duration)?;
         self.job.progress.segment(segment.start as u32, segment.duration as u32, self.video_duration, false)?;
-        if let Some(path) = crate::video_real_reserve::prepare_frames(output)? { self.record_retained(&path); }
+        if let Some(path) = crate::video_real_reserve::prepare_frames(output, self.job.cancellation)? { self.record_retained(&path); }
         self.media(VideoMediaRequest::ExtractFrames {
             input_path: self.input.clone(), output_directory: text(output)?, fps: self.job.fps.into(),
             digits: self.digits, start_seconds: Some(segment.start as u32),
@@ -182,8 +182,10 @@ impl Stages for VideoStages<'_> {
         crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
         self.actual_scale = result.scale;
         if output.exists() {
-            let retained = crate::video_real_reserve::retain_directory(output, output.parent().and_then(Path::parent)
-                .ok_or("video cache parent missing")?)?;
+            let parent = output.parent().and_then(Path::parent).ok_or("video cache parent missing")?;
+            // Stop and this short recovery rename are mutually exclusive.
+            let retained = self.job.cancellation.run_if_active(||
+                crate::video_real_reserve::retain_directory(output, parent))?;
             self.record_retained(&retained);
         }
         let entries = names(&result.frames)?;
@@ -194,7 +196,7 @@ impl Stages for VideoStages<'_> {
         self.actual_scale = crate::video_real_clip::frame_scale(frames, self.job.width, self.job.height)?;
         let warning = crate::video_real_clip::assemble(crate::video_real_clip::Clip {
             job: &self.job, segment, frames, output: clip, digits: self.digits,
-            video_duration: self.video_duration, options: self.options(self.actual_scale)?,
+            video_duration: self.video_duration, options: self.options(self.actual_scale, false)?,
         })?;
         if let Some(warning) = warning {
             self.recovery_notice = Some(match self.recovery_notice.take() {
@@ -219,7 +221,7 @@ impl Stages for VideoStages<'_> {
                 clips: clips.iter().map(|p| text(p)).collect::<Result<Vec<_>, _>>()?,
             },
             audio_path: self.audio.clone(), denoise_level: request.audio_denoise,
-            options: self.options(self.actual_scale)?, timeout_ms: request.timeout_ms,
+            options: self.options(self.actual_scale, self.audio.is_some())?, timeout_ms: request.timeout_ms,
             keep_cache: request.keep_cache, delete_original: finish.delete_original,
             replace_original: finish.replace_original, trash_original: finish.trash_original,
             trash_replaced: finish.trash_replaced, output_directory: finish.output_directory.clone(),

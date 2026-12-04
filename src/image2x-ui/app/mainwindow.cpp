@@ -2038,11 +2038,15 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
 #ifdef PLATFORM_LINUX
     const QJsonObject gifSettings = GifEngineSettings::read(ui);
-    bool unsupportedGif = Table_model_gif->rowCount() > 0 && gifSettings.isEmpty();
+    bool unsupportedGif = false;
+    bool scheduledGif = false;
     bool hasGif = false;
     bool hasApng = false;
     for (int row = 0; row < Table_model_gif->rowCount(); ++row)
     {
+        if (validateVideo && !queuePhases[1].at(row).toObject().value(QStringLiteral("run")).toBool())
+            continue;
+        scheduledGif = true;
         const QStandardItem *item = Table_model_gif->item(row, 2);
         const QString extension = item ? QFileInfo(item->text()).suffix().toLower() : QString();
         if (extension == QStringLiteral("gif"))
@@ -2052,6 +2056,7 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         else
             unsupportedGif = true;
     }
+    unsupportedGif = unsupportedGif || (scheduledGif && gifSettings.isEmpty());
     if (unsupportedGif)
     {
         const QString message = tr("The selected animation engine is unavailable on Linux.");
@@ -2069,7 +2074,7 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         return false;
     }
 
-    if (Table_model_gif->rowCount() > 0)
+    if (scheduledGif)
     {
         const QString engine = gifSettings.value("engine").toString();
         const QString model = gifSettings.value("model").toString();
@@ -2157,6 +2162,8 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 
     bool hasStillImage = false;
     for (int row = 0; row < Table_model_image->rowCount(); ++row) {
+        if (validateVideo && !queuePhases[0].at(row).toObject().value(QStringLiteral("run")).toBool())
+            continue;
         const QStandardItem *item = Table_model_image->item(row, 2);
         if (!item) {
             hasStillImage = true;

@@ -5,6 +5,16 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+use crate::animation::AnimationRequest;
+use crate::animation_flow::AnimationFlow;
+use crate::image_media_request::ImageMediaRequest;
+use crate::realcugan_plan::RealcuganPlanRequest;
+use crate::video_media::VideoMediaRequest;
+use crate::video_orchestration::SegmentRequest;
+use crate::video_policy::VideoPolicy;
+use crate::video_progress::{Progress, SegmentAdvance, VideoConfig};
+use crate::video_workflow::WorkflowStart;
+use crate::waifu2x_plan::Waifu2xPlanRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -25,6 +35,25 @@ pub struct FrameJob {
     pub retry_count: u32,
 }
 
+/// Settings for one Real-CUGAN GIF request.
+#[derive(Debug, Deserialize)]
+pub struct GifRequest {
+    pub input_path: String,
+    pub output_path: String,
+    pub scale: u32,
+    pub always_use_2x: bool,
+    pub denoise: i32,
+    pub model: String,
+    pub options: Vec<String>,
+    pub resize_mode: String,
+    pub width: u32,
+    pub height: u32,
+    pub disable_resize: bool,
+    pub optimize: bool,
+    pub retry_count: u32,
+    pub timeout_ms: u64,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ImageJobStage {
     pub input_path: String,
@@ -36,6 +65,157 @@ pub struct ImageJobStage {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    AnimationFlow {
+        id: String,
+        #[serde(flatten)]
+        operation: AnimationFlow,
+    },
+    VideoWorkflowStart {
+        id: String,
+        #[serde(flatten)]
+        workflow: WorkflowStart,
+    },
+    VideoWorkflowPoll {
+        id: String,
+        job_id: String,
+    },
+    VideoWorkflowRespond {
+        id: String,
+        job_id: String,
+        sequence: u64,
+        error: Option<String>,
+    },
+    VideoWorkflowCancel {
+        id: String,
+        job_id: String,
+    },
+    VideoNext {
+        id: String,
+        #[serde(flatten)]
+        segment: SegmentRequest,
+    },
+    ImageMedia {
+        id: String,
+        #[serde(flatten)]
+        operation: ImageMediaRequest,
+    },
+    DownloadFile {
+        id: String,
+        url: String,
+        destination: String,
+    },
+    CheckUpdate {
+        id: String,
+        current_version: String,
+    },
+    DonationAssets {
+        id: String,
+        directory: String,
+        allow_gitee: bool,
+    },
+    ComponentInventory {
+        id: String,
+        runtime_directory: String,
+        model_directory: String,
+    },
+    VideoAdvance {
+        id: String,
+        #[serde(flatten)]
+        segment: SegmentAdvance,
+    },
+    VideoInitialize {
+        id: String,
+        #[serde(flatten)]
+        config: VideoConfig,
+    },
+    VideoProgress {
+        id: String,
+        #[serde(flatten)]
+        progress: Progress,
+    },
+    VideoPolicy {
+        id: String,
+        #[serde(flatten)]
+        policy: VideoPolicy,
+    },
+    DiscoverFiles {
+        id: String,
+        #[serde(flatten)]
+        request: crate::file_discovery::DiscoveryRequest,
+    },
+    FileOperation {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::file_service::FileOperation,
+    },
+    FileMovement {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::file_movement::Movement,
+    },
+    FinishAction {
+        id: String,
+        #[serde(flatten)]
+        action: crate::finish_action::FinishAction,
+    },
+    Storage {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::settings_store::StorageRequest,
+    },
+    QueueWaiting {
+        id: String,
+        statuses: Vec<String>,
+        reprocess_finished: bool,
+    },
+    QueuePlan {
+        id: String,
+        statuses: Vec<String>,
+        reprocess_finished: bool,
+        #[serde(default)]
+        phase_counts: Vec<usize>,
+    },
+    QueueRestore {
+        id: String,
+        tables: Vec<Vec<crate::queue::SavedRow>>,
+    },
+    QueueSlots {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::queue_slots::SlotRequest,
+    },
+    QueueProgress {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::queue_progress::ProgressRequest,
+    },
+    QueueFrameRetries {
+        id: String,
+        attempts: u32,
+        auto_adjust: bool,
+        multi_thread: bool,
+    },
+    QueueSummary {
+        id: String,
+        statuses: Vec<String>,
+        include_skipped: bool,
+        popup: bool,
+    },
+    Animation {
+        id: String,
+        #[serde(flatten)]
+        operation: AnimationRequest,
+    },
+    VideoMedia {
+        id: String,
+        #[serde(flatten)]
+        job: VideoMediaRequest,
+    },
+    ProcessGif {
+        id: String,
+        #[serde(flatten)]
+        job: GifRequest,
+    },
     CancelFrames {
         id: String,
         target_id: String,
@@ -50,6 +230,21 @@ pub enum Request {
     },
     Ping {
         id: String,
+    },
+    VideoResolution {
+        id: String,
+        height: i32,
+        width: i32,
+    },
+    PlanWaifu2xImage {
+        id: String,
+        #[serde(flatten)]
+        plan: Waifu2xPlanRequest,
+    },
+    PlanRealcuganImage {
+        id: String,
+        #[serde(flatten)]
+        plan: RealcuganPlanRequest,
     },
     ListModels {
         id: String,

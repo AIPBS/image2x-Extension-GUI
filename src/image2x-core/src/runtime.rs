@@ -91,6 +91,10 @@ pub fn runtime_root(application_directory: &Path) -> PathBuf {
 
 pub fn runtime_records(application_directory: &Path) -> Vec<RuntimeRecord> {
     let runtime_root = runtime_root(application_directory);
+    runtime_records_from_root(&runtime_root)
+}
+
+pub(crate) fn runtime_records_from_root(runtime_root: &Path) -> Vec<RuntimeRecord> {
     RUNTIMES
         .iter()
         .map(|definition| {

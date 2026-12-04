@@ -5,14 +5,45 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+mod animation;
+mod animation_flow;
+pub mod component_install;
 mod engine_probe;
+mod file_discovery;
+mod file_movement;
+mod file_service;
+pub mod finish_action;
 mod frame_cancel;
 pub mod frame_job;
 mod frame_process;
+mod gif_job;
+mod gif_media;
+mod image_media;
+mod image_media_request;
+mod install_nonfree;
+mod install_public;
+mod installer_manifest;
+mod installer_support;
 pub mod manifest;
+mod network_service;
 pub mod process;
 pub mod protocol;
+mod qt_ini;
+mod queue;
+pub mod queue_progress;
+pub mod queue_slots;
+mod realcugan_plan;
+mod resolution;
 pub mod runtime;
+mod settings_store;
+mod video_audio;
+mod video_clips;
+mod video_media;
+mod video_orchestration;
+mod video_policy;
+mod video_progress;
+mod video_workflow;
+mod waifu2x_plan;
 
 use std::path::Path;
 
@@ -37,15 +68,224 @@ pub enum CoreError {
 pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
     let response = match request {
+        Request::DownloadFile {
+            id,
+            url,
+            destination,
+        } => match network_service::download(&url, Path::new(&destination)) {
+            Ok(()) => Response::ok(id, "download_file", serde_json::json!({})),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::CheckUpdate {
+            id,
+            current_version,
+        } => match network_service::check_update(&current_version) {
+            Ok(result) => Response::ok(id, "update_result", serde_json::to_value(result)?),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::DonationAssets {
+            id,
+            directory,
+            allow_gitee,
+        } => {
+            let result = network_service::donation_assets(Path::new(&directory), allow_gitee);
+            Response::ok(id, "donation_assets", serde_json::to_value(result)?)
+        }
+        Request::ComponentInventory {
+            id,
+            runtime_directory,
+            model_directory,
+        } => {
+            let data = component_install::inventory(
+                Path::new(&runtime_directory),
+                Path::new(&model_directory),
+            );
+            Response::ok(id, "component_inventory", serde_json::to_value(data)?)
+        }
         Request::Hello { id } => Response::ok(
             id,
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "list_models", "validate_runtime", "run", "process_image", "process_frames", "cancel_frames"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "run", "process_image", "process_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "component_inventory", "donation_assets"],
             }),
         ),
+        Request::ImageMedia { id, operation } => match image_media::run(&id, operation) {
+            Ok(data) => Response::ok(id, "image_media_result", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::Ping { id } => Response::ok(id, "pong", serde_json::json!({})),
+        Request::VideoWorkflowStart { id, workflow } => match video_workflow::start(workflow) {
+            Ok(()) => Response::ok(id, "video_workflow_started", serde_json::json!({})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoWorkflowPoll { id, job_id } => match video_workflow::poll(&job_id) {
+            Ok(data) => Response::ok(id, "video_workflow_action", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoWorkflowRespond {
+            id,
+            job_id,
+            sequence,
+            error,
+        } => match video_workflow::respond(&job_id, sequence, error) {
+            Ok(()) => Response::ok(id, "video_workflow_acknowledged", serde_json::json!({})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoWorkflowCancel { id, job_id } => match video_workflow::cancel(&job_id) {
+            Ok(()) => Response::ok(id, "video_workflow_cancelled", serde_json::json!({})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::DiscoverFiles { id, request } => match file_discovery::discover(&request) {
+            Ok(files) => Response::ok(id, "discover_files", serde_json::json!({"files": files})),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::FileOperation { id, operation } => match file_service::execute(&operation) {
+            Ok(data) => Response::ok(id, "file_operation", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::FileMovement { id, operation } => match file_movement::execute(operation) {
+            Ok(data) => Response::ok(id, "file_movement", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::FinishAction { id, action } => match finish_action::execute(&id, action) {
+            Ok(data) => Response::ok(id, "finish_action", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::Storage { id, operation } => match settings_store::execute(&operation) {
+            Ok(data) => Response::ok(id, "storage", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::QueueWaiting {
+            id,
+            statuses,
+            reprocess_finished,
+        } => Response::ok(
+            id,
+            "queue_waiting",
+            serde_json::json!({"statuses": queue::waiting_statuses(&statuses, reprocess_finished)}),
+        ),
+        Request::QueuePlan {
+            id,
+            statuses,
+            reprocess_finished,
+            phase_counts,
+        } => {
+            let (initial_count, scheduled) = queue::plan(&statuses, reprocess_finished);
+            let phases = match queue::phases(&scheduled, &phase_counts) {
+                Ok(phases) => phases,
+                Err(message) => return Ok(Response::error(id, message).to_json_line()),
+            };
+            Response::ok(
+                id,
+                "queue_plan",
+                serde_json::json!({
+                    "initial_count": initial_count,
+                    "scheduled": scheduled,
+                    "phases": phases,
+                    "progress_max": statuses.len(),
+                    "statuses": queue::waiting_statuses(&statuses, reprocess_finished),
+                }),
+            )
+        }
+        Request::QueueRestore { id, tables } => match queue::restore(tables) {
+            Ok(rows) => Response::ok(id, "queue_restore", serde_json::json!({"rows": rows})),
+            Err(error) => Response::error(id, error),
+        },
+        Request::QueueSlots { id, operation } => match queue_slots::execute(operation) {
+            Ok(data) => Response::ok(id, "queue_slots", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::QueueProgress { id, operation } => match queue_progress::execute(operation) {
+            Ok(data) => Response::ok(id, "queue_progress", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::QueueFrameRetries {
+            id,
+            attempts,
+            auto_adjust,
+            multi_thread,
+        } => Response::ok(
+            id,
+            "queue_frame_retries",
+            serde_json::json!({
+                "retry_count": queue::frame_retries(attempts, auto_adjust, multi_thread)
+            }),
+        ),
+        Request::QueueSummary {
+            id,
+            statuses,
+            include_skipped,
+            popup,
+        } => Response::ok(
+            id,
+            "queue_summary",
+            queue::summary(&statuses, include_skipped, popup),
+        ),
+        Request::AnimationFlow { id, operation } => match animation_flow::run(&id, operation) {
+            Ok(data) => Response::ok(id, "animation_flow_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::Animation { id, operation } => match animation::run(&id, operation) {
+            Ok(data) => Response::ok(id, "animation_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoMedia { id, job } => match video_media::run_request(&id, &job) {
+            Ok(data) => Response::ok(id, "video_media_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoPolicy { id, policy } => match video_policy::run(&policy) {
+            Ok(data) => Response::ok(id, "video_policy_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoProgress { id, progress } => match video_progress::write(&progress) {
+            Ok(()) => Response::ok(id, "video_progress_result", serde_json::json!({})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoInitialize { id, config } => match video_progress::initialize(&config) {
+            Ok(()) => Response::ok(id, "video_initialize_result", serde_json::json!({})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoAdvance { id, segment } => match video_progress::advance(&segment) {
+            Ok(start_time) => Response::ok(
+                id,
+                "video_advance_result",
+                serde_json::json!({"start_time": start_time}),
+            ),
+            Err(message) => Response::error(id, message),
+        },
+        Request::VideoNext { id, segment } => match video_orchestration::next(&segment) {
+            Ok(data) => Response::ok(id, "video_next_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::ProcessGif { id, job } => {
+            match gif_job::run_request(application_directory, &id, &job) {
+                Ok(output_path) => Response::ok(
+                    id,
+                    "gif_result",
+                    serde_json::json!({ "output_path": output_path }),
+                ),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::VideoResolution { id, height, width } => {
+            match resolution::video_resolution(height, width) {
+                Ok((height, width, corrected)) => Response::ok(
+                    id,
+                    "video_resolution",
+                    serde_json::json!({ "height": height, "width": width, "corrected": corrected }),
+                ),
+                Err(message) => Response::error(id, message.to_owned()),
+            }
+        }
+        Request::PlanWaifu2xImage { id, plan } => match waifu2x_plan::plan(&plan) {
+            Ok(plan) => Response::ok(id, "waifu2x_image_plan", serde_json::to_value(plan)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::PlanRealcuganImage { id, plan } => match realcugan_plan::plan(&plan) {
+            Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
+            Err(message) => Response::error(id, message),
+        },
         Request::CancelFrames { id, target_id } => Response::ok(
             id,
             "cancel_frames",

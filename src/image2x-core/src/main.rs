@@ -6,39 +6,78 @@
 // (at your option) any later version.
 
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
 #[command(name = "image2x-core", version, about = "image2x Linux business core")]
 struct Arguments {
     #[arg(long)]
-    socket: PathBuf,
+    socket: Option<PathBuf>,
     #[arg(long, default_value = ".")]
     application_directory: PathBuf,
+    #[arg(long)]
+    install_components: Option<String>,
+    #[arg(long)]
+    runtime_directory: Option<PathBuf>,
+    #[arg(long)]
+    model_directory: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
-    if let Some(parent) = arguments.socket.parent() {
+    if let Some(mode) = arguments.install_components.as_deref() {
+        let runtime = arguments
+            .runtime_directory
+            .as_deref()
+            .context("missing runtime directory")?;
+        let models = arguments
+            .model_directory
+            .as_deref()
+            .context("missing model directory")?;
+        return image2x_core::component_install::install(
+            &arguments.application_directory,
+            runtime,
+            models,
+            mode,
+        )
+        .context("component installation failed");
+    }
+    let socket = arguments.socket.context("missing socket")?;
+    if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent)?;
     }
-    if arguments.socket.exists() {
-        fs::remove_file(&arguments.socket)?;
+    if socket.exists() {
+        fs::remove_file(&socket)?;
     }
-    let listener = UnixListener::bind(&arguments.socket)?;
-    fs::set_permissions(&arguments.socket, fs::Permissions::from_mode(0o600))?;
+    let listener = UnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 let application_directory = arguments.application_directory.clone();
-                thread::spawn(move || handle_connection(stream, &application_directory));
+                // Each connection has its own thread so a second connection can
+                // cancel a job while the first is executing it.
+                if let Err(error) = thread::Builder::new().spawn(move || {
+                    let result =
+                        stream
+                            .try_clone()
+                            .context("socket clone failed")
+                            .and_then(|reader| {
+                                handle_connection(reader, stream, &application_directory)
+                            });
+                    if let Err(error) = result {
+                        eprintln!("image2x-core: connection failed: {error:#}");
+                    }
+                }) {
+                    eprintln!("image2x-core: socket worker thread creation failed: {error}");
+                }
             }
             Err(error) => eprintln!("image2x-core: socket accept failed: {error}"),
         }
@@ -46,29 +85,23 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn handle_connection(stream: UnixStream, application_directory: &Path) {
-    let reader = BufReader::new(match stream.try_clone() {
-        Ok(stream) => stream,
-        Err(error) => {
-            eprintln!("image2x-core: socket clone failed: {error}");
-            return;
-        }
-    });
-    let mut writer = BufWriter::new(stream);
+fn handle_connection(
+    reader: impl Read,
+    writer: impl Write,
+    application_directory: &Path,
+) -> Result<()> {
+    let reader = BufReader::new(reader);
+    let mut writer = BufWriter::new(writer);
     for line in reader.lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) => {
-                eprintln!("image2x-core: socket read failed: {error}");
-                return;
-            }
-        };
+        let line = line.context("socket read failed")?;
         let response = match image2x_core::handle_line(&line, application_directory) {
             Ok(response) => response,
             Err(error) => image2x_core::error_line(&line, &error),
         };
-        if writer.write_all(response.as_bytes()).is_err() || writer.flush().is_err() {
-            return;
-        }
+        writer
+            .write_all(response.as_bytes())
+            .context("socket write failed")?;
+        writer.flush().context("socket flush failed")?;
     }
+    Ok(())
 }

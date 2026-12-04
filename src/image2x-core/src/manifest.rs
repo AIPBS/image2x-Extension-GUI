@@ -10,6 +10,18 @@ use std::path::{Path, PathBuf};
 
 use crate::runtime::runtime_root;
 
+pub(crate) const PROPRIETARY_MODELS: &[&str] = &[
+    "Anime-HQ-W4xEX",
+    "AnimeVideo-MiniV1.8-W2xEX",
+    "Omni-MiniV2-W2xEX",
+    "Omni-Smallv2-W2xEX",
+    "Omni-TurboV1.5-W2xEX",
+    "Photo-HQ-W4xEX",
+    "Photo-Small-W2xEX",
+    "Universal-FastV2-W2xEX",
+    "Photo-Conservative-x4",
+];
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelRecord {
     pub name: &'static str,
@@ -116,17 +128,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
 
 pub fn model_records(application_directory: &Path) -> Vec<ModelRecord> {
     let mut records = public_model_records();
-    for name in [
-        "Anime-HQ-W4xEX",
-        "AnimeVideo-MiniV1.8-W2xEX",
-        "Omni-MiniV2-W2xEX",
-        "Omni-Smallv2-W2xEX",
-        "Omni-TurboV1.5-W2xEX",
-        "Photo-HQ-W4xEX",
-        "Photo-Small-W2xEX",
-        "Universal-FastV2-W2xEX",
-        "Photo-Conservative-x4",
-    ] {
+    for &name in PROPRIETARY_MODELS {
         records.push(ModelRecord {
             name,
             engine: "realesrgan-ncnn-vulkan",

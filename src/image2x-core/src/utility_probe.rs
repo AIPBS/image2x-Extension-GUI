@@ -5,16 +5,24 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::process::{run_command, ProcessResult};
+use crate::frame_cancel::Cancellation;
+use crate::process::ProcessResult;
+use std::time::{Duration, Instant};
 
-fn run(program: &str, args: &[&str], cwd: &Path, timeout: u64) -> ProcessResult {
-    // The shared runner owns, times out, and reaps the process group before returning.
-    run_command(
-        program,
+fn run(
+    cancel: &Cancellation,
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: u64,
+) -> ProcessResult {
+    // The supervisor owns the process group and drains its pipes until reaped.
+    crate::frame_process::run(
+        Path::new(program),
         &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
         cwd,
-        timeout,
-        None,
+        Instant::now() + Duration::from_millis(timeout),
+        cancel,
     )
 }
 
@@ -24,6 +32,31 @@ fn success(result: &ProcessResult) -> bool {
 
 fn nonempty(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
+}
+
+pub(crate) fn guidance(kind: &str) -> String {
+    let (programs, package) = match kind {
+        "apng" => (&["apngasm", "apngdis"][..], "apngasm and apngdis"),
+        "ffmpeg" => (&["ffmpeg"][..], "ffmpeg"),
+        "ffprobe" => (&["ffprobe"][..], "ffmpeg"),
+        "imagemagick" => (&["convert"][..], "imagemagick"),
+        "gifsicle" => (&["gifsicle"][..], "gifsicle"),
+        "sox" => (&["sox"][..], "sox"),
+        _ => return String::new(),
+    };
+    let available = |program: &str| {
+        std::env::var_os("PATH").is_some_and(|value| {
+            std::env::split_paths(&value).any(|dir| {
+                let file = dir.join(program);
+                file.is_file() && crate::runtime::is_executable(&file)
+            })
+        })
+    };
+    if programs.iter().all(|program| available(program)) {
+        format!("The installed '{package}' package did not pass its functional check.")
+    } else {
+        format!("Install package '{package}' with your package manager.")
+    }
 }
 
 fn png(path: &Path, color: u8) -> Result<(), String> {
@@ -46,6 +79,15 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn probe(kind: &str, directory: &Path, input: &Path) -> Result<bool, String> {
+    probe_cancellable(kind, directory, input, &Cancellation::local())
+}
+
+pub(crate) fn probe_cancellable(
+    kind: &str,
+    directory: &Path,
+    input: &Path,
+    cancel: &Cancellation,
+) -> Result<bool, String> {
     if !directory.is_dir() {
         return Err("The test directory is unavailable.".into());
     }
@@ -74,13 +116,19 @@ pub(crate) fn probe(kind: &str, directory: &Path, input: &Path) -> Result<bool, 
             png(&two, 0)?;
             let out = string(output);
             let first = string(one);
-            success(&run("apngasm", &[&out, &first, "-l1"], directory, 30000))
-                && success(&run("apngdis", &[&out], directory, 30000))
+            success(&run(
+                cancel,
+                "apngasm",
+                &[&out, &first, "-l1"],
+                directory,
+                30000,
+            )) && success(&run(cancel, "apngdis", &[&out], directory, 30000))
                 && nonempty(&extracted)
         }
         "ffmpeg" => {
             remove(Path::new(&video))?;
             success(&run(
+                cancel,
                 "ffmpeg",
                 &[
                     "-hide_banner",
@@ -104,6 +152,7 @@ pub(crate) fn probe(kind: &str, directory: &Path, input: &Path) -> Result<bool, 
         "ffprobe" => {
             cleanup.push(PathBuf::from(&video));
             let result = run(
+                cancel,
                 "ffprobe",
                 &[
                     "-v",
@@ -124,7 +173,7 @@ pub(crate) fn probe(kind: &str, directory: &Path, input: &Path) -> Result<bool, 
             remove(&output)?;
             cleanup.push(output.clone());
             let out = string(output.clone());
-            success(&run("convert", &[&input, &out], directory, 30000)) && nonempty(&output)
+            success(&run(cancel, "convert", &[&input, &out], directory, 30000)) && nonempty(&output)
         }
         "gifsicle" => {
             let source = path("CompatibilityTest_GIF.gif");
@@ -143,6 +192,7 @@ pub(crate) fn probe(kind: &str, directory: &Path, input: &Path) -> Result<bool, 
             let source = string(source);
             let out = string(output.clone());
             success(&run(
+                cancel,
                 "gifsicle",
                 &["-O3", "-i", &source, "-o", &out],
                 directory,
@@ -158,11 +208,13 @@ pub(crate) fn probe(kind: &str, directory: &Path, input: &Path) -> Result<bool, 
             let source = string(source);
             let out = string(output.clone());
             success(&run(
+                cancel,
                 "sox",
                 &["-n", &source, "synth", "0.1", "sine", "440"],
                 directory,
                 30000,
             )) && success(&run(
+                cancel,
                 "sox",
                 &[&source, "-n", "noiseprof", &out],
                 directory,

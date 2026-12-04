@@ -375,11 +375,20 @@ pub enum Request {
     },
     CompatibilitySuiteStart {
         id: String,
+        #[serde(default)]
+        suite_id: String,
         application_directory: String,
         test_directory: String,
     },
     CompatibilitySuitePoll {
         id: String,
+        #[serde(default)]
+        suite_id: String,
+    },
+    CompatibilitySuiteCancel {
+        id: String,
+        #[serde(default)]
+        suite_id: String,
     },
     CompatibilityPrepare {
         id: String,

@@ -1,15 +1,20 @@
 //! Background Linux compatibility suite and incremental snapshots.
+use crate::frame_cancel::Cancellation;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct State {
+    suite_id: String,
     running: bool,
     done: usize,
     total: usize,
     events: Vec<Value>,
+    cancel: Option<Arc<AtomicBool>>,
+    last_poll: Option<Instant>,
 }
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -28,27 +33,59 @@ fn publish(event: Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn start(application: String, parent: String) -> Result<(), String> {
+pub(crate) fn start(application: String, parent: String, suite_id: String) -> Result<(), String> {
     if parent.is_empty() || application.is_empty() {
         return Err("compatibility paths must not be empty".into());
     }
+    let flag = Arc::new(AtomicBool::new(false));
     {
         let mut state = lock()?;
         if state.running {
             return Err("a compatibility suite is already running".into());
         }
         *state = State {
+            suite_id,
             running: true,
             done: 0,
             total: 0,
             events: Vec::new(),
+            cancel: Some(Arc::clone(&flag)),
+            last_poll: Some(Instant::now()),
         };
     }
     // The suite owns its worker until completion; no state lock is held during probes.
     if let Err(error) = std::thread::Builder::new()
         .name("compatibility-suite".into())
         .spawn(move || {
-            let result = run(&application, &parent);
+            let watchdog_flag = Arc::clone(&flag);
+            // The watchdog only holds the registry lock to inspect the lease;
+            // losing the client cancels the active child rather than orphaning it.
+            let watchdog = std::thread::Builder::new().spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let Ok(state) = lock() else {
+                    watchdog_flag.store(true, Ordering::Release);
+                    break;
+                };
+                if !state.running
+                    || !state
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|f| Arc::ptr_eq(f, &watchdog_flag))
+                {
+                    break;
+                }
+                if state
+                    .last_poll
+                    .is_some_and(|last| last.elapsed() > Duration::from_secs(30))
+                {
+                    watchdog_flag.store(true, Ordering::Release);
+                    break;
+                }
+            });
+            let result = match watchdog {
+                Ok(_) => run(&application, &parent, &Cancellation::shared(flag)),
+                Err(error) => Err(format!("cannot supervise compatibility suite: {error}")),
+            };
             if let Ok(mut state) = lock() {
                 if let Err(error) = result {
                     state.events.push(json!({"kind":"error", "message":error}));
@@ -62,7 +99,7 @@ pub(crate) fn start(application: String, parent: String) -> Result<(), String> {
     }
     Ok(())
 }
-fn run(application: &str, parent: &str) -> Result<(), String> {
+fn run(application: &str, parent: &str, cancel: &Cancellation) -> Result<(), String> {
     let parent = Path::new(parent);
     std::fs::create_dir_all(parent).map_err(|e| format!("cannot create fixture parent: {e}"))?;
     let directory = loop {
@@ -77,7 +114,20 @@ fn run(application: &str, parent: &str) -> Result<(), String> {
             Err(e) => return Err(format!("cannot create fixture directory: {e}")),
         }
     };
-    let outcome = run_in(application, &directory);
+    let outcome = if cfg!(target_os = "windows") {
+        crate::compatibility_windows::run(Path::new(application), &directory, cancel, |event| {
+            match event["kind"].as_str() {
+                Some("total") => lock()?.total = event["total"].as_u64().unwrap_or(0) as usize,
+                Some("starting") => lock()?.events.push(event),
+                _ => publish(event)?,
+            }
+            Ok(())
+        })
+    } else if cfg!(target_os = "linux") {
+        run_in(application, &directory, cancel)
+    } else {
+        Err("Compatibility checks are not available on this platform.".into())
+    };
     let cleanup = cleanup(&directory);
     match (outcome, cleanup) {
         (Err(a), Err(b)) => Err(format!("{a}; cleanup failed: {b}")),
@@ -86,12 +136,15 @@ fn run(application: &str, parent: &str) -> Result<(), String> {
         _ => Ok(()),
     }
 }
-fn run_in(application: &str, directory: &Path) -> Result<(), String> {
+fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<(), String> {
     crate::compatibility_plan::prepare(directory)
         .map_err(|e| format!("cannot prepare fixtures: {e}"))?;
     let probes = crate::compatibility_plan::plan(Path::new(application), directory);
     lock()?.total = probes.len() + 6;
     for mut probe in probes {
+        if cancel.is_cancelled() {
+            return Err("Compatibility suite cancelled.".into());
+        }
         if probe.key == "waifu"
             && !crate::runtime::runtime_records(Path::new(application))
                 .iter()
@@ -104,13 +157,17 @@ fn run_in(application: &str, directory: &Path) -> Result<(), String> {
             .events
             .push(json!({"kind":"starting", "name":probe.name}));
         probe.args.extend(["-g".into(), "0".into()]);
-        let result = crate::engine_probe::run_compatibility_probe(
+        let result = crate::engine_probe::run_compatibility_probe_cancellable(
             &probe.program,
             &probe.args,
             Path::new(&probe.cwd),
             probe.timeout_ms,
             Path::new(&probe.output_path),
+            cancel,
         );
+        if cancel.is_cancelled() {
+            return Err("Compatibility suite cancelled.".into());
+        }
         publish(
             json!({"kind":"engine", "name":probe.name, "key":probe.key, "proprietary":probe.proprietary, "result":result}),
         )?;
@@ -124,15 +181,24 @@ fn run_in(application: &str, directory: &Path) -> Result<(), String> {
         "gifsicle",
         "sox",
     ] {
+        if cancel.is_cancelled() {
+            return Err("Compatibility suite cancelled.".into());
+        }
         lock()?
             .events
             .push(json!({"kind":"starting", "name":utility}));
-        let result = crate::utility_probe::probe(utility, directory, &input);
+        let result = crate::utility_probe::probe_cancellable(utility, directory, &input, cancel);
+        if cancel.is_cancelled() {
+            return Err("Compatibility suite cancelled.".into());
+        }
         let (passed, error) = match result {
             Ok(passed) => (passed, String::new()),
             Err(error) => (false, error),
         };
-        publish(json!({"kind":"utility", "key":utility, "passed":passed, "diagnostic":error}))?;
+        publish(
+            json!({"kind":"utility", "key":utility, "passed":passed, "diagnostic":error,
+                       "guidance":crate::utility_probe::guidance(utility)}),
+        )?;
     }
     Ok(())
 }
@@ -144,9 +210,25 @@ fn cleanup(directory: &Path) -> Result<(), String> {
     }
     std::fs::remove_dir(directory).map_err(|e| format!("{}: {e}", directory.display()))
 }
-pub(crate) fn poll() -> Result<Value, String> {
+pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
     let mut state = lock()?;
+    if state.suite_id != suite_id {
+        return Err("Compatibility suite not found.".into());
+    }
+    state.last_poll = Some(Instant::now());
     Ok(
-        json!({"running":state.running, "done":state.done, "total":state.total, "events":std::mem::take(&mut state.events)}),
+        json!({"running":state.running, "done":state.done, "total":state.total, "poll_after_ms":150,
+               "events":std::mem::take(&mut state.events)}),
     )
+}
+
+pub(crate) fn cancel(suite_id: &str) -> Result<(), String> {
+    let state = lock()?;
+    if state.suite_id != suite_id {
+        return Err("Compatibility suite not found.".into());
+    }
+    if let Some(flag) = &state.cancel {
+        flag.store(true, Ordering::Release);
+    }
+    Ok(())
 }

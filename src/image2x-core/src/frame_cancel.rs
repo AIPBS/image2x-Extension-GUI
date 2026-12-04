@@ -19,6 +19,10 @@ impl Cancellation {
         }
     }
 
+    pub(crate) fn shared(flag: Arc<AtomicBool>) -> Self {
+        Self { id: None, flag }
+    }
+
     pub(crate) fn register(id: &str) -> Result<Self, String> {
         // Hold the registry mutex only for registration/cancel/completion, never
         // across process execution or filesystem work. A separate socket can

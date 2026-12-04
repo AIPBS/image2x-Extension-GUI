@@ -24,8 +24,34 @@ pub fn run_compatibility_probe(
     timeout_ms: u64,
     output_path: &Path,
 ) -> CompatibilityProbe {
+    run_compatibility_probe_cancellable(
+        program,
+        args,
+        cwd,
+        timeout_ms,
+        output_path,
+        &Cancellation::local(),
+    )
+}
+
+pub(crate) fn run_compatibility_probe_cancellable(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout_ms: u64,
+    output_path: &Path,
+    cancellation: &Cancellation,
+) -> CompatibilityProbe {
     let probe = |device| {
-        let mut result = run_engine_test(program, args, cwd, timeout_ms, output_path, device);
+        let mut result = run_engine_test_cancellable(
+            program,
+            args,
+            cwd,
+            timeout_ms,
+            output_path,
+            device,
+            cancellation,
+        );
         if result.passed {
             let path = if output_path.is_absolute() {
                 output_path.to_path_buf()
@@ -43,7 +69,7 @@ pub fn run_compatibility_probe(
     };
     // Each call waits for its supervised child and drains its pipes before retrying.
     let gpu = probe("hardware_gpu");
-    let cpu = (!gpu.passed).then(|| probe("software_cpu"));
+    let cpu = (!gpu.passed && !cancellation.is_cancelled()).then(|| probe("software_cpu"));
     CompatibilityProbe { gpu, cpu }
 }
 
@@ -68,6 +94,26 @@ pub fn run_engine_test(
     timeout_ms: u64,
     output_path: &Path,
     device: &str,
+) -> EngineTestResult {
+    run_engine_test_cancellable(
+        program,
+        args,
+        cwd,
+        timeout_ms,
+        output_path,
+        device,
+        &Cancellation::local(),
+    )
+}
+
+fn run_engine_test_cancellable(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout_ms: u64,
+    output_path: &Path,
+    device: &str,
+    cancellation: &Cancellation,
 ) -> EngineTestResult {
     let output = if output_path.is_absolute() {
         output_path.to_path_buf()
@@ -103,7 +149,7 @@ pub fn run_engine_test(
             args,
             cwd,
             deadline,
-            &Cancellation::local(),
+            cancellation,
             &software_vulkan_environment(device),
         ),
         Err(message) => failure(message),

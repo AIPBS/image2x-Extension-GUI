@@ -32,6 +32,7 @@
 - Move Linux compatibility planning, utility checks, and component installation
   coordination into the Rust backend.
 - Move Linux compatibility suite scheduling and GPU diagnostics into Rust.
+- Move Windows compatibility checks into the Rust backend.
 - Move resolution selection and progress counting into the Rust backend.
 - Move platform file handling and finish-action policy into the Rust backend.
 - Move directory enumeration and file monitoring into the Rust backend.
@@ -51,6 +52,7 @@
 - Avoid creating a shutdown recovery marker before the backend receives the request.
 - Keep component installation recoverable after unrelated backend errors.
 - Prevent old settings backups from being reapplied after reset or migration.
+- Report interrupted compatibility checks and unavailable installer status clearly.
 
 ## v1.6.1 (2026-10-14)
 

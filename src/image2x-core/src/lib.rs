@@ -9,6 +9,7 @@ mod animation;
 mod animation_flow;
 mod compatibility_plan;
 mod compatibility_suite;
+mod compatibility_windows;
 pub mod component_install;
 mod engine_probe;
 mod file_discovery;
@@ -588,16 +589,25 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
         },
         Request::CompatibilitySuiteStart {
             id,
+            suite_id,
             application_directory,
             test_directory,
-        } => match compatibility_suite::start(application_directory, test_directory) {
+        } => match compatibility_suite::start(application_directory, test_directory, suite_id) {
             Ok(()) => Response::ok(id, "compatibility_suite_started", serde_json::json!({})),
             Err(error) => Response::error(id, error),
         },
-        Request::CompatibilitySuitePoll { id } => match compatibility_suite::poll() {
-            Ok(data) => Response::ok(id, "compatibility_suite_progress", data),
-            Err(error) => Response::error(id, error),
-        },
+        Request::CompatibilitySuiteCancel { id, suite_id } => {
+            match compatibility_suite::cancel(&suite_id) {
+                Ok(()) => Response::ok(id, "compatibility_suite_cancelled", serde_json::json!({})),
+                Err(error) => Response::error(id, error),
+            }
+        }
+        Request::CompatibilitySuitePoll { id, suite_id } => {
+            match compatibility_suite::poll(&suite_id) {
+                Ok(data) => Response::ok(id, "compatibility_suite_progress", data),
+                Err(error) => Response::error(id, error),
+            }
+        }
         Request::CompatibilityPrepare { id, test_directory } => {
             match compatibility_plan::prepare(Path::new(&test_directory)) {
                 Ok(()) => Response::ok(id, "compatibility_prepared", serde_json::json!({})),

@@ -121,6 +121,7 @@ public:
     QLabel *proprietaryCompatibilityStatus = nullptr;
     QMap<QString, QCheckBox *> proprietaryCompatibilityCheckboxes;
     QMap<QString, bool> proprietaryModelAvailability;
+    QMap<QString, QString> compatibilityUtilityGuidance;
     QJsonObject latestModelsEvent;
     QIcon *MainIcon_QIcon = new QIcon();
     TopSupportersList *TopSupportersList_widget;

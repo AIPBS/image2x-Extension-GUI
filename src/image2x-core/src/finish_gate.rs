@@ -124,3 +124,39 @@ impl Gate {
     pub(crate) fn begin() -> io::Result<Self> {
         let mut gate = Self::open()?;
         let boot = crate::boot_identity::current()?;
+        gate.write_state(format!("reserved-linux-v1\n{boot}\n").as_bytes())?;
+        Ok(gate)
+    }
+
+    pub(crate) fn authorize(&mut self) -> io::Result<()> {
+        let boot = crate::boot_identity::current()?;
+        self.write_state(format!("pending-linux-v1\n{boot}\n").as_bytes())
+    }
+
+    pub(crate) fn confirm(&mut self) -> io::Result<()> {
+        self.write_state(b"clean\n")
+    }
+
+    pub(crate) fn record_group(&mut self, id: u32) -> io::Result<()> {
+        let boot = crate::boot_identity::current()?;
+        self.write_state(format!("running-linux-v1\n{boot}\n{id}\n").as_bytes())
+    }
+}
+
+fn valid_boot(value: &str) -> bool {
+    value.len() == 36 && value.bytes().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+pub(crate) fn check_ready() -> io::Result<()> {
+    Gate::open().map(|_| ())
+}
+
+pub(crate) fn hold() -> io::Result<Gate> {
+    Gate::open()
+}

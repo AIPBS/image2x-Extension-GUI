@@ -24,6 +24,10 @@ fn default_frame_engine() -> String {
     "ifrnet-ncnn-vulkan".to_owned()
 }
 
+fn normal_settings_save() -> String {
+    "normal".to_owned()
+}
+
 /// One frame-engine folder pass. Core paths override matching argv options.
 #[derive(Debug, Deserialize)]
 pub struct FrameJob {
@@ -88,6 +92,11 @@ pub enum Request {
         choice: Option<u8>,
         model_relative_path: Option<String>,
     },
+    CurrentProgress {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::current_progress::Request,
+    },
     UiProgress {
         id: String,
         #[serde(flatten)]
@@ -95,6 +104,8 @@ pub enum Request {
     },
     AnimationFlow {
         id: String,
+        #[serde(default)]
+        operation_id: Option<String>,
         #[serde(flatten)]
         operation: AnimationFlow,
     },
@@ -194,6 +205,8 @@ pub enum Request {
     },
     FileOperation {
         id: String,
+        #[serde(default)]
+        operation_id: Option<String>,
         #[serde(flatten)]
         operation: crate::file_service::FileOperation,
     },
@@ -204,6 +217,8 @@ pub enum Request {
     },
     FileMovement {
         id: String,
+        #[serde(default)]
+        operation_id: Option<String>,
         #[serde(flatten)]
         operation: crate::file_movement::Movement,
     },
@@ -233,6 +248,12 @@ pub enum Request {
         values: crate::qt_ini::IniMap,
         #[serde(default)]
         migration_complete: Option<bool>,
+        #[serde(default = "normal_settings_save")]
+        intent: String,
+    },
+    SettingsAutoSaveAllowed {
+        id: String,
+        path: String,
     },
     SettingsReset {
         id: String,
@@ -242,6 +263,15 @@ pub enum Request {
         id: String,
         options: Vec<crate::settings_policy::GpuOption>,
         index: i32,
+    },
+    ResolutionState {
+        id: String,
+        #[serde(default)]
+        session: Option<String>,
+        #[serde(default)]
+        operation_id: Option<String>,
+        #[serde(flatten)]
+        request: crate::resolution_state::Request,
     },
     QueueWaiting {
         id: String,

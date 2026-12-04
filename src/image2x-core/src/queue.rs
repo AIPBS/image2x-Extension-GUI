@@ -28,6 +28,9 @@ pub fn remove_category(
         .iter()
         .enumerate()
         .all(|(index, count)| index == kind || *count == 0);
+    if clear_all {
+        kept.clear();
+    }
     Ok(serde_json::json!({"kept": kept, "clear_all": clear_all}))
 }
 

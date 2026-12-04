@@ -12,7 +12,12 @@ use crate::file_service::{self, FileOperation};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum WatchRequest {
-    Start { generation: u64, path: String },
+    Start {
+        generation: u64,
+        path: String,
+        #[serde(default)]
+        total: Option<i32>,
+    },
     Next { generation: u64 },
     Cancel { generation: u64 },
 }
@@ -23,6 +28,7 @@ struct WatchState {
     active: bool,
     path: String,
     previous: i64,
+    total: i32,
 }
 
 static STATE: OnceLock<Mutex<WatchState>> = OnceLock::new();
@@ -41,7 +47,7 @@ fn active(generation: u64) -> Result<bool, String> {
 
 pub fn execute(request: WatchRequest) -> Result<Value, String> {
     match request {
-        WatchRequest::Start { generation, path } => {
+        WatchRequest::Start { generation, path, total } => {
             if generation == 0 || path.is_empty() {
                 return Err("invalid progress watch".into());
             }
@@ -54,6 +60,7 @@ pub fn execute(request: WatchRequest) -> Result<Value, String> {
                 active: true,
                 path,
                 previous: 0,
+                total: total.unwrap_or(-1),
             };
             Ok(json!({"active": true}))
         }
@@ -95,7 +102,15 @@ pub fn execute(request: WatchRequest) -> Result<Value, String> {
             }
             let changed = count != state.previous;
             state.previous = count;
-            Ok(json!({"active": true, "count": count, "changed": changed}))
+            let action = if state.total < 0 {
+                "progress"
+            } else if changed {
+                "log"
+            } else {
+                "none"
+            };
+            Ok(json!({"active": true, "count": count, "changed": changed,
+                      "action": action, "total": state.total}))
         }
     }
 }

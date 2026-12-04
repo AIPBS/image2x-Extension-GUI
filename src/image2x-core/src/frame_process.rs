@@ -290,19 +290,19 @@ fn run_inner(
                 };
                 if let Err(error) = kill_group(child.id()) {
                     signal_error = Some(error);
+                }
                 let _ = child.kill();
                 break child.wait().ok();
             }
         }
     };
     // Even a normally exiting engine may leave pipe-owning helpers behind.
-    #[cfg(unix)]
-    kill_group(child.id());
-    #[cfg(windows)]
-    if let Some(job) = &job {
-        if let Err(error) = job.terminate() {
-            diagnostic.push_str(&format!("; process tree cleanup failed: {error}"));
-        }
+    let group_cleanup = cleanup_group(child.id(), signal_error, check_tree);
+    if let Err(error) = &group_cleanup {
+        diagnostic.push_str(&format!("; process group cleanup failed: {error}"));
+    }
+    if let Some((confirmed, _)) = cleanup {
+        *confirmed = status.is_some() && group_cleanup.is_ok();
     }
     stopped.store(true, Ordering::Release);
     let mut join_reader =

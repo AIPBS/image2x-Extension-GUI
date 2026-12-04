@@ -16,16 +16,25 @@ mod compatibility_result;
 mod compatibility_suite;
 mod compatibility_windows;
 pub mod component_install;
+mod current_progress;
 mod directory_swap;
 mod discovery_cancel;
 mod engine_probe;
+mod file_delete;
 mod file_discovery;
 mod file_movement;
 mod file_naming;
+mod file_outcome;
+mod file_replace;
 mod file_service;
-#[cfg(windows)]
-mod file_trash_windows;
 pub mod finish_action;
+pub mod finish_gate;
+pub mod finish_guard;
+mod finish_legacy;
+mod finish_recovery;
+mod finish_transaction;
+mod finish_unix;
+mod finish_seccomp;
 mod frame_cancel;
 pub mod frame_job;
 pub mod frame_plan;
@@ -51,9 +60,10 @@ pub mod queue_progress;
 pub mod queue_slots;
 mod realcugan_plan;
 mod resolution;
+pub mod resolution_state;
 pub mod runtime;
 pub mod runtime_paths;
-mod settings_policy;
+pub mod settings_policy;
 mod settings_store;
 mod ui_progress;
 mod utility_probe;
@@ -78,6 +88,21 @@ use process::{run_command, run_engine_test, run_image_job, ProcessResult};
 use protocol::{ImageJobStage, Request, Response};
 use runtime::{runtime_records, RuntimeRecord};
 
+/// Cancel pending finish work when the owning UI's lifetime pipe closes.
+pub fn finish_client_disconnected() -> Result<(), String> {
+    finish_transaction::client_disconnected()
+}
+
+/// Cancel a finish transaction whose request connection disappeared.
+pub fn finish_request_disconnected(id: &str) -> Result<(), String> {
+    finish_transaction::cancel(id).map(|_| ())
+}
+
+/// Cancel an original finish request after its connection disappears.
+pub fn finish_legacy_request_disconnected(id: &str) -> Result<(), String> {
+    finish_legacy::cancel(id).map(|_| ())
+}
+
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("invalid request: {0}")]
@@ -89,6 +114,15 @@ pub enum CoreError {
 }
 
 pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, CoreError> {
+    handle_line_with_disconnect(line, application_directory, None)
+}
+
+/// Dispatch a request while observing its connection's cancellation state.
+pub fn handle_line_with_disconnect(
+    line: &str,
+    application_directory: &Path,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
     let response = match request {
         Request::RuntimeSnapshot {
@@ -165,6 +199,10 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             );
             Response::ok(id, "donation_assets", serde_json::to_value(result)?)
         }
+        Request::CurrentProgress { id, operation } => match current_progress::execute(operation) {
+            Ok(data) => Response::ok(id, "current_progress", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::UiProgress { id, operation } => match ui_progress::execute(operation) {
             Ok(data) => Response::ok(id, "ui_progress", data),
             Err(message) => Response::error(id, message),
@@ -269,7 +307,11 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(()) => Response::ok(id, "cancel_discovery", serde_json::json!({})),
             Err(error) => Response::error(id, error),
         },
-        Request::FileOperation { id, operation } => match file_service::execute(&operation) {
+        Request::FileOperation {
+            id,
+            operation_id,
+            operation,
+        } => match file_outcome::file_operation(operation_id.as_deref(), &operation) {
             Ok(data) => Response::ok(id, "file_operation", data),
             Err(error) => Response::error(id, error.to_string()),
         },
@@ -277,12 +319,21 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(data) => Response::ok(id, "progress_watch", data),
             Err(error) => Response::error(id, error),
         },
-        Request::FileMovement { id, operation } => match file_movement::execute(operation) {
+        Request::FileMovement {
+            id,
+            operation_id,
+            operation,
+        } => match file_outcome::movement(operation_id.as_deref(), operation) {
             Ok(data) => Response::ok(id, "file_movement", data),
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::FinishAction { id, action } => {
-            match finish_action::execute(&id, action, application_directory) {
+            match finish_action::execute_with_connection(
+                &id,
+                action,
+                application_directory,
+                disconnected,
+            ) {
                 Ok(data) => Response::ok(id, "finish_action", data),
                 Err(message) => Response::error(id, message),
             }
@@ -308,8 +359,13 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             path,
             values,
             migration_complete,
-        } => match settings_policy::save(path, values, migration_complete) {
+            intent,
+        } => match settings_policy::save(path, values, migration_complete, &intent) {
             Ok(data) => Response::ok(id, "settings_save", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::SettingsAutoSaveAllowed { id, path } => match settings_policy::auto_save_allowed(&path) {
+            Ok(data) => Response::ok(id, "settings_auto_save_allowed", data),
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::SettingsReset { id, path } => match settings_policy::reset(path) {
@@ -320,6 +376,17 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             match settings_policy::gpu_option(&options, index) {
                 Ok(data) => Response::ok(id, "settings_gpu_option", data),
                 Err(error) => Response::error(id, error.to_string()),
+            }
+        }
+        Request::ResolutionState {
+            id,
+            session,
+            operation_id,
+            request,
+        } => {
+            match resolution_state::execute(request, session.as_deref(), operation_id.as_deref()) {
+                Ok(data) => Response::ok(id, "resolution_state", data),
+                Err(message) => Response::error(id, message),
             }
         }
         Request::QueueWaiting {
@@ -416,10 +483,19 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "queue_summary",
             queue::summary(&statuses, include_skipped, popup),
         ),
-        Request::AnimationFlow { id, operation } => {
-            match animation_flow::run(&id, operation, application_directory) {
+        Request::AnimationFlow {
+            id,
+            operation_id,
+            operation,
+        } => {
+            match file_outcome::animation(
+                operation_id.as_deref(),
+                &id,
+                operation,
+                application_directory,
+            ) {
                 Ok(data) => Response::ok(id, "animation_flow_result", data),
-                Err(message) => Response::error(id, message),
+                Err(message) => Response::error(id, message.to_string()),
             }
         }
         Request::Animation { id, operation } => match animation::run(&id, operation) {
@@ -530,11 +606,14 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::CancelFrames { id, target_id } => Response::ok(
-            id,
-            "cancel_frames",
-            serde_json::json!({"cancelled": frame_cancel::cancel(&target_id)}),
-        ),
+        Request::CancelFrames { id, target_id } => match finish_legacy::cancel(&target_id) {
+            Ok(cancelled) => Response::ok(
+                id,
+                "cancel_frames",
+                serde_json::json!({"cancelled":cancelled}),
+            ),
+            Err(error) => Response::error(id, error),
+        },
         Request::PlanFrames { id, plan } => match frame_plan::plan(&plan) {
             Ok(data) => Response::ok(id, "frame_plan", data),
             Err(message) => Response::error(id, message),

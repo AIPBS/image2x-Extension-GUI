@@ -56,7 +56,6 @@ static QString suiteFailure(const QJsonObject &event)
         : MainWindow::tr("Compatibility suite failed. See the diagnostic log for details.");
 }
 
-#ifdef PLATFORM_LINUX
 static QString compatibilityState(const QString &state)
 {
     if (state == QStringLiteral("pass")) return MainWindow::tr("pass");

@@ -169,37 +169,6 @@ QMap<QString,int> MainWindow::video_get_Resolution(QString VideoFileFullPath)
     if (!VideoRequest::succeeded(response))
         emit Send_TextBrowser_NewMessage(data.value("message").toString());
     return {{"width", data.value("width").toInt()}, {"height", data.value("height").toInt()}};
-    }
-    video_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    QSettings *configIniRead_videoInfo = new QSettings(Path_video_info_ini, QSettings::IniFormat);
-    QString width_str = "";
-    QString height_str = "";
-    if(configIniRead_videoInfo->value("/streams.stream.0/width") != QVariant() && configIniRead_videoInfo->value("/streams.stream.0/height") != QVariant())
-    {
-        width_str = configIniRead_videoInfo->value("/streams.stream.0/width").toString().trimmed();
-        height_str = configIniRead_videoInfo->value("/streams.stream.0/height").toString().trimmed();
-    }
-    video_info_ini.remove();
-    //=======================
-    if(width_str!="" && height_str!="")
-    {
-        int width_int = width_str.toInt();
-        int height_int = height_str.toInt();
-        if(width_int>0 && height_int>0)
-        {
-            QMap<QString,int> res_map;
-            res_map["height"] = height_int;
-            res_map["width"] = width_int;
-            return res_map;
-        }
-    }
-    emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to read the resolution of the video. [")+VideoFileFullPath+"]");
-    QMap<QString,int> empty;
-    empty["height"] = 0;
-    empty["width"] = 0;
-    return empty;
- #endif
 }
 
 /*
@@ -409,15 +378,26 @@ bool MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
     }
     else
     {
-        QString BitRate_str = video_get_bitrate(Mp4Clip_forReadInfo,false,true);
+        const auto bitrate = video_get_bitrate(Mp4Clip_forReadInfo,false,true);
+        if (!bitrate) {
+            QFile::remove(Path_FFMpegFileList);
+            if (Del_DenoisedAudio) QFile::remove(AudioPath);
+            return false;
+        }
+        const QString BitRate_str = *bitrate;
         if(BitRate_str!="")
         {
             bitrate_video_cmd = " -b:v "+BitRate_str+" ";
         }
         else
         {
-            int BitRate = video_UseRes2CalculateBitrate(Mp4Clip_forReadInfo);
-            if(BitRate!=0)bitrate_video_cmd = " -b:v "+QString::number(BitRate,10)+"k ";
+            const auto bitrate = video_UseRes2CalculateBitrate(Mp4Clip_forReadInfo);
+            if (!bitrate) {
+                QFile::remove(Path_FFMpegFileList);
+                if (Del_DenoisedAudio) QFile::remove(AudioPath);
+                return false;
+            }
+            if(*bitrate!=0)bitrate_video_cmd = " -b:v "+QString::number(*bitrate,10)+"k ";
         }
     }
     //================= 读取视频编码器设定 ==============
@@ -444,7 +424,13 @@ bool MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
     }
     //================ 获取fps =====================
     QString fps_video_cmd=" ";
-    QString fps = video_get_fps(Mp4Clip_forReadInfo).trimmed();
+    const auto fpsResult = video_get_fps(Mp4Clip_forReadInfo);
+    if (!fpsResult) {
+        QFile::remove(Path_FFMpegFileList);
+        if (Del_DenoisedAudio) QFile::remove(AudioPath);
+        return false;
+    }
+    QString fps = fpsResult->trimmed();
     if(fps != "0.0")
     {
         fps_video_cmd = " -r "+fps+" ";
@@ -530,13 +516,20 @@ bool MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
 */
 bool MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString FrameFolderPath,int StartTime,int SegmentDuration)
 {
+    QJsonObject names;
+    if (!processingVideoNames(backendClient, VideoPath, &names)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        return false;
+    }
     emit Send_TextBrowser_NewMessage(tr("Start splitting video: [")+VideoPath+"]");
     //=================
     QString ffmpeg_path = Current_Path+"/ffmpeg_waifu2xEX.exe";
     QString video_mp4_fullpath = VideoPath;
     //================ 获取fps =====================
     QString fps_video_cmd=" ";
-    QString fps = video_get_fps(video_mp4_fullpath).trimmed();
+    const auto fpsResult = video_get_fps(video_mp4_fullpath);
+    if (!fpsResult) return false;
+    QString fps = fpsResult->trimmed();
     if(fps != "0.0")
     {
         fps_video_cmd = " -r "+fps+" ";
@@ -544,7 +537,7 @@ bool MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
     //=====================
     int FrameNumDigits = video_get_frameNumDigits(video_mp4_fullpath);
     if(FrameNumDigits==0)return false;
-    QFile::remove(isPreVFIDone_MarkFilePath(VideoPath));
+    QFile::remove(names.value("marker").toString());
     //=====================
 #ifdef PLATFORM_LINUX
     const QJsonObject split = VideoRequest::run(backendClient, {
@@ -574,10 +567,7 @@ bool MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
         return false;
 #endif
     //======== 插帧 =========
-    QFileInfo vfinfo(VideoPath);
-    QString video_dir = file_getFolderPath(vfinfo);
-    QString video_filename = file_getBaseName(VideoPath);
-    QString VFI_FolderPath_tmp = video_dir+"/"+video_filename+"_PreVFI_W2xEX";
+    const QString VFI_FolderPath_tmp = names.value("pre").toString();
     if(ui->checkBox_VfiAfterScale_VFI->isChecked()==false && ui->groupBox_FrameInterpolation->isChecked()==true && ui->checkBox_FrameInterpolationOnly_Video->isChecked()==false) //如果启用了插帧
     {
         //如果检测到完整的已经插帧的帧缓存
@@ -597,7 +587,7 @@ bool MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
             {
                 //如果插帧成功
                 if (!replaceFrameDirectory(backendClient, VFI_FolderPath_tmp, FrameFolderPath)) return false;
-                return file_generateMarkFile(isPreVFIDone_MarkFilePath(VideoPath),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
+                return file_generateMarkFile(names.value("marker").toString(),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
             }
             else
             {
@@ -651,13 +641,19 @@ void MainWindow::video_get_audio(QString VideoPath,QString AudioPath)
 */
 QString MainWindow::video_To_CFRMp4(QString VideoPath)
 {
-    QFileInfo vfinfo(VideoPath);
-    QString video_ext = vfinfo.suffix();
+    QJsonObject names;
+    if (!processingVideoNames(backendClient, VideoPath, &names)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        return QStringLiteral("null");
+    }
+    const QString video_ext = names.value("extension").toString();
     bool isVFR = false;
     //==============
     if(video_ext.toLower()=="mp4")
     {
-        if(video_isVFR(VideoPath)==false)
+        const auto isVariable = video_isVFR(VideoPath);
+        if (!isVariable) return QStringLiteral("null");
+        if(!*isVariable)
         {
             return VideoPath;
         }
@@ -666,9 +662,7 @@ QString MainWindow::video_To_CFRMp4(QString VideoPath)
             isVFR = true;
         }
     }
-    QString video_dir = file_getFolderPath(vfinfo);
-    QString video_filename = file_getBaseName(VideoPath);
-    QString video_mp4_fullpath = video_dir+"/"+video_filename+"_"+video_ext+"_CfrMp4.mp4";
+    const QString video_mp4_fullpath = names.value("cfr").toString();
     if(QFile::exists(video_mp4_fullpath))return video_mp4_fullpath;
     QFile::remove(video_mp4_fullpath);
     //=================
@@ -708,7 +702,9 @@ QString MainWindow::video_To_CFRMp4(QString VideoPath)
     }
     if((ui->groupBox_video_settings->isChecked()==false)||(ui->spinBox_bitrate_vid_2mp4->value()<=0||ui->spinBox_bitrate_audio_2mp4->value()<=0))
     {
-        QString BitRate = video_get_bitrate(VideoPath,true,false);
+        const auto bitrate = video_get_bitrate(VideoPath,true,false);
+        if (!bitrate) return QStringLiteral("null");
+        const QString BitRate = *bitrate;
         if(BitRate!="")
         {
             bitrate_FromOG = BitRate;
@@ -750,62 +746,11 @@ QString MainWindow::video_To_CFRMp4(QString VideoPath)
 //===============
 int MainWindow::video_get_duration(QString videoPath)
 {
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
         emit Send_TextBrowser_NewMessage(data.value("message").toString());
     return int(data.value("duration").toString().toDouble());
-#else
-    emit Send_TextBrowser_NewMessage(tr("Get duration of the video:[")+videoPath+"]");
-    //========================= 调用ffprobe读取视频信息 ======================
-    QProcess *Get_Duration_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+videoPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_Duration_process, cmd);
-    while(!Get_Duration_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_Duration_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_Duration_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    QFileInfo videoFileInfo(videoPath);
-    QString Path_video_info_ini = "";
-    QString video_dir = file_getFolderPath(videoPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_video_info_ini = video_dir+"/"+file_getBaseName(videoPath)+"_videoInfo_"+QString::number(FileNo,10)+"_Waifu2xEX.ini";
-    }
-    while(QFile::exists(Path_video_info_ini));
-    //=========
-    QFile video_info_ini(Path_video_info_ini);
-    video_info_ini.remove();
-    if (video_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&video_info_ini);
-        stream << ffprobe_output_str;
-    }
-    video_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    QString Duration = "";
-    QSettings *configIniRead_videoInfo = new QSettings(Path_video_info_ini, QSettings::IniFormat);
-    if(configIniRead_videoInfo->value("/format/duration") != QVariant())
-    {
-        Duration = configIniRead_videoInfo->value("/format/duration").toString().trimmed();
-    }
-    video_info_ini.remove();
-    //=======================
-    if(Duration=="")
-    {
-        emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to get the duration of the [")+videoPath+tr("]."));
-        return 0;
-    }
-    //=======================
-    double Duration_double = Duration.toDouble();
-    int Duration_int = (int)Duration_double;
-    //=====================
-    return Duration_int;
- #endif
 }
 /*
 音频降噪
@@ -933,20 +878,23 @@ void MainWindow::video_write_VideoConfiguration(QString VideoConfiguration_fullP
 直接读取视频 分辨率 然后用 自有算法 计算其应该有的比特率
 单位为k
 */
-int MainWindow::video_UseRes2CalculateBitrate(QString VideoFileFullPath)
+std::optional<int> MainWindow::video_UseRes2CalculateBitrate(QString VideoFileFullPath)
 {
     QMap<QString,int> res_map = video_get_Resolution(VideoFileFullPath);
     int original_height = res_map["height"];
     int original_width = res_map["width"];
+    if (original_height <= 0 || original_width <= 0) return std::nullopt;
+    const auto fpsResult = video_get_fps(VideoFileFullPath);
+    if (!fpsResult) return std::nullopt;
 #ifdef PLATFORM_LINUX
     const QJsonObject response = VideoRequest::policy(backendClient, {
         {"action", "bitrate"}, {"width", original_width}, {"height", original_height},
-        {"fps", video_get_fps(VideoFileFullPath)}, {"interpolation_multiple", QJsonValue()}
+        {"fps", *fpsResult}, {"interpolation_multiple", QJsonValue()}
     });
     if (!VideoRequest::policySucceeded(response))
     {
         emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
-        return 0;
+        return std::nullopt;
     }
     return response.value("data").toObject().value("bitrate_kbps").toInt();
 #else
@@ -956,7 +904,7 @@ int MainWindow::video_UseRes2CalculateBitrate(QString VideoFileFullPath)
     }
     //=========
     double MultipleOfBitrate_OGFR = 1;
-    QString fps = video_get_fps(VideoFileFullPath).trimmed();
+    QString fps = fpsResult->trimmed();
     if(fps != "0.0")
     {
         QStringList FPS_Nums = fps.split("/");
@@ -1009,12 +957,14 @@ std::optional<QString> MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(
     int original_height = qimage_original.height();
     int original_width = qimage_original.width();
 #endif
+    const auto fpsResult = video_get_fps(VideoPath);
+    if (!fpsResult) return std::nullopt;
 #ifdef PLATFORM_LINUX
     const QJsonValue multiple = ui->groupBox_FrameInterpolation->isChecked()
         ? QJsonValue(ui->spinBox_MultipleOfFPS_VFI->value()) : QJsonValue();
     const QJsonObject response = VideoRequest::policy(backendClient, {
         {"action", "bitrate"}, {"width", original_width}, {"height", original_height},
-        {"fps", video_get_fps(VideoPath)}, {"interpolation_multiple", multiple}
+        {"fps", *fpsResult}, {"interpolation_multiple", multiple}
     });
     if (!VideoRequest::policySucceeded(response))
     {
@@ -1031,7 +981,7 @@ std::optional<QString> MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(
     }
     //=========
     double MultipleOfBitrate_OGFR = 1;
-    QString fps = video_get_fps(VideoPath).trimmed();
+    QString fps = fpsResult->trimmed();
     if(fps != "0.0")
     {
         QStringList FPS_Nums = fps.split("/");
@@ -1066,15 +1016,14 @@ std::optional<QString> MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(
 /*
 获取视频比特率
 */
-QString MainWindow::video_get_bitrate(QString videoPath,bool isReturnFullCMD,bool isVidOnly)
+std::optional<QString> MainWindow::video_get_bitrate(QString videoPath,bool isReturnFullCMD,bool isVidOnly)
 {
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
     {
         emit Send_TextBrowser_NewMessage(data.value("message").toString());
-        return QString();
+        return std::nullopt;
     }
     QString bitrate = data.value("video_bitrate").toString();
     QString option = QStringLiteral("-b:v");
@@ -1085,207 +1034,34 @@ QString MainWindow::video_get_bitrate(QString videoPath,bool isReturnFullCMD,boo
     }
     if (bitrate.toULongLong() == 0) return QString();
     return isReturnFullCMD ? QStringLiteral(" %1 %2 ").arg(option, bitrate) : bitrate;
-#else
-    emit Send_TextBrowser_NewMessage(tr("Get bitrate of the video:[")+videoPath+"]");
-    //========================= 调用ffprobe读取视频信息 ======================
-    QProcess *Get_Bitrate_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+videoPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_Bitrate_process, cmd);
-    while(!Get_Bitrate_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_Bitrate_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_Bitrate_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    //创建文件夹
-    QString video_info_dir = Current_Path+"/videoInfo";
-    if(!file_isDirExist(video_info_dir))
-    {
-        file_mkDir(video_info_dir);
-    }
-    //========================
-    QFileInfo videoFileInfo(videoPath);
-    QString Path_video_info_ini = "";
-    QString video_dir = file_getFolderPath(videoPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_video_info_ini = video_dir+"/"+file_getBaseName(videoPath)+"_videoInfo_"+QString::number(FileNo,10)+"_Waifu2xEX.ini";
-    }
-    while(QFile::exists(Path_video_info_ini));
-    //=========
-    QFile video_info_ini(Path_video_info_ini);
-    video_info_ini.remove();
-    if (video_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&video_info_ini);
-        stream << ffprobe_output_str;
-    }
-    video_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    QSettings *configIniRead_videoInfo = new QSettings(Path_video_info_ini, QSettings::IniFormat);
-    QString BitRate = "";
-    QString BitRateCMD = "";
-    if(configIniRead_videoInfo->value("/streams.stream.0/bit_rate")!=QVariant())
-    {
-        BitRate = configIniRead_videoInfo->value("/streams.stream.0/bit_rate").toString().trimmed();
-        if(isReturnFullCMD==true)BitRateCMD = " -b:v "+BitRate+" ";
-    }
-    if(BitRate.toUInt() == 0 && isVidOnly == false)
-    {
-        if(configIniRead_videoInfo->value("/format/bit_rate")!=QVariant())
-        {
-            BitRate = configIniRead_videoInfo->value("/format/bit_rate").toString().trimmed();
-            if(isReturnFullCMD==true)BitRateCMD = " -b "+BitRate+" ";
-        }
-    }
-    //=======================
-    if(BitRate.toUInt() == 0)
-    {
-        BitRate="";
-    }
-    //=======================
-    if(isReturnFullCMD==true && BitRate!="" && BitRateCMD!="")
-    {
-        video_info_ini.remove();
-        return BitRateCMD;
-    }
-    else
-    {
-        video_info_ini.remove();
-        return BitRate;
-    }
- #endif
 }
 /*
 获取视频FPS
 */
-QString MainWindow::video_get_fps(QString videoPath)
+std::optional<QString> MainWindow::video_get_fps(QString videoPath)
 {
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
     {
         emit Send_TextBrowser_NewMessage(data.value("message").toString());
-        return QStringLiteral("0.0");
+        return std::nullopt;
     }
     const QString rate = data.value("avg_frame_rate").toString();
     const QStringList parts = rate.split('/');
     if (parts.size() != 2 || parts.at(0).toDouble() <= 0 || parts.at(1).toDouble() <= 0)
         return QStringLiteral("0.0");
     return rate;
-#else
-    //========================= 调用ffprobe读取视频信息 ======================
-    QProcess *Get_VideoFPS_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+videoPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_VideoFPS_process, cmd);
-    while(!Get_VideoFPS_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_VideoFPS_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_VideoFPS_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    QFileInfo videoFileInfo(videoPath);
-    QString Path_video_info_ini = "";
-    QString video_dir = file_getFolderPath(videoPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_video_info_ini = video_dir+"/"+file_getBaseName(videoPath)+"_videoInfo_"+QString::number(FileNo,10)+"_Waifu2xEX.ini";
-    }
-    while(QFile::exists(Path_video_info_ini));
-    //=========
-    QFile video_info_ini(Path_video_info_ini);
-    video_info_ini.remove();
-    if (video_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&video_info_ini);
-        stream << ffprobe_output_str;
-    }
-    video_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    QString FPS_Division = "";
-    QSettings *configIniRead_videoInfo = new QSettings(Path_video_info_ini, QSettings::IniFormat);
-    if(configIniRead_videoInfo->value("/streams.stream.0/avg_frame_rate") != QVariant())
-    {
-        FPS_Division = configIniRead_videoInfo->value("/streams.stream.0/avg_frame_rate").toString().trimmed();
-    }
-    video_info_ini.remove();
-    //=======================
-    if(FPS_Division=="")
-    {
-        return "0.0";
-    }
-    //=======================
-    QStringList FPS_Nums = FPS_Division.split("/");
-    if(FPS_Nums.size()!=2)
-    {
-        return "0.0";
-    }
-    double FPS_Num_0 = FPS_Nums.at(0).toDouble();
-    double FPS_Num_1 = FPS_Nums.at(1).toDouble();
-    if(FPS_Num_0<=0||FPS_Num_1<=0)
-    {
-        return "0.0";
-    }
-    return FPS_Division;
- #endif
 }
 
 int MainWindow::video_get_frameNum(QString videoPath)
 {
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     const QJsonObject data = response.value("data").toObject();
     const int count = data.value("frame_count").toString().toInt();
     if (!VideoRequest::succeeded(response) || count < 1)
         emit Send_TextBrowser_NewMessage(tr("Unable to read video frame count: ") + videoPath);
     return count;
-#else
-    //========================= 调用ffprobe读取视频信息 ======================
-    QProcess *Get_VideoFrameNumDigits_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+videoPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_VideoFrameNumDigits_process, cmd);
-    while(!Get_VideoFrameNumDigits_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_VideoFrameNumDigits_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_VideoFrameNumDigits_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    QFileInfo videoFileInfo(videoPath);
-    QString Path_video_info_ini = "";
-    QString video_dir = file_getFolderPath(videoPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_video_info_ini = video_dir+"/"+file_getBaseName(videoPath)+"_videoInfo_"+QString::number(FileNo,10)+"_Waifu2xEX.ini";
-    }
-    while(QFile::exists(Path_video_info_ini));
-    //=========
-    QFile video_info_ini(Path_video_info_ini);
-    video_info_ini.remove();
-    if (video_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&video_info_ini);
-        stream << ffprobe_output_str;
-    }
-    video_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    int FrameNum = 0;
-    QSettings *configIniRead_videoInfo = new QSettings(Path_video_info_ini, QSettings::IniFormat);
-    if(configIniRead_videoInfo->value("/streams.stream.0/nb_frames") != QVariant())
-    {
-        FrameNum = configIniRead_videoInfo->value("/streams.stream.0/nb_frames").toInt();
-    }
-    video_info_ini.remove();
-    if(FrameNum<1)
-    {
-        emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to read the number of frames of the video: [")+videoPath+"]");
-        return 0;
-    }
-    return FrameNum;
- #endif
 }
 
 int MainWindow::video_get_frameNumDigits(QString videoPath)
@@ -1298,12 +1074,19 @@ int MainWindow::video_get_frameNumDigits(QString videoPath)
 
 bool MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath)
 {
+    QJsonObject names;
+    if (!processingVideoNames(backendClient, VideoPath, &names)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        return false;
+    }
     emit Send_TextBrowser_NewMessage(tr("Start splitting video: [")+VideoPath+"]");
     //=================
     QString ffmpeg_path = Current_Path+"/ffmpeg_waifu2xEX.exe";
     //================ 获取fps =====================
     QString fps_video_cmd=" ";
-    QString fps = video_get_fps(VideoPath).trimmed();
+    const auto fpsResult = video_get_fps(VideoPath);
+    if (!fpsResult) return false;
+    QString fps = fpsResult->trimmed();
     if(fps != "0.0")
     {
         fps_video_cmd = " -r "+fps+" ";
@@ -1311,7 +1094,7 @@ bool MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
     //=====================
     int FrameNumDigits = video_get_frameNumDigits(VideoPath);
     if(FrameNumDigits==0)return false;
-    QFile::remove(isPreVFIDone_MarkFilePath(VideoPath));
+    QFile::remove(names.value("marker").toString());
     //=====================
 #ifdef PLATFORM_LINUX
     const QJsonObject split = VideoRequest::run(backendClient, {
@@ -1341,10 +1124,7 @@ bool MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
 #endif
     video_get_audio(VideoPath,AudioPath);//拆分音频
     //======== 插帧 =========
-    QFileInfo vfinfo(VideoPath);
-    QString video_dir = file_getFolderPath(vfinfo);
-    QString video_filename = file_getBaseName(VideoPath);
-    QString VFI_FolderPath_tmp = video_dir+"/"+video_filename+"_PreVFI_W2xEX";
+    const QString VFI_FolderPath_tmp = names.value("pre").toString();
     if(ui->checkBox_VfiAfterScale_VFI->isChecked()==false && ui->groupBox_FrameInterpolation->isChecked()==true && ui->checkBox_FrameInterpolationOnly_Video->isChecked()==false) //如果启用了插帧
     {
         //如果检测到完整的已经插帧的帧缓存
@@ -1364,7 +1144,7 @@ bool MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
             {
                 //如果插帧成功
                 if (!replaceFrameDirectory(backendClient, VFI_FolderPath_tmp, FrameFolderPath)) return false;
-                return file_generateMarkFile(isPreVFIDone_MarkFilePath(VideoPath),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
+                return file_generateMarkFile(names.value("marker").toString(),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
             }
             else
             {
@@ -1389,6 +1169,13 @@ bool MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
 
 int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fullpath,QString ScaledFrameFolderPath,QString AudioPath,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled)
 {
+    QJsonObject names;
+    if (!processingVideoNames(backendClient, VideoPath, &names)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        return -1;
+    }
+    const auto fpsResult = video_get_fps(VideoPath);
+    if (!fpsResult) return -1;
     bool Del_DenoisedAudio = false;
     //=================
 #ifdef PLATFORM_LINUX
@@ -1419,7 +1206,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
         ? QStringLiteral("fit") : QStringLiteral("expand");
     const QJsonObject policy = VideoRequest::policy(backendClient, {
         {"action", "output"}, {"width", frameSize.width()}, {"height", frameSize.height()},
-        {"fps", video_get_fps(VideoPath)}, {"interpolation_multiple", multiple},
+        {"fps", *fpsResult}, {"interpolation_multiple", multiple},
         {"bitrate_kbps", bitrate},
         {"custom_resolution", CustRes_isEnabled}, {"custom_width", CustRes_width},
         {"custom_height", CustRes_height}, {"overscaled", isOverScaled},
@@ -1502,23 +1289,19 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     QString ffmpeg_path = Current_Path+"/ffmpeg_waifu2xEX.exe";
     int FrameNumDigits = video_get_frameNumDigits(VideoPath);
     if(FrameNumDigits==0)return -1;
-    QFileInfo vfinfo(VideoPath);
-    QString video_dir = file_getFolderPath(vfinfo);
-    QString video_filename = file_getBaseName(VideoPath);
-    QString video_ext = vfinfo.suffix();
     //=========== 获取fps ===========
-    QString fps = video_get_fps(VideoPath).trimmed();
+    QString fps = fpsResult->trimmed();
     if(fps == "0.0")
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+VideoPath+tr("]. Error: [Unable to get video frame rate.]"));
         return -1;
     }
     //=============== 补帧 ===============
-    QString VFI_FolderPath_tmp = video_dir+"/"+video_filename+"_PostVFI_W2xEX";
+    const QString VFI_FolderPath_tmp = names.value("post").toString();
     //如果启用了插帧
     if(ui->groupBox_FrameInterpolation->isChecked()==true)
     {
-        bool isPreVFIDone = QFile::exists(isPreVFIDone_MarkFilePath(VideoPath));
+        bool isPreVFIDone = QFile::exists(names.value("marker").toString());
         if((ui->checkBox_VfiAfterScale_VFI->isChecked()==false && ui->checkBox_FrameInterpolationOnly_Video->isChecked()==false) || isPreVFIDone==true)
         {
             if(isPreVFIDone==true)
@@ -1528,7 +1311,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                 FrameNumDigits = CalNumDigits(frames.size());
                 //==========
                 int Old_MultipleOfFPS = ui->spinBox_MultipleOfFPS_VFI->value();
-                QFile f(isPreVFIDone_MarkFilePath(VideoPath));
+                QFile f(names.value("marker").toString());
                 if(f.open(QIODevice::ReadOnly | QIODevice::Text))
                 {
                     QTextStream txtInput(&f);
@@ -1695,7 +1478,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
 #endif
     if(Del_DenoisedAudio)QFile::remove(AudioPath);
     if(ui->checkBox_KeepVideoCache->isChecked() == false || ui->checkBox_ProcessVideoBySegment->isChecked())file_DelDir(VFI_FolderPath_tmp);
-    if(ui->checkBox_KeepVideoCache->isChecked() == false)QFile::remove(isPreVFIDone_MarkFilePath(VideoPath));
+    if(ui->checkBox_KeepVideoCache->isChecked() == false)QFile::remove(names.value("marker").toString());
     //==============================
     emit Send_TextBrowser_NewMessage(tr("Finish assembling video:[")+VideoPath+"]");
     return 0;
@@ -1750,9 +1533,13 @@ QString MainWindow::video_ReadSettings_OutputVid(QString AudioPath)
 
 void MainWindow::DelVfiDir(QString VideoPath)
 {
-    QFileInfo vfinfo(VideoPath);
-    QString video_dir = file_getFolderPath(vfinfo);
-    QString video_filename = file_getBaseName(VideoPath);
-    file_DelDir(video_dir+"/"+video_filename+"_PreVFI_W2xEX");
-    file_DelDir(video_dir+"/"+video_filename+"_PostVFI_W2xEX");
+    QJsonObject names;
+    if (!processingVideoNames(backendClient, VideoPath, &names)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video cache names."));
+        return;
+    }
+    const bool preRemoved = file_DelDir(names.value("pre").toString());
+    const bool postRemoved = file_DelDir(names.value("post").toString());
+    if (!preRemoved || !postRemoved)
+        emit Send_TextBrowser_NewMessage(tr("Unable to remove video cache directories."));
 }

@@ -51,12 +51,12 @@ private:
 
 inline bool processingImageNames(BackendClient *backend, const QString &input, const QString &source,
                                  int scale, int denoise, bool custom, int width, int height,
-                                 QJsonObject *names)
+                                 QJsonObject *names, bool omitDenoise = false)
 {
     if (!backend || !names) return false;
     const QJsonObject response = backend->runRequestBlocking({
         {"type", "file_operation"}, {"id", "image-names"}, {"operation", "image_names"},
-        {"path", input}, {"source", source}, {"scale", scale}, {"denoise", denoise},
+        {"path", input}, {"source", source}, {"scale", scale}, {"denoise", omitDenoise ? QJsonValue() : QJsonValue(denoise)},
         {"width", custom ? QJsonValue(width) : QJsonValue()},
         {"height", custom ? QJsonValue(height) : QJsonValue()}
     }, 5000);

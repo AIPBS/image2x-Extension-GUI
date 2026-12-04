@@ -28,6 +28,7 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <atomic>
+#include <functional>
 
 struct BackendProcessResult
 {
@@ -40,6 +41,8 @@ struct BackendProcessResult
     QByteArray standardOutput;
     QByteArray standardError;
     QString diagnostic;
+    int imageScale = 0;
+    QString imageOutput;
 
     bool succeeded() const
     {
@@ -110,8 +113,16 @@ public:
                                                 const QString &model,
                                                 const QList<BackendImageStage> &stages,
                                                 int timeoutMs,
-                                                int retryCount) const;
+                                                int retryCount,
+                                                const QJsonObject &waifu2x = QJsonObject(),
+                                                int plannedStages = 0,
+                                                const std::function<QMap<QString, QString>()> &gpuAllocator = {}) const;
     void setImageJobsStopped(bool stopped) { imageJobsStopped.store(stopped); }
+    void forceRetryAnime4k() { anime4kRetryGeneration.fetch_add(1); }
+    QJsonObject runCancellableImageRequest(QJsonObject request, int timeoutMs,
+                                           bool *stopObserved, bool *cancelAccepted) const;
+    QJsonObject runWaifuImageBlocking(QJsonObject request, int timeoutMs,
+                                      const std::function<void(const QString &)> &poll) const;
     BackendProcessResult runFramesBlocking(const QString &model,
                                           const QString &inputPath,
                                           const QString &outputPath,
@@ -155,6 +166,7 @@ private slots:
 
 private:
     std::atomic_bool imageJobsStopped{false};
+    std::atomic<quint64> anime4kRetryGeneration{0};
     void send(const QJsonObject &request);
     void recoverUiProgress();
     void sendNextCurrentProgress();

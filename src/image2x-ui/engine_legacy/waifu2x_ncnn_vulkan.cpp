@@ -72,15 +72,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         mutex_ThreadNumRunning.unlock();
         return 0;
     }
-    const QJsonObject preprocess = ImageRequest::run(backendClient, {
-        {"action", "preprocess"}, {"input_path", SourceFile_fullPath_Original},
-        {"directory", staging.path()}, {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
-        {"enabled", ui->checkBox_PreProcessImage->isChecked()}});
-    SourceFile_fullPath = preprocess.value("data").toObject().value("output_path").toString();
-    if (!preprocess.value("ok").toBool() || SourceFile_fullPath.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
-        return 0;
-    }
 #else
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
     if (SourceFile_fullPath.isEmpty()) {
@@ -99,6 +90,125 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + customResolution.error);
         return 0;
     }
+#ifdef PLATFORM_LINUX
+    const QJsonValue customSize = customResolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{customResolution.record.value("width").toInt(),
+                               customResolution.record.value("height").toInt()})
+        : QJsonValue(QJsonValue::Null);
+    const QString dimensions = customResolution.status == ResolutionLookup::Status::Found
+        ? customResolution.record.value("width") + "x" + customResolution.record.value("height")
+        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const bool multiGpu = ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked();
+    const QString gpu = ui->comboBox_GPUID->currentText();
+    const int tile = ui->spinBox_TileSize->value();
+    const int retries = ui->spinBox_retry->value() + ForceRetryCount - 1;
+    const QString requestId = QStringLiteral("waifu-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject request{
+        {"type", "waifu2x_image"}, {"id", requestId}, {"action", "run"},
+        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
+        {"denoise", DenoiseLevel}, {"model", modelRecord},
+        {"tta", ui->checkBox_TTA_vulkan->isChecked()}, {"multi_gpu", multiGpu},
+        {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"tile", tile}, {"timeout_ms", 120000},
+        {"retry_count", retries},
+        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"check_alpha", !ReProcess_MissingAlphaChannel && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex() == 0},
+        {"scale_label", dimensions}
+    };
+    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
+        [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {
+            const QString pollId = QStringLiteral("waifu-poll-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            const QJsonObject polled = backendClient->runRequestBlocking({
+                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}}, 1000);
+            if (polled.value("id").toString() != pollId || !polled.value("ok").toBool()
+                || polled.value("event").toString() != QStringLiteral("waifu_gpu_poll"))
+                return;
+            const QJsonObject pollData = polled.value("data").toObject();
+            const QJsonValue countValue = pollData.value("count");
+            const int count = countValue.toInt(-1);
+            if (!countValue.isDouble() || count < 1 || countValue.toDouble() != count || !multiGpu)
+                return;
+            const QJsonValue generationValue = pollData.value("generation");
+            const double number = generationValue.toDouble(-1);
+            if (!generationValue.isDouble() || number < 0 || number > 9007199254740991.0)
+                return;
+            const qint64 generation = qint64(number);
+            if (double(generation) != number)
+                return;
+            if (!allocations.contains(generation)) {
+                QJsonArray devices;
+                for (int i = 0; i < count; ++i) {
+                    const QMap<QString, QString> selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+                    devices.append(QJsonObject{{"gpu", selected.value("ID")},
+                                               {"tile", selected.value("TileSize").toInt()}});
+                }
+                allocations.insert(generation, devices);
+            }
+            backendClient->runRequestBlocking({
+                {"type", "waifu_gpu_reply"},
+                {"id", QStringLiteral("waifu-reply-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
+                {"job_id", jobId}, {"generation", number},
+                {"devices", allocations.value(generation)}}, 1000);
+        });
+    const QJsonObject responseData = response.value("data").toObject();
+    if (response.value("id").toString() != requestId
+        || !responseData.value("cleanup_confirmed").toBool()) {
+        staging.setAutoRemove(false);
+        qWarning().noquote() << "[image2x] unconfirmed image cleanup; staging retained:" << staging.path();
+    }
+    if (response.value("id").toString() != requestId || !response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("waifu2x_image_result")
+        || !responseData.value("succeeded").toBool()) {
+        QString diagnostic = responseData.value("diagnostic").toString();
+        if (diagnostic.isEmpty()) diagnostic = responseData.value("message").toString();
+        Image_ProcessingFailed(rowNum, tr("Unable to scale the picture: ") + diagnostic);
+        return 0;
+    }
+    if (responseData.value("alpha_reprocessed").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+    OutPutPath_Final = responseData.value("output_path").toString();
+    if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
+        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
+        return 0;
+    }
+#else
+#ifdef PLATFORM_LINUX
+    const QJsonValue customSize = customResolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{customResolution.record.value("width").toInt(),
+                               customResolution.record.value("height").toInt()})
+        : QJsonValue(QJsonValue::Null);
+    const QString prepareId = QStringLiteral("waifu-prepare-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject preparation = backendClient->runRequestBlocking({
+        {"type", "waifu2x_image"}, {"id", prepareId}, {"action", "prepare"},
+        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
+        {"denoise", DenoiseLevel}}, 7205000);
+    if (preparation.value("id").toString() != prepareId)
+        staging.setAutoRemove(false);
+    const QJsonObject preparationData = preparation.value("data").toObject();
+    if (!preparation.value("ok").toBool()
+        || preparation.value("event").toString() != QStringLiteral("waifu2x_image_result")) {
+        Image_ProcessingFailed(rowNum, tr("Unable to prepare the image: ") + preparationData.value("message").toString());
+        return 0;
+    }
+    SourceFile_fullPath = preparationData.value("source").toString();
+    ScaleRatio = preparationData.value("scale").toInt();
+    CustRes_isEnabled = preparationData.value("custom").toBool();
+    CustRes_width = preparationData.value("width").toInt();
+    CustRes_height = preparationData.value("height").toInt();
+    const QJsonObject names = preparationData.value("names").toObject();
+    if (SourceFile_fullPath.isEmpty() || ScaleRatio < 1 || names.value("output").toString().isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Invalid image preparation result."));
+        return 0;
+    }
+#else
     if(customResolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
@@ -160,6 +270,7 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         mutex_ThreadNumRunning.unlock();
         return 0;
     }
+#endif
     const QString file_name = names.value("base_name").toString();
     const QString file_ext = names.value("extension").toString();
     const QString file_path = names.value("directory").toString();
@@ -168,56 +279,47 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     QList<BackendImageStage> stages;
     int ScaleRatio_tmp = 0;
     QString planningError;
+    BackendProcessResult result;
+    QString OutputPath_tmp;
 #ifdef PLATFORM_LINUX
-    const QJsonObject planRequest{
-        {QStringLiteral("type"), QStringLiteral("plan_waifu2x_image")},
-        {QStringLiteral("id"), QStringLiteral("waifu2x-image-plan")},
+    QJsonArray devices;
+    for (qint64 scale = 2; ; scale *= 2)
+    {
+        QJsonValue gpu(QJsonValue::Null);
+        int tile = ui->spinBox_TileSize->value();
+        if (ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked())
+        {
+            const QMap<QString, QString> selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+            gpu = selected.value("ID");
+            tile = selected.value("TileSize").toInt();
+        }
+        else if (ui->comboBox_GPUID->currentText() != QStringLiteral("auto"))
+            gpu = ui->comboBox_GPUID->currentText();
+        devices.append(QJsonObject{{"gpu", gpu}, {"tile", tile}});
+        if (scale >= ScaleRatio || scale >= (qint64(1) << 30))
+            break;
+    }
+    const QJsonObject request{
         {QStringLiteral("input_path"), SourceFile_fullPath},
         {QStringLiteral("directory"), staging.path()},
         {QStringLiteral("base_name"), file_name},
         {QStringLiteral("extension"), file_ext},
         {QStringLiteral("scale"), ScaleRatio},
         {QStringLiteral("denoise"), DenoiseLevel},
+        {QStringLiteral("options"), QJsonObject{
+            {"model", modelRecord}, {"tta", ui->checkBox_TTA_vulkan->isChecked()},
+            {"devices", devices}}},
     };
-    const QJsonObject planResponse = backendClient->runRequestBlocking(planRequest, 5000);
-    const QJsonObject planData = planResponse.value(QStringLiteral("data")).toObject();
-    if (!planResponse.value(QStringLiteral("ok")).toBool()
-        || planResponse.value(QStringLiteral("event")).toString() != QStringLiteral("waifu2x_image_plan"))
+    result = backendClient->runImageStagesBlocking(
+        QStringLiteral("waifu2x-ncnn-vulkan"), modelRecord, stages, 120000,
+        ui->spinBox_retry->value() + ForceRetryCount - 1, request, devices.size());
+    ScaleRatio_tmp = result.imageScale;
+    OutputPath_tmp = result.imageOutput;
+    if (result.succeeded() && (ScaleRatio_tmp < 2 || OutputPath_tmp.isEmpty()
+        || QFileInfo(OutputPath_tmp).absolutePath() != staging.path()))
     {
-        planningError = planData.value(QStringLiteral("message")).toString();
-        if (planningError.isEmpty())
-            planningError = QStringLiteral("Rust backend did not provide a waifu2x image plan.");
-    }
-    else
-    {
-        ScaleRatio_tmp = planData.value(QStringLiteral("scale")).toInt();
-        const QJsonArray plannedStages = planData.value(QStringLiteral("stages")).toArray();
-        for (const QJsonValue &value : plannedStages)
-        {
-            const QJsonObject stage = value.toObject();
-            const QString input = stage.value(QStringLiteral("input_path")).toString();
-            const QString output = stage.value(QStringLiteral("output_path")).toString();
-            const QJsonValue argumentsValue = stage.value(QStringLiteral("args"));
-            QStringList arguments;
-            bool valid = !input.isEmpty() && !output.isEmpty() && argumentsValue.isArray()
-                && QFileInfo(output).absolutePath() == staging.path()
-                && input == (stages.isEmpty() ? SourceFile_fullPath : stages.last().outputPath);
-            for (const QJsonValue &argument : argumentsValue.toArray())
-            {
-                if (!argument.isString())
-                    valid = false;
-                arguments.append(argument.toString());
-            }
-            if (!valid)
-            {
-                planningError = QStringLiteral("Rust backend returned an invalid waifu2x image plan.");
-                break;
-            }
-            arguments.append(QProcess::splitCommand(Waifu2x_NCNN_Vulkan_ReadSettings()));
-            stages.append(BackendImageStage{input, output, arguments});
-        }
-        if (stages.isEmpty() || ScaleRatio_tmp < 2)
-            planningError = QStringLiteral("Rust backend returned an invalid waifu2x image plan.");
+        result.success = false;
+        result.diagnostic = QStringLiteral("Rust backend returned an invalid waifu2x image result.");
     }
 #else
     QString program = backendClient->runtimeExecutable(
@@ -239,14 +341,14 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         inputPath = outputPath;
         denoiseLevel = -1;
     }
-#endif
-    BackendProcessResult result;
     if (planningError.isEmpty())
         result = backendClient->runImageStagesBlocking(
             QStringLiteral("waifu2x-ncnn-vulkan"), modelRecord, stages, 120000,
             ui->spinBox_retry->value() + ForceRetryCount - 1);
     else
         result.diagnostic = planningError;
+    OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
+#endif
 #ifdef PLATFORM_LINUX
     // A transport failure does not prove that the backend stopped using the directory.
     if (planningError.isEmpty() && !result.finished)
@@ -255,7 +357,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         qWarning().noquote() << "[image2x] unconfirmed image job; staging retained:" << staging.path();
     }
 #endif
-    QString OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
     if (!result.succeeded())
     {
         qWarning().noquote() << "[image2x] waifu2x-ncnn-vulkan failed:"
@@ -271,7 +372,8 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {
             QFile::remove(SourceFile_fullPath);
         }
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original+tr("]. Error: [Unable to scale the picture.]"));
+        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original
+            +tr("]. Error: [Unable to scale the picture.] ") + result.diagnostic);
         emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         mutex_ThreadNumRunning.lock();
@@ -282,54 +384,35 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     OutPutPath_Final = OutputPath_tmp;
     //============================ 调整大小 ====================================================
 #ifdef PLATFORM_LINUX
-    if (ScaleRatio_tmp != ScaleRatio || CustRes_isEnabled)
-    {
-        int height = CustRes_height;
-        int width = CustRes_width;
-        if (!CustRes_isEnabled)
-        {
-            const auto resolution = Image_Gif_Read_Resolution(SourceFile_fullPath);
-            if (!resolution) {
-                Image_ProcessingFailed(rowNum, tr("Unable to read image dimensions."));
-                return 0;
-            }
-            height = resolution->value("height") * ScaleRatio;
-            width = resolution->value("width") * ScaleRatio;
-        }
-        const QString resized = staging.filePath(QStringLiteral("resized.png"));
-        if (!ImageRequest::resize(backendClient, OutputPath_tmp, resized, width, height, Image_AspectMode()))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to resize the scaled picture."));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();
-            return 0;
-        }
-        OutPutPath_Final = resized;
-    }
-    QString finalPath = CustRes_isEnabled ? names.value("custom_output").toString() : OutPut_Path;
     const QString dimensions = customResolution.status == ResolutionLookup::Status::Found
         ? QString::number(CustRes_width) + "x" + QString::number(CustRes_height)
         : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
-    const QJsonObject prepared = ImageRequest::run(backendClient, {
-        {"action", "prepare_output"}, {"original_path", SourceFile_fullPath_Original},
-        {"input_path", OutPutPath_Final}, {"output_path", finalPath},
+    const QString finishId = QStringLiteral("waifu-finish-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject finished = backendClient->runRequestBlocking({
+        {"type", "waifu2x_image"}, {"id", finishId}, {"action", "finish"},
+        {"original", SourceFile_fullPath_Original}, {"input", OutPutPath_Final},
+        {"source", SourceFile_fullPath}, {"directory", staging.path()},
+        {"scale", ScaleRatio}, {"engine_scale", ScaleRatio_tmp},
+        {"custom", CustRes_isEnabled ? QJsonValue(QJsonArray{CustRes_width, CustRes_height}) : QJsonValue(QJsonValue::Null)},
+        {"aspect", Image_AspectMode()},
+        {"output", CustRes_isEnabled ? names.value("custom_output") : names.value("output")},
         {"format", ui->comboBox_ImageSaveFormat->currentText()}, {"quality", ui->spinBox_ImageQualityLevel->value()},
-        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()}, {"scale_label", dimensions}, {"denoise", DenoiseLevel}});
-    if (!prepared.value("ok").toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to convert the scaled picture."));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
+        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"check_alpha", !ReProcess_MissingAlphaChannel && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex() == 0},
+        {"scale_label", dimensions}, {"denoise", DenoiseLevel}}, 18005000);
+    if (finished.value("id").toString() != finishId)
+        staging.setAutoRemove(false);
+    const QJsonObject finishData = finished.value("data").toObject();
+    if (!finished.value("ok").toBool()
+        || finished.value("event").toString() != QStringLiteral("waifu2x_image_result")) {
+        Image_ProcessingFailed(rowNum, tr("Unable to finish the image: ") + finishData.value("message").toString());
         return 0;
     }
-    OutPutPath_Final = prepared.value("data").toObject().value("input_path").toString();
-    finalPath = prepared.value("data").toObject().value("output_path").toString();
+    if (finishData.value("retry_alpha").toBool()) {
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+        return Waifu2x_NCNN_Vulkan_Image(rowNum,true);
+    }
+    OutPutPath_Final = finishData.value("output_path").toString();
 #else
     if(ScaleRatio_tmp != ScaleRatio||CustRes_isEnabled)
     {
@@ -392,48 +475,24 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     //=========================== 另存为JPG&压缩JPG ===========================================
     OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPutPath_Final,true,DenoiseLevel);
 #endif
+#endif
     if (OutPutPath_Final.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
         return 0;
     }
     //================== 检查是否丢失了透明通道 =====================
+#ifndef PLATFORM_LINUX
     if(ReProcess_MissingAlphaChannel==false && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()==0)
     {
-        #ifdef PLATFORM_LINUX
-        const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
-            ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
-            : std::optional<bool>(false);
-        if (!alphaLost) {
-            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
-            return 0;
-        }
-        if (*alphaLost && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#else
 QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);
         if(QImage_source.hasAlphaChannel()==true && QImage_Final.hasAlphaChannel()==false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#endif
         {
             QFile::remove(OutPutPath_Final);
             emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
             return Waifu2x_NCNN_Vulkan_Image(rowNum,true);
         }
     }
-#ifdef PLATFORM_LINUX
-    const QJsonObject published = ImageRequest::run(backendClient, {
-        {"action", "publish"}, {"input_path", OutPutPath_Final}, {"output_path", finalPath},
-        {"original_path", SourceFile_fullPath_Original}});
-    if (!published.value("ok").toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to safely save the result: ") + finalPath);
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
-        return 0;
-    }
-    OutPutPath_Final = finalPath;
 #endif
     //============================= 删除原文件 & 更新table status ============================
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)

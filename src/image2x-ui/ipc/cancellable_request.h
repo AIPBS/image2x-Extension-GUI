@@ -9,7 +9,8 @@
 namespace CancellableRequest {
 inline QJsonObject run(const BackendClient *client, const QJsonObject &request, int timeoutMs,
                        const QString &id, const std::function<bool()> &stop,
-                       bool *stopObserved = nullptr, bool *cancelAccepted = nullptr)
+                       bool *stopObserved = nullptr, bool *cancelAccepted = nullptr,
+                       const std::function<void()> &tick = {})
 {
     auto result = std::async(std::launch::async, [client, request, timeoutMs] {
         return client->runRequestBlocking(request, timeoutMs);
@@ -20,6 +21,7 @@ inline QJsonObject run(const BackendClient *client, const QJsonObject &request, 
             if (stopObserved) *stopObserved = true;
             accepted = client->cancelFramesBlocking(id);
         }
+        if (tick && !accepted && !(stop && stop())) tick();
     }
     if (cancelAccepted) *cancelAccepted = accepted;
     // Cancellation acceptance is not cleanup confirmation; wait for the original response.

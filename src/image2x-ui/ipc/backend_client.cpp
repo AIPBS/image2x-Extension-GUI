@@ -466,12 +466,76 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
     return result;
 }
 
+QJsonObject BackendClient::runCancellableImageRequest(QJsonObject request, int timeoutMs,
+                                                       bool *stopObserved, bool *cancelAccepted) const
+{
+    quint64 generation = anime4kRetryGeneration.load();
+    qint64 remaining = qMax(0, request.value(QStringLiteral("retry_count")).toInt()) + qint64(1);
+    for (;;) {
+        const QString id = QStringLiteral("image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        request.insert(QStringLiteral("id"), id);
+        request.insert(QStringLiteral("retry_count"), int(qMin<qint64>(remaining - 1, std::numeric_limits<int>::max())));
+        const qint64 perAttempt = qMax<qint64>(1, request.value(QStringLiteral("timeout_ms")).toInt());
+        const int wait = int(qMin<qint64>(std::numeric_limits<int>::max(),
+            qMax<qint64>(timeoutMs, perAttempt * remaining + 5000 * remaining)));
+        bool observed = false, accepted = false;
+        const QJsonObject response = CancellableRequest::run(this, request, wait, id,
+            [this, generation] { return imageJobsStopped.load() || anime4kRetryGeneration.load() != generation; },
+            &observed, &accepted);
+        const quint64 nextGeneration = anime4kRetryGeneration.load();
+        const bool stopped = imageJobsStopped.load();
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        const bool confirmed = response.value(QStringLiteral("id")).toString() == id
+            && response.value(QStringLiteral("ok")).toBool()
+            && response.value(QStringLiteral("event")).toString() == QStringLiteral("image_result")
+            && data.value(QStringLiteral("finished")).toBool()
+            && data.value(QStringLiteral("attempts")).isDouble();
+        if (observed && accepted && !stopped && nextGeneration != generation && confirmed
+            && !data.value(QStringLiteral("succeeded")).toBool()) {
+            const qint64 attempts = data.value(QStringLiteral("attempts")).toInt();
+            const quint64 additions = nextGeneration - generation;
+            remaining = qBound<qint64>(1, remaining - attempts
+                + qint64(qMin<quint64>(additions, quint64(std::numeric_limits<int>::max()))),
+                std::numeric_limits<int>::max());
+            generation = nextGeneration;
+            continue;
+        }
+        if (stopObserved) *stopObserved = stopped || (observed && accepted);
+        if (cancelAccepted) *cancelAccepted = accepted;
+        return response;
+    }
+}
+
+QJsonObject BackendClient::runWaifuImageBlocking(
+    QJsonObject request, int timeoutMs, const std::function<void(const QString &)> &poll) const
+{
+    const QString id = request.value(QStringLiteral("id")).toString().isEmpty()
+        ? QStringLiteral("waifu-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))
+        : request.value(QStringLiteral("id")).toString();
+    request.insert(QStringLiteral("id"), id);
+    bool stopObserved = false;
+    bool cancelAccepted = false;
+    QJsonObject response = CancellableRequest::run(
+        this, request, timeoutMs, id, [this] { return imageJobsStopped.load(); },
+        &stopObserved, &cancelAccepted, [&] { if (poll) poll(id); });
+    if (stopObserved && response.value(QStringLiteral("ok")).toBool()) {
+        response.insert(QStringLiteral("ok"), false);
+        response.insert(QStringLiteral("data"), QJsonObject{{QStringLiteral("message"),
+            cancelAccepted ? QStringLiteral("Cancellation was accepted but the image job reported success.")
+                           : QStringLiteral("Image cancellation was not confirmed.")}});
+    }
+    return response;
+}
+
 BackendProcessResult BackendClient::runImageStagesBlocking(
     const QString &engine,
     const QString &model,
     const QList<BackendImageStage> &stages,
     int timeoutMs,
-    int retryCount) const
+    int retryCount,
+    const QJsonObject &waifu2x,
+    int plannedStages,
+    const std::function<QMap<QString, QString>()> &gpuAllocator) const
 {
     QJsonArray jsonStages;
     for (const BackendImageStage &stage : stages)
@@ -488,7 +552,7 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
         });
     }
     const QString requestId = QStringLiteral("image-stages-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject request{
+    QJsonObject request{
         {QStringLiteral("type"), QStringLiteral("process_image")},
         {QStringLiteral("id"), requestId},
         {QStringLiteral("engine"), engine},
@@ -499,16 +563,48 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
         {QStringLiteral("stages"), jsonStages},
         {QStringLiteral("retry_count"), retryCount},
         {QStringLiteral("timeout_ms"), timeoutMs},
+        {QStringLiteral("srmd_gpu_on_demand"), bool(gpuAllocator)},
     };
+    if (!waifu2x.isEmpty()) {
+        request = waifu2x;
+        request.insert(QStringLiteral("type"), QStringLiteral("process_waifu2x_image"));
+        request.insert(QStringLiteral("id"), requestId);
+        request.insert(QStringLiteral("retry_count"), retryCount);
+        request.insert(QStringLiteral("timeout_ms"), timeoutMs);
+    }
     const qint64 maximum = std::numeric_limits<int>::max();
     qint64 waitMs = qMax(1, timeoutMs);
-    for (qint64 factor : {qMax<qint64>(1, stages.size()), qint64(qMax(0, retryCount)) + 1})
+    for (qint64 factor : {qMax<qint64>(1, qMax<qint64>(stages.size(), plannedStages)),
+                          qint64(qMax(0, retryCount)) + 1, qint64(gpuAllocator ? 2 : 1)})
         waitMs = waitMs > (maximum - 5000) / factor ? maximum - 5000 : waitMs * factor;
     bool stopObserved = false;
     bool cancelAccepted = false;
+    QMap<qint64, QMap<QString, QString>> allocatedDevices;
+    auto allocateGpu = [&] {
+        if (!gpuAllocator) return;
+        const QJsonObject poll = runRequestBlocking({
+            {"type", "srmd_gpu_poll"}, {"id", "srmd-gpu-poll"}, {"target_id", requestId}
+        }, 1000);
+        const QJsonValue stageValue = poll.value("data").toObject().value("stage");
+        if (!poll.value("ok").toBool() || !stageValue.isDouble()) return;
+        const int stage = stageValue.toInt(-1);
+        if (stage < 0 || stage >= stages.size()) return;
+        const QJsonValue generationValue = poll.value("data").toObject().value("generation");
+        const double generation = generationValue.toDouble(-1);
+        if (!generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
+            || double(qint64(generation)) != generation) return;
+        const qint64 key = qint64(generation);
+        if (!allocatedDevices.contains(key))
+            allocatedDevices.insert(key, gpuAllocator());
+        const auto device = allocatedDevices.value(key);
+        runRequestBlocking({
+            {"type", "srmd_gpu_supply"}, {"id", "srmd-gpu-supply"}, {"target_id", requestId},
+            {"stage", stage}, {"generation", generation}, {"gpu", device.value("ID")}, {"tile", device.value("TileSize")}
+        }, 1000);
+    };
     const QJsonObject response = CancellableRequest::run(
         this, request, int(waitMs + 5000), requestId,
-        [this] { return imageJobsStopped.load(); }, &stopObserved, &cancelAccepted);
+        [this] { return imageJobsStopped.load(); }, &stopObserved, &cancelAccepted, allocateGpu);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
     result.started = data.value(QStringLiteral("started")).toBool();
@@ -521,6 +617,8 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
+    result.imageScale = data.value(QStringLiteral("scale")).toInt();
+    result.imageOutput = data.value(QStringLiteral("output_path")).toString();
     if (!response.value(QStringLiteral("ok")).toBool())
     {
         result.diagnostic = response.value(QStringLiteral("data"))

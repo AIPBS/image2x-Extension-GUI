@@ -25,7 +25,6 @@
 */
 int MainWindow::SystemShutDown_Countdown(int action)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject countdown = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("finish_action")},
         {QStringLiteral("id"), QStringLiteral("finish-countdown")},
@@ -56,29 +55,6 @@ int MainWindow::SystemShutDown_Countdown(int action)
         emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
             + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
     return 0;
-#else
-    Delay_sec_sleep(60);
-    switch(action)
-    {
-        case 1:
-        case 4:
-            {
-                emit Send_SystemShutDown(action);
-                break;
-            }
-        case 2:
-            {
-                QProcess::execute(Current_Path+"/nircmd-x64/nircmd.exe", {QStringLiteral("standby")});
-                break;
-            }
-        case 3:
-            {
-                QProcess::execute(Current_Path+"/nircmd-x64/nircmd.exe", {QStringLiteral("hibernate")});
-                break;
-            }
-    }
-    return 0;
-#endif
 }
 /*
 关机
@@ -96,59 +72,22 @@ bool MainWindow::SystemShutDown(int action)
     if (!file_generateMarkFile(AutoShutDown, "Don't delete this file!!"))
         return false;
     //================
-#ifdef PLATFORM_WINDOWS
-    HANDLE hToken;
-    TOKEN_PRIVILEGES tkp;
-    //获取进程标志
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken))
-        return false;
-    //获取关机特权的LUID
-    LookupPrivilegeValue(NULL, SE_SHUTDOWN_NAME,    &tkp.Privileges[0].Luid);
-    tkp.PrivilegeCount = 1;
-    tkp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    //获取这个进程的关机特权
-    AdjustTokenPrivileges(hToken, false, &tkp, 0, (PTOKEN_PRIVILEGES)NULL, 0);
-    if (GetLastError() != ERROR_SUCCESS) return false;
-    //===
-    switch(action)
-    {
-        case 1://关机
-            {
-                // 强制关闭计算机
-                if ( !ExitWindowsEx(EWX_SHUTDOWN | EWX_FORCE, 0))
-                    return false;
-                return true;
-            }
-        case 4://重启
-            {
-                // 强制重启计算机
-                if ( !ExitWindowsEx(EWX_REBOOT | EWX_FORCE, 0))
-                    return false;
-                return true;
-            }
-    }
-#endif
-#ifdef PLATFORM_LINUX
     // The core owns the helper until it exits; Qt remains responsive.
     QtConcurrent::run([this, action, AutoShutDown] {
         const QJsonObject response = backendClient->runRequestBlocking({
             {QStringLiteral("type"), QStringLiteral("finish_action")},
             {QStringLiteral("id"), QStringLiteral("finish-execute")},
             {QStringLiteral("operation"), QStringLiteral("execute")},
-            {QStringLiteral("action"), action}
+            {QStringLiteral("action"), action},
+            {QStringLiteral("marker"), AutoShutDown}
         }, 60000);
         if (!response.value(QStringLiteral("ok")).toBool())
         {
-            if (!QFile::remove(AutoShutDown))
-                emit Send_TextBrowser_NewMessage(tr("Unable to remove the automatic shutdown marker."));
             emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
                 + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
         }
     });
     return true;
-#else
-    return false;
-#endif
 }
 /*
 判断上次软件启动后是否执行了自动关机
@@ -157,7 +96,21 @@ int MainWindow::SystemShutDown_isAutoShutDown()
 {
     QString AutoShutDown = Current_Path+"/AutoShutDown_W2xEX";
     QString Table_FileList_ini = Current_Path+"/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini";
-    if(QFile::exists(AutoShutDown)&&QFile::exists(Table_FileList_ini))
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("finish_action")},
+        {QStringLiteral("id"), QStringLiteral("finish-recover")},
+        {QStringLiteral("operation"), QStringLiteral("recover")},
+        {QStringLiteral("marker"), AutoShutDown},
+        {QStringLiteral("queue"), Table_FileList_ini}
+    }, 30000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool() || !data.value(QStringLiteral("notify")).isBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to check automatic shutdown recovery: ")
+            + data.value(QStringLiteral("message")).toString());
+        return 1;
+    }
+    if(data.value(QStringLiteral("notify")).toBool())
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Notification"));
@@ -166,7 +119,6 @@ int MainWindow::SystemShutDown_isAutoShutDown()
         MSG->setModal(true);
         MSG->show();
     }
-    QFile::remove(AutoShutDown);//删除之前生成的自动关机标记
     return 0;
 }
 

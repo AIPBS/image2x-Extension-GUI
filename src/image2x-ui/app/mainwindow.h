@@ -142,8 +142,6 @@ public:
     void Add_File_Folder_IncludeSubFolder(QString Full_Path);//添加文件文件夹(扫描子文件夹
     QStringList getFileNames_IncludeSubFolder(QString path);//读取文件列表, 包括文件夹
     int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool duplicate = false);//直接向file list和tableview添加文件
-    //判断一个文件是否已存在于一个文件列表中(输入list和完整路径,然后判断返回bool)
-    bool Deduplicate_filelist(QString SourceFile_fullPath);
     bool file_isDirExist(QString SourceFile_fullPath);//判断文件夹是否存在
     void file_mkDir(QString SourceFile_fullPath);//创建文件夹
     bool file_isDirEmpty(QString FolderPath);

@@ -12,6 +12,8 @@ mod engine_probe;
 mod file_discovery;
 mod file_movement;
 mod file_service;
+#[cfg(windows)]
+mod file_trash_windows;
 pub mod finish_action;
 mod frame_cancel;
 pub mod frame_job;
@@ -214,10 +216,12 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(data) => Response::ok(id, "file_movement", data),
             Err(error) => Response::error(id, error.to_string()),
         },
-        Request::FinishAction { id, action } => match finish_action::execute(&id, action) {
-            Ok(data) => Response::ok(id, "finish_action", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::FinishAction { id, action } => {
+            match finish_action::execute(&id, action, application_directory) {
+                Ok(data) => Response::ok(id, "finish_action", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::Storage { id, operation } => match settings_store::execute(&operation) {
             Ok(data) => Response::ok(id, "storage", data),
             Err(error) => Response::error(id, error.to_string()),

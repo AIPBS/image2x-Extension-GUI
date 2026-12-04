@@ -81,6 +81,8 @@ fn visit(
             .to_string_lossy()
             .into_owned();
         let path = path.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let path = if root { path } else { path.replace('\\', "/") };
         let duplicate = !seen.insert(path.clone());
         files.push(DiscoveredFile {
             name,
@@ -96,16 +98,20 @@ fn visit(
         let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
             let entry_path = entry.path();
             let entry_metadata = match fs::metadata(&entry_path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            if entry_metadata.permissions().readonly() {
+            if entry.file_name().to_string_lossy().starts_with('.') || is_hidden(&entry_metadata) {
+                continue;
+            }
+            if entry_metadata.is_file() && entry_metadata.permissions().readonly() {
+                continue;
+            }
+            #[cfg(not(windows))]
+            if entry_metadata.is_dir() && entry_metadata.permissions().readonly() {
                 continue;
             }
             if entry_metadata.is_file() || (recursive && entry_metadata.is_dir()) {
@@ -123,4 +129,15 @@ fn visit(
         ancestors.remove(&canonical);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_hidden(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x2 != 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_: &fs::Metadata) -> bool {
+    false
 }

@@ -112,14 +112,19 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
             if !path.exists() {
                 return Ok(json!({}));
             }
-            // Wait for gio to finish before reporting that the file was trashed.
-            let status = Command::new("gio")
-                .arg("trash")
-                .arg("--")
-                .arg(path)
-                .status()?;
-            if !status.success() {
-                return Err(io::Error::other(format!("gio trash failed: {status}")));
+            #[cfg(windows)]
+            crate::file_trash_windows::trash(path)?;
+            #[cfg(not(windows))]
+            {
+                // Wait for gio to finish before reporting that the file was trashed.
+                let status = Command::new("gio")
+                    .arg("trash")
+                    .arg("--")
+                    .arg(path)
+                    .status()?;
+                if !status.success() {
+                    return Err(io::Error::other(format!("gio trash failed: {status}")));
+                }
             }
         }
         FileOperation::Persist { path, source } => {

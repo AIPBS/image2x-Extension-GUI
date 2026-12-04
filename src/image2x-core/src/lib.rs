@@ -350,6 +350,41 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
                 Err(message) => Response::error(id, message.to_owned()),
             }
         }
+        Request::ScaleResolution {
+            id,
+            original_height,
+            original_width,
+            height,
+            width,
+            scale,
+            video,
+        } => {
+            let result = match (height, width) {
+                (Some(height), Some(width)) => resolution::scale_resolution(
+                    original_height,
+                    original_width,
+                    Some((height, width)),
+                    scale,
+                    video,
+                ),
+                (None, None) => resolution::scale_resolution(
+                    original_height,
+                    original_width,
+                    None,
+                    scale,
+                    video,
+                ),
+                _ => Err("Both target dimensions are required."),
+            };
+            match result {
+                Ok((height, width, ratio)) => Response::ok(
+                    id,
+                    "scale_resolution",
+                    serde_json::json!({"height": height, "width": width, "ratio": ratio}),
+                ),
+                Err(message) => Response::error(id, message.to_owned()),
+            }
+        }
         Request::PlanWaifu2xImage { id, plan } => match waifu2x_plan::plan(&plan) {
             Ok(plan) => Response::ok(id, "waifu2x_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),

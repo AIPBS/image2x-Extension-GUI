@@ -272,6 +272,15 @@ pub enum Request {
         height: i32,
         width: i32,
     },
+    ScaleResolution {
+        id: String,
+        original_height: i32,
+        original_width: i32,
+        height: Option<i32>,
+        width: Option<i32>,
+        scale: Option<f64>,
+        video: bool,
+    },
     PlanWaifu2xImage {
         id: String,
         #[serde(flatten)]

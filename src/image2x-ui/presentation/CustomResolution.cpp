@@ -533,6 +533,23 @@ int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int wid
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+fullpath+tr("] [Unable to get resolution.]"));
         return 0;
     }
+#ifdef PLATFORM_LINUX
+    if (!backendClient) {
+        emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable."));
+        return 0;
+    }
+    const QJsonObject request{{"type", "scale_resolution"}, {"id", "scale-resolution"},
+        {"original_height", original_height}, {"original_width", original_width},
+        {"height", Height_new}, {"width", width_new}, {"video", false}};
+    const QJsonObject response = backendClient->runRequestBlocking(request, 3000);
+    const QJsonObject data = response.value("data").toObject();
+    if (!response.value("ok").toBool() || response.value("event").toString() != "scale_resolution"
+        || !data.value("ratio").isDouble() || data.value("ratio").toInt() < 1) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to calculate scale ratio: ") + data.value("message").toString());
+        return 0;
+    }
+    return data.value("ratio").toInt();
+#else
     //=====================分别计算高和宽的放大倍数=======================
     //==== 高 ======
     int ScaleRatio_height;
@@ -569,6 +586,7 @@ int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int wid
     {
         return ScaleRatio_width;
     }
+#endif
 }
 
 QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QString fullpath,double ScaleRatio_double)
@@ -606,6 +624,27 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
         Res_map.clear();
         return Res_map;
     }
+#ifdef PLATFORM_LINUX
+    if (!backendClient) {
+        emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable."));
+        return {};
+    }
+    const QJsonObject request{{"type", "scale_resolution"}, {"id", "scale-resolution"},
+        {"original_height", original_height}, {"original_width", original_width},
+        {"scale", ScaleRatio_double}, {"video", isVideo}};
+    const QJsonObject response = backendClient->runRequestBlocking(request, 3000);
+    const QJsonObject data = response.value("data").toObject();
+    if (!response.value("ok").toBool() || response.value("event").toString() != "scale_resolution"
+        || !data.value("height").isDouble() || !data.value("width").isDouble()
+        || !data.value("ratio").isDouble() || data.value("ratio").toInt() < 1) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to calculate scale ratio: ") + data.value("message").toString());
+        return {};
+    }
+    Res_map["Height_new"] = QString::number(data.value("height").toInt());
+    Res_map["width_new"] = QString::number(data.value("width").toInt());
+    Res_map["ScaleRatio"] = QString::number(data.value("ratio").toInt());
+    return Res_map;
+#else
     //========= 计算新的高度宽度 ==================
     int Height_new = ScaleRatio_double * original_height;
     int width_new = ScaleRatio_double * original_width;
@@ -655,4 +694,5 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
         Res_map["ScaleRatio"] = QString::number(ScaleRatio_width,10);
         return Res_map;
     }
+#endif
 }

@@ -1261,6 +1261,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
     }
     //======================================== 组装 ======================================================
     QString video_mp4_scaled_fullpath = "";
+    const QString dimensions = CustRes_isEnabled ? QString::number(CustRes_width)+"x"+QString::number(CustRes_height) : QString::number(ScaleRatio)+"x";
+    if (!processingVideoOutput(backendClient, SourceFile_fullPath, dimensions, DenoiseLevel, &video_mp4_scaled_fullpath)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
     }
     const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,ScaledFramesFolderPath,AudioPath,CustRes_isEnabled,CustRes_height,CustRes_width,isOverScaled);
     if(assemblyResult < 0 || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频
@@ -1290,18 +1294,21 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
         }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -1324,6 +1331,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
 */
 int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
 {
+    CurrentFileProgressScope progressScope(this);
     //============================= 读取设置 ================================
     int ScaleRatio = ui->doubleSpinBox_ScaleRatio_video->value();
     int DenoiseLevel = ui->comboBox_Denoise_RealCUGAN->currentIndex();
@@ -1359,31 +1367,40 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     bool CustRes_isEnabled = false;
     int CustRes_height=0;
     int CustRes_width=0;
-    if(CustRes_isContained(SourceFile_fullPath))
+    const auto customResolution = CustRes_lookup(SourceFile_fullPath);
+    if (customResolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + customResolution.error);
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    if(customResolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = customResolution.record;
         CustRes_height=Res_map["height"].toInt();
         CustRes_width=Res_map["width"].toInt();
     }
     //=================
-    QString AudioPath = file_path+"/Audio_"+file_name+"_"+file_ext+"_W2xEX.wav";//音频
-    QString SplitFramesFolderPath = file_path+"/"+file_name+"_"+file_ext+"_SplitFrames_W2xEX";//拆分后存储frame的文件夹
-    QString ScaledFramesFolderPath = SplitFramesFolderPath+"/ScaledFrames_W2xEX";//存储放大后的帧
-    //===
-    QString VideoClipsFolderPath = "";//存储视频片段的文件夹(完整路径)
-    QString DateStr = "";
-    do
-    {
-        DateStr = video_getClipsFolderNo();
-        VideoClipsFolderPath = file_path+"/"+DateStr+"_VideoClipsWaifu2xEX";//存储视频片段的文件夹(完整路径)
+    QJsonObject jobNames;
+    if (!processingVideoNames(backendClient, SourceFile_fullPath, &jobNames)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
     }
-    while(file_isDirExist(VideoClipsFolderPath));
-    QString VideoClipsFolderName = DateStr+"_VideoClipsWaifu2xEX";//存储视频片段的文件夹(名称)
+    QString AudioPath = jobNames.value("audio").toString();
+    QString SplitFramesFolderPath = jobNames.value("split").toString();
+    QString ScaledFramesFolderPath = jobNames.value("scaled").toString();
+    //===
+    QString VideoClipsFolderPath, VideoClipsFolderName;
+    if (!processingVideoClips(backendClient, SourceFile_fullPath, video_getClipsFolderNo(), &VideoClipsFolderPath, &VideoClipsFolderName)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
+    }
+    const ProcessingClipReservation clipReservation(VideoClipsFolderPath);
     //==========================
     //   检测之前的视频配置文件
     //==========================
-    QString VideoConfiguration_fullPath = file_path+"/VideoConfiguration_"+file_name+"_"+file_ext+"_Waifu2xEX.ini";
+    QString VideoConfiguration_fullPath = jobNames.value("config").toString();
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -1458,7 +1475,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
             file_DelDir(SplitFramesFolderPath);
             QFile::remove(AudioPath);
             DelVfiDir(video_mp4_fullpath);
-            file_DelDir(VideoClipsFolderPath);
+            if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
             emit Send_video_write_VideoConfiguration(VideoConfiguration_fullPath,ScaleRatio,DenoiseLevel,CustRes_isEnabled,CustRes_height,CustRes_width,"realcugan-ncnn-vulkan",true,VideoClipsFolderPath,VideoClipsFolderName,ui->groupBox_FrameInterpolation->isChecked(),0);
             //=======
             emit Send_TextBrowser_NewMessage(tr("The previous video cache file was detected, but because you changed the settings about the video resolution or denoise level, the previous cache will be deleted and processing of the video:[")+SourceFile_fullPath+tr("] will restart."));
@@ -1471,7 +1488,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         file_DelDir(SplitFramesFolderPath);
         QFile::remove(AudioPath);
         DelVfiDir(video_mp4_fullpath);
-        file_DelDir(VideoClipsFolderPath);
+        if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         emit Send_video_write_VideoConfiguration(VideoConfiguration_fullPath,ScaleRatio,DenoiseLevel,CustRes_isEnabled,CustRes_height,CustRes_width,"realcugan-ncnn-vulkan",true,VideoClipsFolderPath,VideoClipsFolderName,ui->groupBox_FrameInterpolation->isChecked(),0);
         //========
     }
@@ -1534,10 +1551,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     }
     if(ui->checkBox_ShowInterPro->isChecked()&&VideoDuration>SegmentDuration_tmp_progressbar)
     {
-        emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,VideoDuration);
+        ReportCurrentFileStart(file_name+"."+file_ext,VideoDuration);
         if(StartTime>0)
         {
-            emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(StartTime);
+            ReportCurrentFileAddDuration(StartTime);
         }
     }
     /*
@@ -1616,13 +1633,13 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
             const bool splitSucceeded = video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp);
             if(waifu2x_STOP || QProcess_stop)
             {
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
                 return 0;
             }
             if(!splitSucceeded)
             {
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
@@ -1638,7 +1655,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
             QProcess *listingProcess = nullptr;
             auto failListing = [&]() {
                 if(listingProcess) { listingProcess->close(); delete listingProcess; listingProcess = nullptr; }
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [")+SourceFile_fullPath+tr("]."));
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
@@ -1728,7 +1745,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
                         {
                             QStringList progressFrames;
                             if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &progressFrames)) return failListing();
-                            emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
+                            ReportCurrentFileSet((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
                         }
                     }
                     //===============
@@ -1813,7 +1830,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         ==========================*/
         if(ui->checkBox_ShowInterPro->isChecked())
         {
-            emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
+            ReportCurrentFileAddDuration(SegmentDuration_tmp);
         }
 #ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
@@ -1828,18 +1845,15 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
 #endif
     }
-    emit Send_CurrentFileProgress_Stop();
+    ReportCurrentFileStop();
     //======================================================
     //                    组装(片段到成片)
     //======================================================
     QString video_mp4_scaled_fullpath = "";
-    if(CustRes_isEnabled)
-    {
-        video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(CustRes_width,10)+"x"+QString::number(CustRes_height,10)+"_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
-    }
-    else
-    {
-        video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(ScaleRatio,10)+"x_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
+    const QString dimensions = CustRes_isEnabled ? QString::number(CustRes_width)+"x"+QString::number(CustRes_height) : QString::number(ScaleRatio)+"x";
+    if (!processingVideoOutput(backendClient, SourceFile_fullPath, dimensions, DenoiseLevel, &video_mp4_scaled_fullpath)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
     }
     if(!video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath)
        || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
@@ -1859,7 +1873,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     {
         QFile::remove(VideoConfiguration_fullPath);
         file_DelDir(SplitFramesFolderPath);
-        file_DelDir(VideoClipsFolderPath);
+        if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         QFile::remove(AudioPath);
         if(SourceFile_fullPath!=video_mp4_fullpath)QFile::remove(video_mp4_fullpath);
     }
@@ -1870,18 +1884,21 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
         }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -2494,20 +2511,27 @@ QString MainWindow::RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum)
 */
 bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString scaledFramesFolder,QString sourceFileFullPath,QStringList framesFileName_qStrList,QString resultFileFullPath)
 {
+    CurrentFileProgressScope progressScope(this);
     QProcess *listingProcess = nullptr;
     auto failListing = [&]() {
         if(listingProcess) { listingProcess->close(); delete listingProcess; listingProcess = nullptr; }
-        emit Send_CurrentFileProgress_Stop();
+        ReportCurrentFileStop();
         emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [")+sourceFileFullPath+tr("]."));
         return false;
     };
+    const auto customResolution = CustRes_lookup(sourceFileFullPath);
+    if (customResolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + customResolution.error);
+        ReportCurrentFileStop();
+        return false;
+    }
     file_DelDir(scaledFramesFolder);
     file_mkDir(scaledFramesFolder);
     //============================================================
     int ScaleRatio_Original = 2;
-    if(CustRes_isContained(sourceFileFullPath))
+    if(customResolution.status == ResolutionLookup::Status::Found)
     {
-        QMap<QString, QString> Res_map = CustRes_getResMap(sourceFileFullPath);
+        QMap<QString, QString> Res_map = customResolution.record;
         ScaleRatio_Original = CustRes_CalNewScaleRatio(sourceFileFullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
     }
     else
@@ -2526,7 +2550,7 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
         {
             NumOfRounds++;
         }
-        emit Send_CurrentFileProgress_Start(file_getBaseName(sourceFileFullPath)+"."+sourceFileFullPath.split(".").last(),NumOfSplitFrames*NumOfRounds);
+        ReportCurrentFileStart(file_getBaseName(sourceFileFullPath)+"."+sourceFileFullPath.split(".").last(),NumOfSplitFrames*NumOfRounds);
     }
     QString RealCUGAN_NCNN_Vulkan_Settings_str = RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value());
     QProcess *Waifu2x = new QProcess();
@@ -2569,7 +2593,7 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
                 {
                     QStringList progressFrames;
                     if(!file_getFileNames_in_Folder_nofilter(scaledFramesFolder, &progressFrames)) return failListing();
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
+                    ReportCurrentFileSet((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
                 }
             }
             if(waifu2x_qprocess_failed==false)
@@ -2604,7 +2628,7 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
         }
         CountFinishedRounds++;
     }
-    emit Send_CurrentFileProgress_Stop();
+    ReportCurrentFileStop();
     QStringList framesFileName_qStrList_scaled;
     if(!file_getFileNames_in_Folder_nofilter(scaledFramesFolder, &framesFileName_qStrList_scaled)) return failListing();
     if(NumOfSplitFrames!=framesFileName_qStrList_scaled.size())

@@ -22,6 +22,7 @@
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 
 int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
@@ -46,6 +47,11 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         mutex_ThreadNumRunning.unlock();//线程数量统计-1
         return 0;
     }
+    const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        Image_ProcessingFailed(rowNum, tr("Unable to read custom resolution: ") + resolution.error);
+        return 0;
+    }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
@@ -59,10 +65,10 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     int CustRes_height=0;
     int CustRes_width=0;
     //检查是是否有自定义分辨率
-    if(CustRes_isContained(SourceFile_fullPath_Original))
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath_Original);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;//res_map["fullpath"],["height"],["width"]
         ScaleRatio = CustRes_CalNewScaleRatio(SourceFile_fullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
         if(ScaleRatio==0)
         {
@@ -262,18 +268,21 @@ QImage QImage_source(SourceFile_fullPath_Original);
     }
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final);
+        if (replacement == ReplacementResult::Failed) { Image_ProcessingFailed(rowNum, tr("Unable to replace the original file.")); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
         }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -305,6 +314,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
 
 int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
 {
+    CurrentFileProgressScope progressScope(this);
     //============================= 读取设置 ================================
     int ScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
@@ -315,7 +325,7 @@ int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
     QString SourceFile_fullPath = Table_model_gif->item(rowNum,2)->text();
     auto listingFailed = [&](QProcess *process = nullptr) {
         if(process) { process->close(); delete process; }
-        emit Send_CurrentFileProgress_Stop();
+        ReportCurrentFileStop();
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
@@ -331,10 +341,17 @@ int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
     bool CustRes_isEnabled = false;
     int CustRes_height=0;
     int CustRes_width=0;
-    if(CustRes_isContained(SourceFile_fullPath))
+    const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to read custom resolution for [") + SourceFile_fullPath + "]: " + resolution.error);
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;//res_map["fullpath"],["height"],["width"]
         CustRes_height=Res_map["height"].toInt();
         CustRes_width=Res_map["width"].toInt();
     }
@@ -408,7 +425,7 @@ int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
         {
             NumOfRounds++;
         }
-        emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,NumOfSplitFrames*NumOfRounds);
+        ReportCurrentFileStart(file_name+"."+file_ext,NumOfSplitFrames*NumOfRounds);
     }
     //读取配置讯息
     QString Realsr_NCNN_Vulkan_Settings_str = Realsr_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value());
@@ -452,7 +469,7 @@ int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
                 {
                     QStringList scaledFrames;
                     if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &scaledFrames)) { listingFailed(Waifu2x); return 0; }
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+scaledFrames.size());
+                    ReportCurrentFileSet((NumOfSplitFrames*CountFinishedRounds)+scaledFrames.size());
                 }
             }
             //===============
@@ -491,7 +508,7 @@ int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
         }
         CountFinishedRounds++;
     }
-    emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+    ReportCurrentFileStop();//停止当前文件进度条
     //======================= 检查是否成功放大所有帧 ===========================
     QStringList Frame_fileName_list_scaled;
     if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled)) { listingFailed(Waifu2x); return 0; }
@@ -536,15 +553,18 @@ int MainWindow::Realsr_NCNN_Vulkan_GIF(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
         }
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");

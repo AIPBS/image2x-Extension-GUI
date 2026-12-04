@@ -29,12 +29,17 @@
 #include <QTimer>
 #include <QUuid>
 #include <limits>
+#include <memory>
+#include <QWaitCondition>
 
 BackendClient::BackendClient(QObject *parent)
     : QObject(parent)
 {
     progressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    currentProgressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
     connect(&backendProcess, &QProcess::started, this, &BackendClient::connectSocket);
+    connect(&backendProcess, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this](int, QProcess::ExitStatus) { emit backendStopped(); });
     connect(&backendProcess,
             QOverload<QProcess::ProcessError>::of(&QProcess::errorOccurred),
             this,
@@ -45,9 +50,11 @@ BackendClient::BackendClient(QObject *parent)
         send(QJsonObject{{QStringLiteral("type"), QStringLiteral("hello")},
                          {QStringLiteral("id"), QString::number(nextRequestId++)}});
         sendNextUiProgress();
+        sendNextCurrentProgress();
     });
     connect(&socket, &QLocalSocket::disconnected, this, [this] {
         progressInFlight = false;
+        currentProgressInFlight = false;
         fileEstimatePending = false;
         fileEstimateRequestId.clear();
         pendingData.clear();
@@ -88,9 +95,14 @@ BackendClient::~BackendClient()
 
 bool BackendClient::start(const QString &executablePath, const QString &applicationDirectory)
 {
+    stopping = false;
     if (!QFileInfo(executablePath).isExecutable())
     {
         emit unavailable(QStringLiteral("Rust backend is unavailable: %1").arg(executablePath));
+        return false;
+    }
+    if (!resolutionJournalDirectory.isValid()) {
+        emit unavailable(QStringLiteral("Unable to create the resolution journal directory."));
         return false;
     }
 
@@ -109,8 +121,16 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
     QFile::remove(socketPath);
 #endif
 
-    QStringList arguments{QStringLiteral("--socket"), socketPath,
-                          QStringLiteral("--application-directory"), applicationDirectory};
+    const QString dataDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dataDirectory.isEmpty() || !QDir().mkpath(dataDirectory)) {
+        emit unavailable(QStringLiteral("Unable to create the finish-action state directory."));
+        return false;
+    }
+    QStringList arguments{QStringLiteral("--watch-ui-pipe"), QStringLiteral("--socket"), socketPath,
+                          QStringLiteral("--application-directory"), applicationDirectory,
+                          QStringLiteral("--finish-gate"), QDir(dataDirectory).filePath("finish-action.gate"),
+                          QStringLiteral("--resolution-journal"),
+                          resolutionJournalDirectory.filePath(QStringLiteral("state.json"))};
 #ifdef PLATFORM_LINUX
     arguments << QStringLiteral("--app-data-directory")
               << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -122,8 +142,41 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
     return true;
 }
 
+bool BackendClient::restartForRecovery()
+{
+    const auto restart = [this] {
+        if (stopping) return false;
+        if (backendProcess.state() != QProcess::NotRunning)
+            backendProcess.waitForFinished(0);
+        if (backendProcess.state() != QProcess::NotRunning)
+            return true;
+        if (backendProcess.program().isEmpty()) return false;
+        backendProcess.start();
+        return backendProcess.waitForStarted(3000);
+    };
+    if (QThread::currentThread() == thread()) return restart();
+    struct Pending {
+        QMutex mutex;
+        QWaitCondition ready;
+        bool done = false;
+        bool success = false;
+    };
+    auto pending = std::make_shared<Pending>();
+    if (!QMetaObject::invokeMethod(this, [pending, restart] {
+        const bool success = restart();
+        QMutexLocker lock(&pending->mutex);
+        pending->success = success;
+        pending->done = true;
+        pending->ready.wakeAll();
+    }, Qt::QueuedConnection)) return false;
+    QMutexLocker lock(&pending->mutex);
+    if (!pending->done) pending->ready.wait(&pending->mutex, 5000);
+    return pending->done && pending->success;
+}
+
 void BackendClient::stop()
 {
+    stopping = true;
     socket.abort();
     if (backendProcess.state() != QProcess::NotRunning)
     {
@@ -289,6 +342,20 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
                                       cancellationObserved
                                           ? QStringLiteral("Rust frame cancellation cleanup was not confirmed; output was retained.")
                                           : QStringLiteral("Rust backend request timed out.")}}}};
+}
+
+QJsonObject BackendClient::runDestructiveBlocking(QJsonObject request, int timeoutMs)
+{
+    const QString identity = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    request.insert("id", identity);
+    request.insert("operation_id", identity);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const QJsonObject response = runRequestBlocking(request, timeoutMs);
+        if (response.value("id").toString() == identity) return response;
+        if (attempt == 0 && !restartForRecovery()) break;
+    }
+    return {{"id", identity}, {"ok", false}, {"event", "error"},
+            {"data", QJsonObject{{"message", QStringLiteral("Operation outcome is unknown; do not repeat it. Operation ID: %1").arg(identity)}}}};
 }
 
 BackendProcessResult BackendClient::runCommandBlocking(const QString &program,
@@ -635,6 +702,50 @@ bool BackendClient::requestFileEstimate(QJsonObject request)
     return true;
 }
 
+void BackendClient::queueCurrentProgress(QJsonObject request, quint64 generation)
+{
+    if (currentProgressFailed) {
+        if (!currentProgressRecoveryAllowed || request.value("action").toString() != "start") return;
+        // The failed job has been stopped; its incomplete progress cannot be reused.
+        currentProgressRequests.clear();
+        currentProgressRejected = {};
+        currentProgressInFlight = false;
+        if (currentProgressSpool.isOpen()) currentProgressSpool.close();
+        if (!currentProgressSpool.fileName().isEmpty() && QFile::exists(currentProgressSpool.fileName())
+            && !currentProgressSpool.remove())
+            emit unavailable(QStringLiteral("Unable to remove current-file progress spill queue: ")
+                             + currentProgressSpool.errorString());
+        currentProgressSpoolRead = 0;
+        currentProgressSpoolEnd = 0;
+        currentProgressCheckpoint = {};
+        currentProgressFailed = false;
+        currentProgressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        currentProgressSequence = 0;
+    }
+    const bool spilled = currentProgressSpool.isOpen()
+        && currentProgressSpoolRead < currentProgressSpoolEnd;
+    if (!spilled && !currentProgressRequests.isEmpty()
+        && (!currentProgressInFlight || currentProgressRequests.size() > 1)
+        && request.value("action").toString() == "add") {
+        QJsonObject &last = currentProgressRequests.last();
+        const qint64 amount = qint64(last.value("amount").toInt()) + request.value("amount").toInt();
+        if (!last.contains("id") && last.value("action").toString() == "add"
+            && last.value("generation").toDouble() == double(generation)
+            && amount >= 0 && amount <= std::numeric_limits<int>::max()) {
+            last.insert("amount", int(amount));
+            return;
+        }
+    }
+    request.insert("generation", double(generation));
+    if (spilled || currentProgressRequests.size() >= 4096) {
+        if (!currentProgressSpool.isOpen() && !currentProgressSpool.open()) {
+            currentProgressRejected = request;
+            currentProgressFailed = true;
+            currentProgressRecoveryAllowed = false;
+            const QString message = QStringLiteral("Current-file progress failed: unable to create the spill queue: ")
+                + currentProgressSpool.errorString();
+            emit unavailable(message);
+            emit currentProgressStorageFailure(message);
 void BackendClient::connectSocket()
 {
     if (socket.state() != QLocalSocket::UnconnectedState)

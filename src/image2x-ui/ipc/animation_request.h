@@ -35,7 +35,10 @@ inline QJsonObject flow(BackendClient *client, QJsonObject request)
     if (!client) return {};
     request.insert("type", "animation_flow");
     request.insert("id", QStringLiteral("animation-flow-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
-    const QJsonObject response = client->runRequestBlocking(request, 3605000);
+    const bool destructive = request.value("action").toString() == "finish"
+        && (request.value("delete_original").toBool() || request.value("replace_original").toBool());
+    const QJsonObject response = destructive ? client->runDestructiveBlocking(request, 3605000)
+                                             : client->runRequestBlocking(request, 3605000);
     if (!response.value("ok").toBool())
         qWarning().noquote() << "Animation workflow:" << response.value("data").toObject().value("message").toString();
     return response;

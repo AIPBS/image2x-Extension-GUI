@@ -1155,6 +1155,7 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
     //==========================
     //   检测之前的视频配置文件
     //==========================
+    QString VideoConfiguration_fullPath = jobNames.value("config").toString();
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -1246,7 +1247,7 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
             //========
             QFile::remove(VideoConfiguration_fullPath);
             file_DelDir(SplitFramesFolderPath);
-            file_DelDir(VideoClipsFolderPath);
+            if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
             QFile::remove(AudioPath);
             DelVfiDir(video_mp4_fullpath);
             emit Send_video_write_VideoConfiguration(VideoConfiguration_fullPath,ScaleRatio,DenoiseLevel,CustRes_isEnabled,CustRes_height,CustRes_width,"waifu2x-converter",true,VideoClipsFolderPath,VideoClipsFolderName,ui->groupBox_FrameInterpolation->isChecked(),ui->spinBox_MultipleOfFPS_VFI->value());
@@ -1259,7 +1260,7 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
         //========
         QFile::remove(VideoConfiguration_fullPath);
         file_DelDir(SplitFramesFolderPath);
-        file_DelDir(VideoClipsFolderPath);
+        if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         QFile::remove(AudioPath);
         DelVfiDir(video_mp4_fullpath);
         emit Send_video_write_VideoConfiguration(VideoConfiguration_fullPath,ScaleRatio,DenoiseLevel,CustRes_isEnabled,CustRes_height,CustRes_width,"waifu2x-converter",true,VideoClipsFolderPath,VideoClipsFolderName,ui->groupBox_FrameInterpolation->isChecked(),ui->spinBox_MultipleOfFPS_VFI->value());
@@ -1324,10 +1325,10 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
     }
     if(ui->checkBox_ShowInterPro->isChecked()&&VideoDuration>SegmentDuration_tmp_progressbar)
     {
-        emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,VideoDuration);
+        ReportCurrentFileStart(file_name+"."+file_ext,VideoDuration);
         if(StartTime>0)
         {
-            emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(StartTime);
+            ReportCurrentFileAddDuration(StartTime);
         }
     }
     /*
@@ -1549,7 +1550,7 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
                         Delay_msec_sleep(500);
                     FileProgressWatch_isEnabled=false;
                     FileProgressWatch_QFuture.cancel();
-                    emit Send_CurrentFileProgress_Stop();
+                    ReportCurrentFileStop();
                     emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
                     emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                     emit Send_progressbar_Add();
@@ -1619,7 +1620,7 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
         ==========================*/
         if(ui->checkBox_ShowInterPro->isChecked())
         {
-            emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
+            ReportCurrentFileAddDuration(SegmentDuration_tmp);
         }
 #ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
@@ -1634,18 +1635,15 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
         emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
 #endif
     }
-    emit Send_CurrentFileProgress_Stop();
+    ReportCurrentFileStop();
     //======================================================
     //                    组装(片段到成片)
     //======================================================
     QString video_mp4_scaled_fullpath = "";
-    if(CustRes_isEnabled)
-    {
-        video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(CustRes_width,10)+"x"+QString::number(CustRes_height,10)+"_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
-    }
-    else
-    {
-        video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(ScaleRatio,10)+"x_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
+    const QString dimensions = CustRes_isEnabled ? QString::number(CustRes_width)+"x"+QString::number(CustRes_height) : QString::number(ScaleRatio)+"x";
+    if (!processingVideoOutput(backendClient, SourceFile_fullPath, dimensions, DenoiseLevel, &video_mp4_scaled_fullpath)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
     }
     if(!video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath)
        || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
@@ -1665,7 +1663,7 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
     {
         QFile::remove(VideoConfiguration_fullPath);
         file_DelDir(SplitFramesFolderPath);
-        file_DelDir(VideoClipsFolderPath);
+        if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         QFile::remove(AudioPath);
         if(SourceFile_fullPath!=video_mp4_fullpath)QFile::remove(video_mp4_fullpath);
     }
@@ -1676,18 +1674,21 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
         }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -2173,19 +2174,25 @@ Waifu2x-Converter
 */
 bool MainWindow::APNG_Waifu2xConverter(QString splitFramesFolder,QString scaledFramesFolder,QString sourceFileFullPath,QStringList framesFileName_qStrList,QString resultFileFullPath)
 {
+    CurrentFileProgressScope progressScope(this);
+    const auto resolution = CustRes_lookup(sourceFileFullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        return false;
+    }
     //生成文件夹
     file_DelDir(scaledFramesFolder);
     file_mkDir(scaledFramesFolder);
     //============================================================
     //开始放大
-    emit Send_CurrentFileProgress_Start(file_getBaseName(sourceFileFullPath)+"."+sourceFileFullPath.split(".").last(),framesFileName_qStrList.size());
+    ReportCurrentFileStart(file_getBaseName(sourceFileFullPath)+"."+sourceFileFullPath.split(".").last(),framesFileName_qStrList.size());
     FileProgressWatch_isEnabled=true;
     QFuture<void> FileProgressWatch_QFuture = StartFileProgressWatch(scaledFramesFolder);
     if(ui->checkBox_ShowInterPro->isChecked()==false)
     {
         FileProgressWatch_isEnabled=false;
         FileProgressWatch_QFuture.cancel();
-        emit Send_CurrentFileProgress_Stop();
+        ReportCurrentFileStop();
     }
     //=======获取显卡信息========
     int NumOfGPU = 1;
@@ -2238,9 +2245,9 @@ bool MainWindow::APNG_Waifu2xConverter(QString splitFramesFolder,QString scaledF
     QMap<QString,QString> Sub_Thread_info;
     Sub_Thread_info["scaledFramesFolder"]= scaledFramesFolder;
     Sub_Thread_info["Denoise_cmd"] = " --noise-level " + QString::number(ui->spinBox_DenoiseLevel_gif->value(), 10);
-    if(CustRes_isContained(sourceFileFullPath))
+    if (resolution.status == ResolutionLookup::Status::Found)
     {
-        QMap<QString, QString> Res_map = CustRes_getResMap(sourceFileFullPath);//res_map["fullpath"],["height"],["width"]
+        const auto &Res_map = resolution.record;
         Sub_Thread_info["ScaleRatio"] = QString("%1").arg(CustRes_CalNewScaleRatio(sourceFileFullPath,Res_map["height"].toInt(),Res_map["width"].toInt()));
     }
     else
@@ -2276,7 +2283,7 @@ bool MainWindow::APNG_Waifu2xConverter(QString splitFramesFolder,QString scaledF
                 Delay_msec_sleep(500);
             FileProgressWatch_isEnabled=false;
             FileProgressWatch_QFuture.cancel();
-            emit Send_CurrentFileProgress_Stop();
+            ReportCurrentFileStop();
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+sourceFileFullPath+tr("]. Error: [Failed to scale frames.]"));
             return false;
         }
@@ -2287,7 +2294,7 @@ bool MainWindow::APNG_Waifu2xConverter(QString splitFramesFolder,QString scaledF
     }
     FileProgressWatch_isEnabled=false;
     FileProgressWatch_QFuture.cancel();
-    emit Send_CurrentFileProgress_Stop();
+    ReportCurrentFileStop();
     //======================= 检查是否成功放大所有帧 ===========================
     if (Frame_failed)
     {

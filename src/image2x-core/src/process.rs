@@ -6,13 +6,9 @@
 // (at your option) any later version.
 pub use crate::engine_probe::run_engine_test;
 use serde::Serialize;
-use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
+
 #[derive(Debug, Serialize)]
 pub struct ProcessResult {
     pub started: bool,
@@ -38,6 +34,7 @@ pub struct EngineTestResult {
     pub stdout: String,
     pub stderr: String,
 }
+
 pub fn run_command(
     program: &str,
     args: &[String],
@@ -45,268 +42,84 @@ pub fn run_command(
     timeout_ms: u64,
     output_path: Option<&Path>,
 ) -> ProcessResult {
-    run_command_with_environment(program, args, cwd, timeout_ms, output_path, &[])
+    run_command_inner(
+        program, args, cwd, timeout_ms, output_path,
+        &crate::frame_cancel::Cancellation::local(),
+        false,
+    ).0
 }
-mod image_job;
-pub use image_job::run_image_job;
-fn run_command_with_environment(
+
+pub(crate) fn run_command_cancellable(
     program: &str,
     args: &[String],
     cwd: &Path,
     timeout_ms: u64,
     output_path: Option<&Path>,
-    environment: &[(String, String)],
-) -> ProcessResult {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command.envs(environment.iter().map(|(name, value)| (name, value)));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // The child leads a private group so timeout signals cannot hit the core.
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    let (child_result, job) = match crate::windows_job::spawn(&mut command) {
-        Ok((child, job)) => (Ok(child), Some(job)),
-        Err(error) => (Err(error), None),
-    };
-    #[cfg(not(windows))]
-    let child_result = command.spawn();
-    let mut child = match child_result {
-        Ok(child) => child,
-        Err(error) => {
-            return ProcessResult {
-                started: false,
-                finished: false,
-                exit_code: None,
-                timed_out: false,
-                output_valid: false,
-                stdout: String::new(),
-                stderr: String::new(),
-                diagnostic: error.to_string(),
-            };
-        }
-    };
-    let stopped = Arc::new(AtomicBool::new(false));
-    // Pipes must be read concurrently: either full kernel buffer can otherwise
-    // block the child before it exits. Reader threads own the pipe handles.
-    let readers = child
-        .stdout
-        .take()
-        .zip(child.stderr.take())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "child output pipes unavailable"))
-        .and_then(|(stdout, stderr)| {
-            nonblocking(&stdout)?;
-            nonblocking(&stderr)?;
-            Ok((
-                start_reader(stdout, Arc::clone(&stopped))?,
-                start_reader(stderr, Arc::clone(&stopped))?,
-            ))
-        });
-    let (stdout, stderr) = match readers {
-        Ok(readers) => readers,
-        Err(error) => {
-            stopped.store(true, Ordering::Release);
-            #[cfg(windows)]
-            if let Some(job) = &job {
-                let _ = job.terminate();
-            }
-            let group_error = terminate_group(child.id()).err();
-            let _ = child.kill();
-            let _ = child.wait();
-            return ProcessResult {
-                started: true,
-                finished: false,
-                exit_code: None,
-                timed_out: false,
-                output_valid: false,
-                stdout: String::new(),
-                stderr: String::new(),
-                diagnostic: format!(
-                    "pipe reader startup failed: {error}; group termination: {group_error:?}"
-                ),
-            };
-        }
-    };
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break terminate_group(child.id()).map(|()| status),
-            Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
-                let group_result = terminate_group(child.id());
-                let _ = child.kill();
-                let status = child.wait();
-                break group_result.and(status);
-            }
-            Ok(None) => sleep(Duration::from_millis(10)),
-            Err(error) => {
-                let group_result = terminate_group(child.id());
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(group_result.err().unwrap_or(error));
-            }
-        }
-    };
-    #[cfg(windows)]
-    let status = status.and_then(|status| {
-        job.as_ref()
-            .ok_or_else(|| io::Error::other("process job missing"))?
-            .terminate()
-            .map(|()| status)
-    });
-    // Once the child is reaped, allow readers to drain buffered bytes but not
-    // wait forever for a descendant that inherited a pipe's write end.
-    stopped.store(true, Ordering::Release);
-    let stdout = stdout.recv_timeout(Duration::from_millis(500));
-    let stderr = stderr.recv_timeout(Duration::from_millis(500));
-    let output = status.and_then(|status| {
-        let stdout = stdout.map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))??;
-        let stderr = stderr.map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))??;
-        Ok((status, stdout, stderr))
-    });
-    let (status, (stdout, stdout_truncated), (stderr, stderr_truncated)) = match output {
-        Ok(output) => output,
-        Err(error) => {
-            return ProcessResult {
-                started: true,
-                finished: false,
-                exit_code: None,
-                timed_out,
-                output_valid: false,
-                stdout: String::new(),
-                stderr: String::new(),
-                diagnostic: error.to_string(),
-            };
-        }
-    };
-    let output_valid = output_path.map(is_nonempty_file).unwrap_or(true);
-    let exit_code = status.code();
-    let mut diagnostic = if timed_out {
-        "process exceeded its deadline".to_owned()
-    } else if !status.success() {
-        format!("process exited with code {:?}", exit_code)
-    } else if !output_valid {
-        "process completed without a non-empty output file".to_owned()
-    } else {
-        String::new()
-    };
-    if stdout_truncated || stderr_truncated {
-        if !diagnostic.is_empty() {
-            diagnostic.push_str("; ");
-        }
-        diagnostic.push_str("process output truncated to 1 MiB per stream");
-    }
-    ProcessResult {
-        started: true,
-        finished: true,
-        exit_code,
-        timed_out,
-        output_valid,
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        diagnostic,
-    }
+    cancellation: &crate::frame_cancel::Cancellation,
+) -> (ProcessResult, bool) {
+    run_command_inner(program, args, cwd, timeout_ms, output_path, cancellation, true)
 }
-#[cfg(unix)]
-fn terminate_group(id: u32) -> io::Result<()> {
-    extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    // Negative PID addresses only the child's group, before its leader is reaped.
-    // SAFETY: kill takes integer arguments and accesses no Rust memory.
-    if unsafe { kill(-(id as i32), 9) } == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(3) {
-        Ok(())
-    } else {
-        Err(error)
-    }
-}
-#[cfg(not(unix))]
-fn terminate_group(_id: u32) -> io::Result<()> {
-    Ok(())
-}
-#[cfg(unix)]
-fn nonblocking(pipe: &impl std::os::fd::AsRawFd) -> io::Result<()> {
-    extern "C" {
-        fn fcntl(fd: i32, command: i32, ...) -> i32;
-    }
-    #[cfg(target_os = "linux")]
-    const NONBLOCK: i32 = 0x800;
-    #[cfg(not(target_os = "linux"))]
-    const NONBLOCK: i32 = 0x4;
-    // Nonblocking reads let workers release pipe descriptors even if a
-    // descendant retains a writer after the supervised child is reaped.
-    // SAFETY: the pipe owns a valid descriptor and fcntl uses integer arguments.
-    let flags = unsafe { fcntl(pipe.as_raw_fd(), 3) };
-    if flags < 0 || unsafe { fcntl(pipe.as_raw_fd(), 4, flags | NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-#[cfg(not(unix))]
-fn nonblocking(_pipe: &impl Read) -> io::Result<()> {
-    Ok(())
-}
-type CapturedOutput = io::Result<(Vec<u8>, bool)>;
 
-fn start_reader(
-    mut pipe: impl Read + Send + 'static,
-    stopped: Arc<AtomicBool>,
-) -> io::Result<mpsc::Receiver<CapturedOutput>> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    thread::Builder::new().spawn(move || {
-        let result = (|| {
-            let mut captured = Vec::new();
-            let mut buffer = [0; 8192];
-            let mut truncated = false;
-            let mut cleanup_deadline = None;
-            loop {
-                if stopped.load(Ordering::Acquire) {
-                    let deadline = *cleanup_deadline
-                        .get_or_insert_with(|| Instant::now() + Duration::from_millis(200));
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                }
-                match pipe.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        let remaining = (1024 * 1024_usize).saturating_sub(captured.len());
-                        captured.extend_from_slice(&buffer[..count.min(remaining)]);
-                        truncated |= count > remaining;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        if stopped.load(Ordering::Acquire) {
-                            break;
-                        }
-                        sleep(Duration::from_millis(10));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok((captured, truncated))
-        })();
-        // If the supervisor has timed out, dropping the receiver is harmless.
-        let _ = sender.send(result);
-    })?;
-    Ok(receiver)
+fn run_command_inner(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout_ms: u64,
+    output_path: Option<&Path>,
+    cancellation: &crate::frame_cancel::Cancellation,
+    contain_tree: bool,
+) -> (ProcessResult, bool) {
+    let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout_ms)) else {
+        return (crate::frame_process::failure("process deadline is out of range"), true);
+    };
+    let mut result = crate::frame_process::run_generic(
+        Path::new(program),
+        args,
+        cwd,
+        deadline,
+        cancellation,
+        contain_tree,
+    );
+    let mut cleanup_confirmed = !result.started || (contain_tree && result.finished);
+    if contain_tree && !result.started && !cancellation.is_cancelled() {
+        // A rejected pre-exec containment filter must not prevent normal
+        // execution. Without it descendants can escape the process group, so
+        // the image owner must retain outputs on every unsuccessful path.
+        let containment_error = result.diagnostic;
+        result = crate::frame_process::run_generic(
+            Path::new(program), args, cwd, deadline, cancellation, false,
+        );
+        cleanup_confirmed = !result.started;
+        if !result.started && !containment_error.is_empty() {
+            result.diagnostic.push_str(&format!("; contained start also failed: {containment_error}"));
+        }
+    }
+    if result.started && result.finished && !cancellation.is_cancelled() {
+        result.output_valid = output_path
+            .map(|path| std::fs::metadata(path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false))
+            .unwrap_or(true);
+    }
+    if result.started && result.finished && !result.timed_out && result.exit_code == Some(0)
+        && !result.output_valid && result.diagnostic.is_empty()
+    {
+        result.diagnostic = "process completed without a non-empty output file".to_owned();
+    }
+    (result, cleanup_confirmed)
 }
-fn is_nonempty_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.len() > 0)
-        .unwrap_or(false)
+mod image_job;
+pub(crate) use image_job::run_image_job_cancellable;
+
+pub fn run_image_job(
+    program: &str,
+    cwd: &Path,
+    stages: &[crate::protocol::ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+) -> ProcessResult {
+    run_image_job_cancellable(
+        program, cwd, stages, timeout_ms, retry_count,
+        &crate::frame_cancel::Cancellation::local(),
+    )
 }
 #[cfg(test)]
 mod tests {

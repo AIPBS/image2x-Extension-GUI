@@ -1,0 +1,370 @@
+//! Segmented Real-engine video stages with private legacy-cache recovery.
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use serde_json::Value;
+use crate::frame_cancel::Cancellation;
+use crate::video_media::VideoMediaRequest;
+use crate::video_real_job::Request;
+use crate::video_real_copy::copy_frames;
+use crate::video_segment_scale::{RecoveryEvidence, Segment, Stages};
+pub(crate) struct Job<'a> {
+    pub application: &'a Path,
+    pub id: &'a str,
+    pub request: &'a Request,
+    pub source: &'a Path,
+    pub work: &'a Path,
+    pub cancellation: &'a Cancellation,
+    pub gpu: Option<&'a crate::srmd_gpu::Lease>,
+    pub group: Option<&'a (crate::video_scale::Device, String)>,
+    pub progress: &'a crate::video_job_progress::Lease,
+    pub source_digest: Option<&'a str>, pub cache_identity: &'a str,
+    pub source_snapshot: &'a Path,
+    pub source_stamp: crate::video_real_identity::SourceStamp,
+    pub deadline: Instant, pub prepared: &'a Value,
+    pub width: u32, pub height: u32,
+    pub fps: &'a str, pub requested_scale: u32, pub target: Option<(u32, u32)>,
+}
+fn text(path: &Path) -> Result<String, String> {
+    path.to_str().map(str::to_owned).ok_or_else(|| "video path is not UTF-8".into())
+}
+fn names(folder: &Path) -> Result<Vec<OsString>, String> {
+    if !fs::symlink_metadata(folder).map_err(|e| format!("video frame folder: {e}"))?.file_type().is_dir() {
+        return Err("video frame folder is not an owned directory".into());
+    }
+    let mut result = Vec::new();
+    for entry in fs::read_dir(folder).map_err(|e| format!("video frame folder: {e}"))? {
+        let entry = entry.map_err(|e| format!("video frame folder: {e}"))?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_file()
+            && entry.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        {
+            result.push(entry.file_name());
+        }
+    }
+    result.sort();
+    Ok(result)
+}
+fn ini_value<'a>(map: &'a crate::qt_ini::IniMap, key: &str) -> Result<&'a str, String> {
+    match map.get(key) {
+        Some(crate::qt_ini::IniValue::String(value)) => Ok(value),
+        _ => Err(format!("missing video checkpoint field: {key}")),
+    }
+}
+struct VideoStages<'a> {
+    job: Job<'a>,
+    input: String,
+    audio: Option<String>,
+    digits: u32,
+    checkpoint: PathBuf,
+    video_duration: u32,
+    actual_scale: u32,
+    outcome: Option<Value>,
+    legacy_unproven: Option<String>,
+    recovery_notice: Option<String>,
+    retain_recovery: bool,
+}
+impl VideoStages<'_> {
+    fn media(&self, request: VideoMediaRequest) -> Result<Value, String> {
+        crate::video_media::run_scoped(&request, self.job.deadline, self.job.cancellation)
+    }
+    fn options(&self, actual: u32) -> Result<Vec<String>, String> {
+        let request = self.job.request;
+        let (width, height) = self.job.target.unwrap_or((
+            self.job.width.checked_mul(self.job.requested_scale).ok_or("video width overflow")?,
+            self.job.height.checked_mul(self.job.requested_scale).ok_or("video height overflow")?,
+        ));
+        let plan = crate::video_policy::run(&crate::video_policy::VideoPolicy::Output {
+            width: i32::try_from(self.job.width.checked_mul(actual).ok_or("video width overflow")?).map_err(|_| "video width overflow")?,
+            height: i32::try_from(self.job.height.checked_mul(actual).ok_or("video height overflow")?).map_err(|_| "video height overflow")?,
+            fps: self.job.fps.into(), interpolation_multiple: None, bitrate_kbps: request.bitrate_kbps,
+            custom_resolution: self.job.target.is_some(), custom_width: i32::try_from(width).map_err(|_| "video width overflow")?,
+            custom_height: i32::try_from(height).map_err(|_| "video height overflow")?,
+            overscaled: actual != self.job.requested_scale,
+            source_width: i32::try_from(self.job.width).map_err(|_| "video width overflow")?,
+            source_height: i32::try_from(self.job.height).map_err(|_| "video height overflow")?,
+            scale: i32::try_from(self.job.requested_scale).map_err(|_| "video scale overflow")?,
+            aspect: request.aspect.clone(),
+        })?;
+        let mut options = plan["options"].as_array().ok_or("video options unavailable")?.iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or("invalid video option"))
+            .collect::<Result<Vec<_>, _>>()?;
+        options.extend(request.options.iter().cloned());
+        Ok(options)
+    }
+}
+impl Stages for VideoStages<'_> {
+    fn validate_resume(&mut self, _config: &crate::qt_ini::IniMap) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn independent_identity(&mut self) -> Result<String, String> {
+        crate::video_real_identity::cache_identity(&self.job)
+    }
+    fn independent_cache(&mut self, original: &Path, checkpoint: &Path) -> Result<(), String> {
+        self.recovery_notice = Some(format!("Existing video cache retained at {}; new checkpoint at {}",
+            original.display(), checkpoint.display()));
+        Ok(())
+    }
+    fn extract(&mut self, segment: &Segment, output: &Path) -> Result<(), String> {
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
+        self.job.progress.segment_context(segment.start as u32, segment.duration as u32, self.video_duration)?;
+        self.job.progress.segment(segment.start as u32, segment.duration as u32, self.video_duration, false)?;
+        crate::video_real_reserve::prepare_frames(output)?;
+        self.media(VideoMediaRequest::ExtractFrames {
+            input_path: self.input.clone(), output_directory: text(output)?, fps: self.job.fps.into(),
+            digits: self.digits, start_seconds: Some(segment.start as u32),
+            duration_seconds: Some(segment.duration as u32), timeout_ms: self.job.request.timeout_ms,
+        })?;
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)
+    }
+    fn prepare_scale(&mut self, segment: &Segment, input: &Path,
+        scaled_cache: Option<&Path>, frame_names: &[OsString]) -> Result<crate::video_scale::EngineRequest, String> {
+        self.job.progress.segment_context(segment.start as u32, segment.duration as u32, self.video_duration)?;
+        let root = self.job.work.join(format!("engine-segment-{}", segment.start));
+        fs::create_dir(&root).map_err(|e| format!("reserve video engine workspace: {e}"))?;
+        let staged = root.join("input");
+        fs::create_dir(&staged).map_err(|e| format!("reserve video engine frames: {e}"))?;
+        for name in frame_names {
+            let original = input.join(name);
+            let source = if original.is_file() { input } else { scaled_cache.ok_or("missing video recovery cache")? };
+            copy_frames(source, &staged, std::slice::from_ref(name), self.job.cancellation, self.job.deadline)?;
+        }
+        Ok(crate::video_scale::EngineRequest {
+            id: self.job.id.into(), engine: self.job.request.engine.clone(), input: staged,
+            workspace: root, expected_frames: frame_names.len(), scale: self.job.requested_scale,
+            denoise: self.job.request.denoise, model: self.job.request.settings.model.clone(),
+            tta: self.job.request.settings.tta, always_use_2x: self.job.request.settings.always_use_2x,
+            threads: Some(self.job.group.map_or_else(|| self.job.request.settings.threads.clone(), |(_, threads)| threads.clone())),
+            retry_count: self.job.request.retry_count,
+            force_retry_count: 0,
+        })
+    }
+    fn recovery_evidence(&mut self, segment: &Segment, input: &Path,
+        scaled: &Path, expected: &[OsString]) -> Result<RecoveryEvidence, String> {
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
+        self.job.progress.segment_context(segment.start as u32, segment.duration as u32, self.video_duration)?;
+        if let Some(reason) = self.legacy_unproven.take() {
+            return Ok(RecoveryEvidence::Unproven(reason));
+        }
+        let evidence = crate::video_real_evidence::inspect(&crate::video_real_evidence::Context {
+            input: &self.input, source: self.job.source, workspace: self.job.work,
+            checkpoint: &self.checkpoint, fps: self.job.fps, digits: self.digits,
+            timeout_ms: self.job.request.timeout_ms, duration: self.video_duration as i32,
+            segment_duration: self.job.request.segment_duration, width: self.job.width,
+            height: self.job.height, deadline: self.job.deadline, cancel: self.job.cancellation,
+        }, segment, input, scaled, expected)?;
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
+        Ok(evidence)
+    }
+    fn extract_fresh(&mut self, segment: &Segment, _reason: &str) -> Result<crate::video_scale::EngineRequest, String> {
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
+        self.job.progress.segment_context(segment.start as u32, segment.duration as u32, self.video_duration)?;
+        self.retain_recovery = true;
+        self.legacy_unproven = None;
+        let fresh = self.job.work.join(format!("fresh-{}", segment.start));
+        fs::create_dir(&fresh).map_err(|e| format!("fresh video frames: {e}"))?;
+        self.media(VideoMediaRequest::ExtractFrames {
+            input_path: self.input.clone(), output_directory: text(&fresh)?, fps: self.job.fps.into(),
+            digits: self.digits, start_seconds: Some(segment.start as u32),
+            duration_seconds: Some(segment.duration as u32), timeout_ms: self.job.request.timeout_ms,
+        })?;
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
+        let extracted = names(&fresh)?;
+        if extracted.is_empty() { return Err("video segment has no extracted frames".into()); }
+        self.prepare_scale(segment, &fresh, None, &extracted)
+    }
+    fn select_device(&mut self, pass: usize) -> Result<crate::video_scale::Device, String> {
+        if let Some((device, _)) = self.job.group {
+            Ok(crate::video_scale::Device { gpu: device.gpu.clone(), tile: device.tile.clone() })
+        } else if let Some(lease) = self.job.gpu {
+            let timeout = u64::try_from(self.job.deadline.saturating_duration_since(Instant::now()).as_millis())
+                .unwrap_or(u64::MAX).min(60_000);
+            let (gpu, tile) = lease.request(pass, self.job.cancellation, timeout)?;
+            Ok(crate::video_scale::Device { gpu: Some(gpu), tile: Some(tile) })
+        } else {
+            Ok(crate::video_scale::Device { gpu: self.job.request.settings.gpu.clone(),
+                tile: Some(self.job.request.settings.tile.to_string()) })
+        }
+    }
+    fn progress(&mut self, pass: usize, passes: usize, attempt: u64, source: &Path, output: &Path, complete: bool) -> Result<(), String> {
+        self.job.progress.scale_pass(pass, passes, attempt, output, names(source)?.len() as u64, complete)
+    }
+    fn publish_frames(&mut self, _segment: &Segment, result: &crate::video_scale::EngineResult, output: &Path) -> Result<(), String> {
+        crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
+        self.actual_scale = result.scale;
+        if output.exists() {
+            crate::video_real_reserve::retain_directory(output, output.parent().and_then(Path::parent)
+                .ok_or("video cache parent missing")?)?;
+        }
+        let entries = names(&result.frames)?;
+        copy_frames(&result.frames, output, &entries, self.job.cancellation, self.job.deadline)?;
+        Ok(())
+    }
+    fn assemble_clip(&mut self, segment: &Segment, frames: &Path, clip: &Path) -> Result<(), String> {
+        self.actual_scale = crate::video_real_clip::frame_scale(frames, self.job.width, self.job.height)?;
+        let warning = crate::video_real_clip::assemble(crate::video_real_clip::Clip {
+            job: &self.job, segment, frames, output: clip, digits: self.digits,
+            video_duration: self.video_duration, options: self.options(self.actual_scale)?,
+        })?;
+        if let Some(warning) = warning {
+            self.recovery_notice = Some(match self.recovery_notice.take() {
+                Some(previous) => format!("{previous}\n{warning}"),
+                None => warning,
+            });
+        }
+        Ok(())
+    }
+    fn assemble_final(&mut self, clips: &[PathBuf]) -> Result<(), String> {
+        self.job.progress.stage("fingerprinting")?;
+        crate::video_real_identity::unchanged(self.job.source, self.job.source_snapshot, self.job.source_stamp,
+            self.job.deadline, self.job.cancellation)?;
+        let request = self.job.request;
+        let dimensions = self.job.target.map_or_else(|| format!("{}x", request.requested_scale),
+            |(w, h)| format!("{w}x{h}"));
+        let finish = &request.finish;
+        let assembly = crate::video_assembly::Assembly {
+            source: text(self.job.source)?, source_snapshot: Some(text(self.job.source_snapshot)?), dimensions,
+            denoise: if request.engine == "realsr-ncnn-vulkan" { None } else { Some(request.denoise) },
+            input: crate::video_assembly::Input::Clips {
+                clips: clips.iter().map(|p| text(p)).collect::<Result<Vec<_>, _>>()?,
+            },
+            audio_path: self.audio.clone(), denoise_level: request.audio_denoise,
+            options: self.options(self.actual_scale)?, timeout_ms: request.timeout_ms,
+            keep_cache: request.keep_cache, delete_original: finish.delete_original,
+            replace_original: finish.replace_original, trash_original: finish.trash_original,
+            trash_replaced: finish.trash_replaced, output_directory: finish.output_directory.clone(),
+            keep_name: finish.keep_name, keep_parent: finish.keep_parent, overwrite: finish.overwrite,
+        };
+        self.job.progress.stage("assembling")?;
+        self.outcome = Some(crate::video_assembly::run_scoped(self.job.id, &assembly,
+            self.job.deadline, self.job.cancellation)?);
+        Ok(())
+    }
+}
+/// Copy compatible legacy state into an owned workspace before advancing it.
+pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
+    let duration = plan["duration_seconds"].as_i64().and_then(|n| i32::try_from(n).ok())
+        .filter(|n| *n > 0).ok_or("video duration is unavailable for segmentation")?;
+    let artifacts = &job.prepared["prepared"];
+    let input = artifacts["input_path"].as_str().ok_or("prepared video is unavailable")?.to_owned();
+    let digits = artifacts["digits"].as_u64().and_then(|n| u32::try_from(n).ok())
+        .ok_or("video frame digits are unavailable")?;
+    let audio = artifacts["audio_path"].as_str().map(str::to_owned);
+    let old_config = Path::new(plan["names"]["config"].as_str().ok_or("legacy video configuration missing")?);
+    let target = job.target;
+    let original_settings = crate::video_progress::VideoConfig {
+        path: text(old_config)?, scale_ratio: i32::try_from(job.requested_scale).map_err(|_| "invalid video scale")?,
+        denoise_level: job.request.denoise, custom_enabled: target.is_some(),
+        custom_width: target.map_or(0, |(w, _)| w as i32), custom_height: target.map_or(0, |(_, h)| h as i32),
+        engine: job.request.engine.clone(), segmented: true, clips_path: String::new(),
+        clips_name: "clips".into(), interpolation: false, fps_multiple: 0,
+    };
+    let original = crate::video_segment_scale::Request {
+        config: original_settings, duration, segment_duration: job.request.segment_duration,
+        split_frames: PathBuf::from(plan["names"]["split"].as_str().ok_or("legacy video frames missing")?),
+        scaled_frames: PathBuf::from(plan["names"]["scaled"].as_str().ok_or("legacy scaled frames missing")?),
+    };
+    let segment_request = crate::video_alternate_cache::select(&original, &crate::video_real_identity::cache_identity(&job)?)?;
+    let config = PathBuf::from(&segment_request.config.path);
+    let mut reservation = crate::video_real_reserve::Lease::acquire(&config)?;
+    let split = segment_request.split_frames.clone();
+    let scaled = segment_request.scaled_frames.clone();
+    let clips = PathBuf::from(&segment_request.config.clips_path);
+    let existing = config.exists();
+    if !existing {
+        fs::create_dir(&split).map_err(|e| format!("reserve video segment frames: {e}"))?;
+        fs::create_dir(&clips).map_err(|e| format!("reserve video segment clips: {e}"))?;
+        crate::video_progress::initialize(&segment_request.config)?;
+    }
+    let source_time = fs::metadata(job.source).and_then(|m| m.modified())
+        .map_err(|e| format!("video source timestamp: {e}"))?;
+    let cache_proven = plan["cache"].as_str() == Some("matching_legacy_configuration")
+        && fs::symlink_metadata(old_config).ok().is_some_and(|m|
+            m.file_type().is_file() && m.modified().is_ok_and(|time| time >= source_time))
+        && plan["checkpoint"]["last_clip"].as_i64().and_then(|n| i32::try_from(n).ok())
+            .is_some_and(|last| crate::video_real_legacy::clips_reusable(old_config, job.source, source_time, last));
+    let mut legacy_unproven = None;
+    if cache_proven && !existing {
+        let checkpoint = &plan["checkpoint"];
+        let last = checkpoint["last_clip"].as_i64().and_then(|n| i32::try_from(n).ok())
+            .ok_or("invalid legacy video clip checkpoint")?;
+        let stage = checkpoint["stage"].as_str().ok_or("invalid legacy video stage")?;
+        let old_split = Path::new(plan["names"]["split"].as_str().ok_or("legacy video frames missing")?);
+        let old_scaled = Path::new(plan["names"]["scaled"].as_str().ok_or("legacy scaled frames missing")?);
+        if stage == "scale" || stage == "assemble" {
+            let originals = if old_split.exists() {
+                match names(old_split) {
+                    Ok(names) => names,
+                    Err(error) => { legacy_unproven = Some(format!("legacy frame folder is unproven: {error}")); Vec::new() }
+                }
+            } else { Vec::new() };
+            for name in &originals {
+                if fs::metadata(old_split.join(name)).and_then(|m| m.modified()).map_err(|e| e.to_string())? < source_time {
+                    legacy_unproven = Some("legacy video frame predates the source".to_owned());
+                }
+            }
+            copy_frames(old_split, &split, &originals, job.cancellation, job.deadline)?;
+            if old_scaled.is_dir() {
+                let scaled_names = match names(old_scaled) {
+                    Ok(names) => names,
+                    Err(error) => { legacy_unproven = Some(format!("legacy scaled folder is unproven: {error}")); Vec::new() }
+                };
+                for name in &scaled_names {
+                    if fs::metadata(old_scaled.join(name)).and_then(|m| m.modified()).map_err(|e| e.to_string())? < source_time {
+                        legacy_unproven = Some("legacy scaled frame predates the source".to_owned());
+                    }
+                }
+                copy_frames(old_scaled, &scaled, &scaled_names, job.cancellation, job.deadline)?;
+            }
+        }
+        if last >= 0 {
+            let map = crate::qt_ini::parse(&fs::read(old_config).map_err(|e| e.to_string())?, true)
+                .map_err(|e| format!("legacy video configuration: {e}"))?;
+            let old_clips = fs::canonicalize(ini_value(&map, "VideoConfiguration/VideoClipsFolderPath")?)
+                .map_err(|e| format!("legacy video clips: {e}"))?;
+            let source_parent = job.source.parent().ok_or("video source directory missing")?;
+            if old_clips.parent() != Some(source_parent) {
+                return Err("legacy video clip ownership is unconfirmed; cache retained".into());
+            }
+            for number in 0..=last {
+                let name = OsString::from(format!("{number}.mp4"));
+                copy_frames(&old_clips, &clips, std::slice::from_ref(&name), job.cancellation, job.deadline)?;
+            }
+        }
+        let progress = crate::video_progress::Progress {
+            path: text(&config)?,
+            start_time: checkpoint["start_time"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid legacy video time")?,
+            split_complete: checkpoint["split_complete"].as_bool().ok_or("invalid legacy video checkpoint")?,
+            scale_complete: checkpoint["scale_complete"].as_bool().ok_or("invalid legacy video checkpoint")?,
+            old_segment_duration: checkpoint["old_duration"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid legacy video duration")?,
+            last_video_clip: last,
+        };
+        crate::video_progress::write(&progress)?;
+    }
+    let application = job.application;
+    let deadline = job.deadline;
+    let cancellation = job.cancellation;
+    let mut stages = VideoStages {
+        actual_scale: job.requested_scale, job, input, audio, digits, checkpoint: config.clone(),
+        video_duration: duration as u32, outcome: None,
+        legacy_unproven, retain_recovery: false, recovery_notice: old_config.exists().then(|| format!(
+            "Legacy video cache retained at {}", old_config.display())),
+    };
+    if let Err(error) = crate::video_segment_scale::run(application, &segment_request, deadline, cancellation, &mut stages) {
+        return Err(crate::video_real_identity::retain_failed(error, &config, old_config,
+            stages.job.source, stages.job.source_stamp, stages.job.source_digest.is_some(), &mut reservation));
+    }
+    let mut outcome = stages.outcome.take().ok_or("video segment assembly returned no outcome")?;
+    outcome["actual_scale"] = serde_json::json!(stages.actual_scale);
+    outcome["audio_warning"] = stages.job.prepared["prepared"]["audio_warning"].clone();
+    outcome["recovery_notice"] = serde_json::json!(stages.recovery_notice);
+    let cache = config.parent().ok_or("video cache directory missing")?;
+    let completed = matches!(outcome["status"].as_str(), Some("Finished" | "Finished, original file deleted"));
+    if !completed || stages.job.request.keep_cache || stages.retain_recovery
+        || !crate::video_real_reserve::cleanup_owned_cache(cache)
+            .map_err(|e| format!("video published; cache retained at {}: {e}", cache.display()))?
+    {
+        outcome["cache_path"] = serde_json::json!(text(cache)?);
+    }
+    Ok(outcome)
+}

@@ -360,9 +360,7 @@ void MainWindow::startComponentDownload(ComponentDownloadMode mode)
     componentDownloadMode = mode;
     if (componentDownloadProgress != nullptr)
     {
-        const int maximum = mode == ComponentDownloadMode::DistributableAndNonFree ? 11
-            : mode == ComponentDownloadMode::Distributable ? 10 : 1;
-        componentDownloadProgress->setRange(0, maximum);
+        componentDownloadProgress->setRange(0, 0);
         componentDownloadProgress->setValue(0);
     }
     startComponentPhase(mode == ComponentDownloadMode::NonFree);
@@ -398,9 +396,10 @@ void MainWindow::startComponentPhase(bool proprietary)
     QTimer *poller = new QTimer(this);
     poller->setInterval(250);
     const auto lastReply = QSharedPointer<QElapsedTimer>::create();
+    const auto statusTimeout = QSharedPointer<int>::create(30000);
     lastReply->start();
-    connect(poller, &QTimer::timeout, this, [this, poller, pollId, jobId, lastReply] {
-        if (lastReply->elapsed() > 30000)
+    connect(poller, &QTimer::timeout, this, [this, poller, pollId, jobId, lastReply, statusTimeout] {
+        if (lastReply->elapsed() > *statusTimeout)
         {
             poller->stop();
             poller->deleteLater();
@@ -412,7 +411,7 @@ void MainWindow::startComponentPhase(bool proprietary)
                                         {QStringLiteral("id"), pollId},
                                         {QStringLiteral("job_id"), jobId}});
     });
-    connect(backendClient, &BackendClient::eventReceived, poller, [this, poller, startId, pollId, lastReply](const QJsonObject &response) {
+    connect(backendClient, &BackendClient::eventReceived, poller, [this, poller, startId, pollId, lastReply, statusTimeout](const QJsonObject &response) {
         if (!componentDownloadRunning) return;
         const QString id = response.value(QStringLiteral("id")).toString();
         if (id != startId && id != pollId) return;
@@ -424,20 +423,23 @@ void MainWindow::startComponentPhase(bool proprietary)
             finishComponentDownload(false, error);
             return;
         }
+        const QJsonObject status = response.value(QStringLiteral("data")).toObject();
+        const int interval = status.value(QStringLiteral("poll_after_ms")).toInt();
+        const int timeout = status.value(QStringLiteral("status_timeout_ms")).toInt();
+        if (interval > 0) poller->setInterval(interval);
+        if (timeout > 0) *statusTimeout = timeout;
         if (id == startId)
         {
             return;
         }
-        const QJsonObject status = response.value(QStringLiteral("data")).toObject();
-        const QString phase = status.value(QStringLiteral("phase")).toString();
-        if (componentDownloadStatus != nullptr && !phase.isEmpty())
-            componentDownloadStatus->setText(phase == QStringLiteral("non-free")
-                ? tr("Downloading proprietary W2xEX models...")
-                : tr("Downloading distributable engines and public models..."));
+        const QString statusText = status.value(QStringLiteral("status_text")).toString();
+        if (componentDownloadStatus != nullptr && !statusText.isEmpty())
+            componentDownloadStatus->setText(statusText);
         const int total = status.value(QStringLiteral("total")).toInt();
-        if (componentDownloadProgress != nullptr && total > 0)
-            componentDownloadProgress->setValue(qRound(status.value(QStringLiteral("done")).toInt()
-                * componentDownloadProgress->maximum() / static_cast<double>(total)));
+        if (componentDownloadProgress != nullptr && total > 0) {
+            componentDownloadProgress->setRange(0, total);
+            componentDownloadProgress->setValue(status.value(QStringLiteral("done")).toInt());
+        }
         for (const QJsonValue &line : status.value(QStringLiteral("lines")).toArray())
             if (!line.toString().trimmed().isEmpty()) emit Send_TextBrowser_NewMessage(line.toString().trimmed());
         if (status.value(QStringLiteral("finished")).toBool())
@@ -510,10 +512,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
     const QString appDataDirectory = QStandardPaths::writableLocation(
         QStandardPaths::AppLocalDataLocation);
     const QString testDirectory = QDir(appDataDirectory).filePath("Compatibility_Test");
-    const auto reportUnavailable = [&](const QString &name, bool &compatible, const QString &advice) {
-        compatible = false;
-        emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(name, advice));
-    };
     const QMap<QString, QPair<bool *, bool *>> results = {
         {QStringLiteral("waifu"), {&isCompatible_Waifu2x_NCNN_Vulkan_NEW, &isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU}},
         {QStringLiteral("realsr"), {&isCompatible_Realsr_NCNN_Vulkan, &isCompatible_Realsr_NCNN_Vulkan_CPU}},
@@ -543,8 +541,12 @@ int MainWindow::Waifu2x_Compatibility_Test()
         previous.insert(utility.second, *utility.second);
         *utility.second = false;
     }
-    QMap<QString, QPair<bool, bool>> proprietaryResults;
-    QMap<QString, QString> utilityGuidance;
+    QMap<QString, QJsonObject> proprietaryResults;
+    QJsonArray unsupportedOptions;
+    QStringList summaryLines;
+    QStringList resultLines;
+    bool showGpuSupport = false;
+    bool autoWaifu = false;
     const QString suiteId = QString::number(QRandomGenerator::global()->generate64());
     const QJsonObject started = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("compatibility_suite_start")},
@@ -572,6 +574,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
             break;
         }
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        showGpuSupport = data.value(QStringLiteral("show_gpu_support")).toBool();
+        autoWaifu = data.value(QStringLiteral("auto_waifu")).toBool();
         const int done = data.value(QStringLiteral("done")).toInt();
         const int total = data.value(QStringLiteral("total")).toInt();
         QMetaObject::invokeMethod(this, [this, done, total]() {
@@ -594,37 +598,34 @@ int MainWindow::Waifu2x_Compatibility_Test()
                 const auto utility = utilities.value(key);
                 *utility.second = event.value(QStringLiteral("passed")).toBool();
                 QString diagnostic = event.value(QStringLiteral("diagnostic")).toString();
-                utilityGuidance.insert(key, event.value(QStringLiteral("guidance")).toString());
-                if (!*utility.second && diagnostic.isEmpty()) diagnostic = utilityGuidance.value(key);
                 emit Send_TextBrowser_NewMessage(tr("Compatible with %1: %2. %3").arg(
                     utility.first, *utility.second ? tr("Yes") : tr("No"), diagnostic));
             } else if (kind == QStringLiteral("engine")) {
                 const QString name = event.value(QStringLiteral("name")).toString();
                 const QJsonObject result = event.value(QStringLiteral("result")).toObject();
-                const QJsonObject gpuResult = result.value(QStringLiteral("gpu")).toObject();
-                const QJsonObject cpuResult = result.value(QStringLiteral("cpu")).toObject();
-                const bool gpu = gpuResult.value(QStringLiteral("passed")).toBool();
-                const bool cpu = cpuResult.value(QStringLiteral("passed")).toBool();
-                const auto report = [&](const QJsonObject &check, const QString &device) {
-                    QString diagnostic = check.value(QStringLiteral("diagnostic")).toString();
-                    const QString deviceName = check.value(QStringLiteral("device_name")).toString();
-                    if (device == QStringLiteral("GPU") && !check.value(QStringLiteral("device_accepted")).toBool() && !deviceName.isEmpty())
-                        diagnostic = tr("Vulkan selected the software renderer '%1'. Install the hardware Vulkan driver for this machine with the system package manager, then run the test again.").arg(deviceName);
-                    emit Send_TextBrowser_NewMessage(tr("Compatible with %1 (%2): %3. %4").arg(name, device,
-                        check.value(QStringLiteral("passed")).toBool() ? tr("Yes") : tr("No"), diagnostic));
-                };
-                report(gpuResult, QStringLiteral("GPU"));
-                if (!cpuResult.isEmpty()) report(cpuResult, QStringLiteral("CPU"));
-                if (event.value(QStringLiteral("proprietary")).toBool()) {
-                    proprietaryResults.insert(name, qMakePair(gpu, cpu));
-                } else if (results.contains(key)) {
+                const bool gpu = result.value(QStringLiteral("gpu_passed")).toBool();
+                const bool cpu = result.value(QStringLiteral("cpu_passed")).toBool();
+                emit Send_TextBrowser_NewMessage(tr("Compatible with %1 (GPU): %2. %3").arg(
+                    name, gpu ? tr("Yes") : tr("No"), result.value(QStringLiteral("gpu_diagnostic")).toString()));
+                if (result.value(QStringLiteral("cpu_tested")).toBool())
+                    emit Send_TextBrowser_NewMessage(tr("Compatible with %1 (CPU): %2. %3").arg(
+                        name, cpu ? tr("Yes") : tr("No"), result.value(QStringLiteral("cpu_diagnostic")).toString()));
+                if (event.value(QStringLiteral("proprietary")).toBool())
+                    proprietaryResults.insert(name, result);
+                else if (results.contains(key)) {
                     *results.value(key).first = gpu;
                     *results.value(key).second = cpu;
                 }
+            } else if (kind == QStringLiteral("unsupported")) {
+                unsupportedOptions = event.value(QStringLiteral("options")).toArray();
             }
         }
         running = data.value(QStringLiteral("running")).toBool();
         if (running) QThread::msleep(data.value(QStringLiteral("poll_after_ms")).toInt(150));
+        else {
+            for (const QJsonValue &line : data.value(QStringLiteral("summary")).toArray()) summaryLines.append(line.toString());
+            for (const QJsonValue &line : data.value(QStringLiteral("details")).toArray()) resultLines.append(line.toString());
+        }
     }
     if (!suiteSucceeded)
     {
@@ -644,98 +645,39 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }, Qt::QueuedConnection);
         return 1;
     }
-    compatibilityUtilityGuidance = utilityGuidance;
+    compatibilityResultLines = resultLines;
+    compatibilityShowGpuSupport = showGpuSupport;
+    compatibilityAutoWaifu = autoWaifu;
     QMetaObject::invokeMethod(this, [this, proprietaryResults] {
         for (auto it = proprietaryResults.cbegin(); it != proprietaryResults.cend(); ++it) {
             QCheckBox *checkbox = proprietaryCompatibilityCheckboxes.value(it.key(), nullptr);
             if (!checkbox) continue;
-            const bool gpu = it.value().first, cpu = it.value().second;
-            checkbox->setChecked(gpu || cpu);
+            const QJsonObject result = it.value();
+            checkbox->setChecked(result.value(QStringLiteral("gpu_passed")).toBool()
+                                 || result.value(QStringLiteral("cpu_passed")).toBool());
             checkbox->setToolTip(tr("GPU: %1; CPU fallback: %2").arg(
-                gpu ? tr("pass") : tr("fail"), gpu ? tr("not tested") : cpu ? tr("pass") : tr("fail")));
+                result.value(QStringLiteral("gpu_state")).toString(),
+                result.value(QStringLiteral("cpu_state")).toString()));
         }
     }, Qt::QueuedConnection);
-    reportUnavailable("waifu2x-ncnn-vulkan (FP16)", isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P, tr("No separate Linux runtime is bundled; use the Latest option."));
-    reportUnavailable("waifu2x-ncnn-vulkan (legacy)", isCompatible_Waifu2x_NCNN_Vulkan_OLD, tr("No separate Linux runtime is bundled; use the Latest option."));
-    reportUnavailable("SRMD-CUDA", isCompatible_SRMD_CUDA, tr("This requires an upstream CUDA runtime; it is not an apt package."));
-    reportUnavailable("waifu2x-converter", isCompatible_Waifu2x_Converter, tr("No Linux runtime is bundled for this option."));
-    reportUnavailable("Anime4K (CPU)", isCompatible_Anime4k_CPU, tr("No Linux runtime is bundled for this option."));
-    reportUnavailable("Anime4K (GPU)", isCompatible_Anime4k_GPU, tr("No Linux runtime is bundled for this option."));
-    reportUnavailable("waifu2x-caffe (CPU)", isCompatible_Waifu2x_Caffe_CPU, tr("No Linux runtime is bundled for this option."));
-    reportUnavailable("waifu2x-caffe (GPU)", isCompatible_Waifu2x_Caffe_GPU, tr("No Linux runtime is bundled for this option."));
-    reportUnavailable("waifu2x-caffe (cuDNN)", isCompatible_Waifu2x_Caffe_cuDNN, tr("No Linux runtime is bundled for this option."));
-    reportUnavailable("RTX Super Resolution", isCompatible_RTXSuperRes, tr("This requires NVIDIA driver support; it is not an app package."));
-    reportUnavailable("NVIDIA Maxine", isCompatible_NvidiaMaxine, tr("This requires the NVIDIA Video Effects SDK; it is not an apt package."));
-
-    emit Send_TextBrowser_NewMessage(tr("Compatibility test results summary:"));
-    const auto reportSummary = [&](const QString &name, bool compatible) {
-        emit Send_TextBrowser_NewMessage(
-            tr("%1: %2").arg(name, compatible ? tr("Yes") : tr("No")));
+    const QMap<QString, bool *> unsupportedTargets = {
+        {"waifu_fp16", &isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P},
+        {"waifu_old", &isCompatible_Waifu2x_NCNN_Vulkan_OLD},
+        {"srmd_cuda", &isCompatible_SRMD_CUDA}, {"converter", &isCompatible_Waifu2x_Converter},
+        {"anime_cpu", &isCompatible_Anime4k_CPU}, {"anime_gpu", &isCompatible_Anime4k_GPU},
+        {"caffe_cpu", &isCompatible_Waifu2x_Caffe_CPU}, {"caffe_gpu", &isCompatible_Waifu2x_Caffe_GPU},
+        {"caffe_cudnn", &isCompatible_Waifu2x_Caffe_cuDNN}, {"rtx", &isCompatible_RTXSuperRes},
+        {"maxine", &isCompatible_NvidiaMaxine}
     };
-    reportSummary("waifu2x-ncnn-vulkan (Latest)", isCompatible_Waifu2x_NCNN_Vulkan_NEW);
-    reportSummary("waifu2x-ncnn-vulkan (Latest, CPU)", isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU);
-    reportSummary("waifu2x-ncnn-vulkan (FP16)", isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P);
-    reportSummary("waifu2x-ncnn-vulkan (Legacy)", isCompatible_Waifu2x_NCNN_Vulkan_OLD);
-    reportSummary("SRMD-NCNN-Vulkan", isCompatible_SRMD_NCNN_Vulkan);
-    reportSummary("SRMD-NCNN-Vulkan (CPU)", isCompatible_SRMD_NCNN_Vulkan_CPU);
-    reportSummary("waifu2x-converter", isCompatible_Waifu2x_Converter);
-    reportSummary("Anime4K (CPU)", isCompatible_Anime4k_CPU);
-    reportSummary("Anime4K (GPU)", isCompatible_Anime4k_GPU);
-    reportSummary("FFmpeg", isCompatible_FFmpeg);
-    reportSummary("FFprobe", isCompatible_FFprobe);
-    reportSummary("ImageMagick", isCompatible_ImageMagick);
-    reportSummary("Gifsicle", isCompatible_Gifsicle);
-    reportSummary("SoX", isCompatible_SoX);
-    reportSummary("waifu2x-caffe (CPU)", isCompatible_Waifu2x_Caffe_CPU);
-    reportSummary("waifu2x-caffe (GPU)", isCompatible_Waifu2x_Caffe_GPU);
-    reportSummary("waifu2x-caffe (cuDNN)", isCompatible_Waifu2x_Caffe_cuDNN);
-    reportSummary("RealSR-NCNN-Vulkan", isCompatible_Realsr_NCNN_Vulkan);
-    reportSummary("RealSR-NCNN-Vulkan (CPU)", isCompatible_Realsr_NCNN_Vulkan_CPU);
-    reportSummary("RIFE-NCNN-Vulkan", isCompatible_RifeNcnnVulkan);
-    reportSummary("RIFE-NCNN-Vulkan (CPU)", isCompatible_RifeNcnnVulkan_CPU);
-    reportSummary("CAIN-NCNN-Vulkan", isCompatible_CainNcnnVulkan);
-    reportSummary("CAIN-NCNN-Vulkan (CPU)", isCompatible_CainNcnnVulkan_CPU);
-    reportSummary("DAIN-NCNN-Vulkan", isCompatible_DainNcnnVulkan);
-    reportSummary("DAIN-NCNN-Vulkan (CPU)", isCompatible_DainNcnnVulkan_CPU);
-    reportSummary("Real-ESRGAN", isCompatible_RealESRGAN);
-    reportSummary("Real-ESRGAN (CPU)", isCompatible_RealESRGAN_CPU);
-    reportSummary("Real-CUGAN", isCompatible_RealCUGAN);
-    reportSummary("Real-CUGAN (CPU)", isCompatible_RealCUGAN_CPU);
-    reportSummary("IFRNet-NCNN-Vulkan", isCompatible_IFRNetNcnnVulkan);
-    reportSummary("IFRNet-NCNN-Vulkan (CPU)", isCompatible_IFRNetNcnnVulkan_CPU);
-    reportSummary("RTX Super Resolution", isCompatible_RTXSuperRes);
-    reportSummary("NVIDIA Maxine", isCompatible_NvidiaMaxine);
-    reportSummary("APNG Tools", isCompatible_APNG);
-    if (!isCompatible_Waifu2x_NCNN_Vulkan_NEW)
-    {
-        emit Send_TextBrowser_NewMessage(tr(
-            "Install guidance: install the Linux waifu2x runtime supplied with this application."));
+    for (const QJsonValue &value : unsupportedOptions) {
+        const QJsonObject option = value.toObject();
+        const QString key = option.value(QStringLiteral("key")).toString();
+        if (unsupportedTargets.contains(key)) *unsupportedTargets.value(key) = option.value(QStringLiteral("passed")).toBool();
+        emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(
+            option.value(QStringLiteral("name")).toString(), option.value(QStringLiteral("advice")).toString()));
     }
-    if (!isCompatible_FFmpeg || !isCompatible_FFprobe)
-    {
-        emit Send_TextBrowser_NewMessage(tr(
-            "Install guidance: install package 'ffmpeg' with your package manager."));
-    }
-    if (!isCompatible_ImageMagick)
-    {
-        emit Send_TextBrowser_NewMessage(tr(
-            "Install guidance: install package 'imagemagick' with your package manager."));
-    }
-    if (!isCompatible_Gifsicle)
-    {
-        emit Send_TextBrowser_NewMessage(tr(
-            "Install guidance: install package 'gifsicle' with your package manager."));
-    }
-    if (!isCompatible_SoX)
-    {
-        emit Send_TextBrowser_NewMessage(tr(
-            "Install guidance: install package 'sox' with your package manager."));
-    }
-    if (!isCompatible_APNG)
-    {
-        emit Send_TextBrowser_NewMessage(tr(
-            "Install guidance: install packages 'apngasm' and 'apngdis' with your package manager."));
-    }
+
+    for (const QString &line : summaryLines) emit Send_TextBrowser_NewMessage(line);
 
     emit Send_TextBrowser_NewMessage(tr("Compatibility test is complete!"));
     emit Send_SystemTray_NewMessage(tr("Compatibility test is complete!"));
@@ -758,6 +700,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
         {"imagemagick", &isCompatible_ImageMagick}, {"gifsicle", &isCompatible_Gifsicle}, {"sox", &isCompatible_SoX}
     };
     QMap<QString, bool> found;
+    QJsonObject recommendation;
+    QSet<QString> notTested;
     const QString appDataDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const QString suiteId = QString::number(QRandomGenerator::global()->generate64());
     const QJsonObject started = backendClient->runRequestBlocking({
@@ -784,6 +728,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
             break;
         }
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        recommendation = data.value(QStringLiteral("recommendation")).toObject();
         const int done = data.value(QStringLiteral("done")).toInt();
         const int total = data.value(QStringLiteral("total")).toInt();
         QMetaObject::invokeMethod(this, [this, done, total] {
@@ -797,6 +742,9 @@ int MainWindow::Waifu2x_Compatibility_Test()
             if (kind == QStringLiteral("error")) {
                 succeeded = false;
                 emit Send_TextBrowser_NewMessage(tr("Compatibility suite failed: %1").arg(event.value(QStringLiteral("message")).toString()));
+            } else if (kind == QStringLiteral("not_tested")) {
+                for (const QJsonValue &entry : event.value(QStringLiteral("keys")).toArray())
+                    notTested.insert(entry.toString());
             } else if (kind == QStringLiteral("windows") && targets.contains(key)) {
                 const bool passed = event.value(QStringLiteral("passed")).toBool();
                 found.insert(key, passed);
@@ -808,6 +756,14 @@ int MainWindow::Waifu2x_Compatibility_Test()
     }
     if (succeeded && found.size() == targets.size()) {
         for (auto it = targets.cbegin(); it != targets.cend(); ++it) *it.value() = found.value(it.key());
+        compatibilityUntested = notTested;
+        compatibilityRecommendation = recommendation;
+        if (notTested.contains(QStringLiteral("realesrgan"))) { isCompatible_RealESRGAN = false; isCompatible_RealESRGAN_CPU = false; }
+        if (notTested.contains(QStringLiteral("realcugan"))) { isCompatible_RealCUGAN = false; isCompatible_RealCUGAN_CPU = false; }
+        if (notTested.contains(QStringLiteral("ifrnet"))) { isCompatible_IFRNetNcnnVulkan = false; isCompatible_IFRNetNcnnVulkan_CPU = false; }
+        if (notTested.contains(QStringLiteral("rtx"))) isCompatible_RTXSuperRes = false;
+        if (notTested.contains(QStringLiteral("maxine"))) isCompatible_NvidiaMaxine = false;
+        if (notTested.contains(QStringLiteral("apng"))) isCompatible_APNG = false;
         emit Send_TextBrowser_NewMessage(tr("Compatibility test is complete!"));
         emit Send_SystemTray_NewMessage(tr("Compatibility test is complete!"));
         emit Send_Waifu2x_Compatibility_Test_finished();
@@ -927,6 +883,28 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
                             isCompatible_RTXSuperRes, false);
     updateGpuCpuCheckboxes(ui->checkBox_isCompatible_NvidiaMaxine,
                             isCompatible_NvidiaMaxine, false);
+#ifdef PLATFORM_WINDOWS
+    const QMap<QString, QCheckBox *> untestedWidgets = {
+        {"realesrgan", ui->checkBox_isCompatible_RealESRGAN},
+        {"realcugan", ui->checkBox_isCompatible_RealCUGAN},
+        {"ifrnet", ui->checkBox_isCompatible_IFRNetNcnnVulkan},
+        {"rtx", ui->checkBox_isCompatible_RTXSuperRes},
+        {"maxine", ui->checkBox_isCompatible_NvidiaMaxine},
+        {"apng", ui->checkBox_isCompatible_APNG}
+    };
+    for (auto it = untestedWidgets.cbegin(); it != untestedWidgets.cend(); ++it) {
+        if (!compatibilityUntested.contains(it.key())) continue;
+        it.value()->setChecked(false);
+        it.value()->setToolTip(tr("Not tested"));
+        if (!it.value()->text().endsWith(tr(" (not tested)")))
+            it.value()->setText(it.value()->text() + tr(" (not tested)"));
+        QCheckBox *cpu = CompatibilityCpuCheckboxes.value(it.value(), nullptr);
+        if (cpu) {
+            cpu->setChecked(false);
+            cpu->setToolTip(tr("Not tested"));
+        }
+    }
+#endif
     //解除界面管制
     Finish_progressBar_CompatibilityTest();
     ui->tab_Home->setEnabled(1);
@@ -939,82 +917,6 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     ui->tabWidget->setCurrentIndex(
         UiRouting::compatibilityTabIndex(ui->tabWidget, ui->tab_CompatibilityTest));
 #ifdef PLATFORM_LINUX
-    QStringList resultLines;
-    resultLines << tr("Compatibility Test Results") << QString();
-    const auto addResult = [&](const QString &name, bool compatible, const QString &guidance) {
-        resultLines << tr("%1: %2").arg(name, compatible ? tr("Compatible") : tr("Not compatible"));
-        if (!compatible && !guidance.isEmpty())
-        {
-            resultLines << tr("  Action: %1").arg(guidance);
-        }
-    };
-    const auto addGpuCpuResult = [&](const QString &name, bool gpuCompatible,
-                                     bool cpuCompatible, const QString &guidance) {
-        resultLines << tr("%1 (GPU): %2").arg(name, gpuCompatible ? tr("Compatible") : tr("Not compatible"));
-        resultLines << tr("%1 (CPU): %2").arg(name, cpuCompatible ? tr("Compatible") : tr("Not compatible"));
-        if (!gpuCompatible && !cpuCompatible && !guidance.isEmpty())
-        {
-            resultLines << tr("  Action: %1").arg(guidance);
-        }
-    };
-    const auto packageGuidance = [&](const QString &key) {
-        return compatibilityUtilityGuidance.value(key);
-    };
-    addGpuCpuResult("waifu2x-ncnn-vulkan (Latest)",
-                    isCompatible_Waifu2x_NCNN_Vulkan_NEW,
-                    isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU,
-                    tr("Install the Linux runtime supplied with this application."));
-    addResult("waifu2x-ncnn-vulkan (FP16)", isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P,
-              tr("No separate Linux runtime is bundled; use Latest."));
-    addResult("waifu2x-ncnn-vulkan (Legacy)", isCompatible_Waifu2x_NCNN_Vulkan_OLD,
-              tr("No separate Linux runtime is bundled; use Latest."));
-    addGpuCpuResult("SRMD-NCNN-Vulkan", isCompatible_SRMD_NCNN_Vulkan,
-                    isCompatible_SRMD_NCNN_Vulkan_CPU,
-                    tr("No Linux runtime is bundled for this option."));
-    addResult("waifu2x-converter", isCompatible_Waifu2x_Converter,
-              tr("No Linux runtime is bundled for this option."));
-    addResult("Anime4K (CPU)", isCompatible_Anime4k_CPU,
-              tr("No Linux runtime is bundled for this option."));
-    addResult("Anime4K (GPU)", isCompatible_Anime4k_GPU,
-              tr("No Linux runtime is bundled for this option."));
-    addResult("FFmpeg", isCompatible_FFmpeg, packageGuidance("ffmpeg"));
-    addResult("FFprobe", isCompatible_FFprobe, packageGuidance("ffprobe"));
-    addResult("ImageMagick", isCompatible_ImageMagick, packageGuidance("imagemagick"));
-    addResult("Gifsicle", isCompatible_Gifsicle, packageGuidance("gifsicle"));
-    addResult("SoX", isCompatible_SoX, packageGuidance("sox"));
-    addResult("waifu2x-caffe (CPU)", isCompatible_Waifu2x_Caffe_CPU,
-              tr("No Linux runtime is bundled for this option."));
-    addResult("waifu2x-caffe (GPU)", isCompatible_Waifu2x_Caffe_GPU,
-              tr("No Linux runtime is bundled for this option."));
-    addResult("waifu2x-caffe (cuDNN)", isCompatible_Waifu2x_Caffe_cuDNN,
-              tr("No Linux runtime is bundled for this option."));
-    addGpuCpuResult("RealSR-NCNN-Vulkan", isCompatible_Realsr_NCNN_Vulkan,
-                    isCompatible_Realsr_NCNN_Vulkan_CPU,
-                    tr("Install the RealSR Linux runtime and models."));
-    addGpuCpuResult("RIFE-NCNN-Vulkan", isCompatible_RifeNcnnVulkan,
-                    isCompatible_RifeNcnnVulkan_CPU,
-                    tr("Install the RIFE Linux runtime and models."));
-    addGpuCpuResult("CAIN-NCNN-Vulkan", isCompatible_CainNcnnVulkan,
-                    isCompatible_CainNcnnVulkan_CPU,
-                    tr("Install the CAIN Linux runtime and models."));
-    addGpuCpuResult("DAIN-NCNN-Vulkan", isCompatible_DainNcnnVulkan,
-                    isCompatible_DainNcnnVulkan_CPU,
-                    tr("Install the DAIN Linux runtime and models."));
-    addGpuCpuResult("Real-ESRGAN", isCompatible_RealESRGAN,
-                    isCompatible_RealESRGAN_CPU,
-                    tr("Install the Real-ESRGAN Linux runtime and models."));
-    addGpuCpuResult("Real-CUGAN", isCompatible_RealCUGAN,
-                    isCompatible_RealCUGAN_CPU,
-                    tr("Install the Real-CUGAN Linux runtime and models."));
-    addGpuCpuResult("IFRNet-NCNN-Vulkan", isCompatible_IFRNetNcnnVulkan,
-                    isCompatible_IFRNetNcnnVulkan_CPU,
-                    tr("Install the IFRNet Linux runtime and models."));
-    addResult("RTX Super Resolution", isCompatible_RTXSuperRes,
-              tr("Install compatible NVIDIA driver support."));
-    addResult("NVIDIA Maxine", isCompatible_NvidiaMaxine,
-              tr("Install the NVIDIA Video Effects SDK."));
-    const QString apngGuidance = compatibilityUtilityGuidance.value(QStringLiteral("apng"));
-    addResult("APNG Tools", isCompatible_APNG, apngGuidance);
     QDialog *resultsDialog = new QDialog(this);
     resultsDialog->setAttribute(Qt::WA_DeleteOnClose);
     resultsDialog->setWindowTitle(tr("Compatibility Test Results"));
@@ -1022,7 +924,7 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     QVBoxLayout *resultsLayout = new QVBoxLayout(resultsDialog);
     QPlainTextEdit *resultsText = new QPlainTextEdit(resultsDialog);
     resultsText->setReadOnly(true);
-    resultsText->setPlainText(resultLines.join("\n"));
+    resultsText->setPlainText(compatibilityResultLines.join("\n"));
     resultsLayout->addWidget(resultsText);
     QPushButton *closeResultsButton = new QPushButton(tr("Close"), resultsDialog);
     connect(closeResultsButton, &QPushButton::clicked, resultsDialog, &QDialog::accept);
@@ -1031,7 +933,7 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     resultsDialog->raise();
     resultsDialog->activateWindow();
     ShowGpuSupportPanel();
-    if (isCompatible_Waifu2x_NCNN_Vulkan_NEW)
+    if (compatibilityAutoWaifu)
     {
         ui->comboBox_Engine_Image->setCurrentIndex(0);
         on_comboBox_Engine_Image_currentIndexChanged(0);
@@ -1044,7 +946,7 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     /*
     判断是否有必要部件不兼容,如果有则弹出提示
     */
-    if(isCompatible_FFmpeg==false||isCompatible_FFprobe==false||isCompatible_ImageMagick==false||isCompatible_Gifsicle==false||isCompatible_SoX==false)
+    if (compatibilityRecommendation.value(QStringLiteral("warn_tools")).toBool())
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Notification"));
@@ -1056,7 +958,7 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     /*
     判断插帧引擎是否全部不兼容
     */
-    if(isCompatible_RifeNcnnVulkan==false && isCompatible_CainNcnnVulkan==false)
+    if (compatibilityRecommendation.value(QStringLiteral("warn_frames")).toBool())
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Notification"));
@@ -1073,106 +975,10 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     Msg.exec();
     if (Msg.clickedButton() == pYesBtn)
     {
-        /*
-        * 协助用户调整引擎设定:
-        */
-        //插帧引擎
-        if(isCompatible_RifeNcnnVulkan==true || isCompatible_CainNcnnVulkan==true || isCompatible_DainNcnnVulkan==true)
-        {
-            if(isCompatible_RifeNcnnVulkan)
-            {
-                ui->comboBox_Engine_VFI->setCurrentIndex(0);
-                on_comboBox_Engine_VFI_currentIndexChanged(0);
-            }
-            else
-            {
-                if(isCompatible_CainNcnnVulkan)
-                {
-                    ui->comboBox_Engine_VFI->setCurrentIndex(1);
-                    on_comboBox_Engine_VFI_currentIndexChanged(0);
-                }
-                else
-                {
-                    if(isCompatible_DainNcnnVulkan)
-                    {
-                        ui->comboBox_Engine_VFI->setCurrentIndex(2);
-                        on_comboBox_Engine_VFI_currentIndexChanged(0);
-                    }
-                }
-            }
-        }
-        //========== 检查waifu2x-ncnn-vulkan 最新版 的兼容性 ===============
-        if(isCompatible_Waifu2x_NCNN_Vulkan_NEW==true)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(0);
-            ui->comboBox_Engine_GIF->setCurrentIndex(0);
-            ui->comboBox_Engine_Video->setCurrentIndex(0);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(0);
-            on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查Waifu2x_Caffe_GPU的兼容性 ===================
-        if(isCompatible_Waifu2x_Caffe_GPU)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(4);
-            ui->comboBox_Engine_GIF->setCurrentIndex(4);
-            ui->comboBox_Engine_Video->setCurrentIndex(4);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->comboBox_ProcessMode_Waifu2xCaffe->setCurrentIndex(1);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查Waifu2x_Caffe_cuDNN的兼容性 ===================
-        if(isCompatible_Waifu2x_Caffe_cuDNN)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(4);
-            ui->comboBox_Engine_GIF->setCurrentIndex(4);
-            ui->comboBox_Engine_Video->setCurrentIndex(4);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->comboBox_ProcessMode_Waifu2xCaffe->setCurrentIndex(2);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //========== 检查waifu2x-ncnn-vulkan FP16P 的兼容性 ===============
-        if(isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P==true)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(0);
-            ui->comboBox_Engine_GIF->setCurrentIndex(0);
-            ui->comboBox_Engine_Video->setCurrentIndex(0);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(1);
-            on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //========== 检查waifu2x-ncnn-vulkan 老版本 的兼容性 ===============
-        if(isCompatible_Waifu2x_NCNN_Vulkan_OLD==true)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(0);
-            ui->comboBox_Engine_GIF->setCurrentIndex(0);
-            ui->comboBox_Engine_Video->setCurrentIndex(0);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(2);
-            on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
+        const QJsonValue frame = compatibilityRecommendation.value(QStringLiteral("frame"));
+        if (frame.isDouble()) {
+            ui->comboBox_Engine_VFI->setCurrentIndex(frame.toInt());
+            on_comboBox_Engine_VFI_currentIndexChanged(0);
         }
         //======================= 检查SRMD-NCNN-Vulkan的兼容性 ===================
         if(isCompatible_SRMD_NCNN_Vulkan==true)

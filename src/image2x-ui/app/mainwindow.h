@@ -769,6 +769,7 @@ public slots:
     void Cancel_CustRes_QAction_FileList_slot();
 
     void RemoveALL_image_slot();
+    void RemoveAllCategory(int kind);
     void RemoveALL_gif_slot();
     void RemoveALL_video_slot();
 
@@ -776,6 +777,7 @@ public slots:
 
     void OpenSelectedFilesFolder_FilesList();
     void OpenSelectedFile_FilesList();
+    void OpenSelectedPath(bool folder);
 
     void OpenOutputFolder();
 

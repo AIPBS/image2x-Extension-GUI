@@ -2,6 +2,49 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Plan a category removal without modifying the caller's queue snapshot.
+pub fn remove_category(
+    counts: [usize; 3],
+    kind: usize,
+    paths: &[String],
+    resolutions: &[std::collections::BTreeMap<String, String>],
+) -> Result<serde_json::Value, String> {
+    if kind >= counts.len() || paths.len() != counts[kind] {
+        return Err("invalid queue removal snapshot".into());
+    }
+    let mut kept: Vec<usize> = (0..resolutions.len()).collect();
+    for path in paths {
+        let mut index = 0;
+        while index < kept.len() {
+            let mut current = resolutions[kept[index]].clone();
+            let fullpath = current.entry("fullpath".into()).or_default().clone();
+            if fullpath == *path {
+                kept.retain(|&entry| resolutions[entry] != current);
+            }
+            index += 1;
+        }
+    }
+    let clear_all = counts
+        .iter()
+        .enumerate()
+        .all(|(index, count)| index == kind || *count == 0);
+    Ok(serde_json::json!({"kept": kept, "clear_all": clear_all}))
+}
+
+/// Select the first active file using the context menu's media priority.
+pub fn open_selection(selected: [i32; 3], counts: [usize; 3]) -> Result<serde_json::Value, String> {
+    for kind in [0, 2, 1] {
+        if selected[kind] >= 0 {
+            let row = selected[kind] as usize;
+            if row >= counts[kind] {
+                return Err("selected file is no longer available".into());
+            }
+            return Ok(serde_json::json!({"selected": true, "kind": kind, "row": row}));
+        }
+    }
+    Ok(serde_json::json!({"selected": false}))
+}
+
 /// Check queue-save eligibility or the selected destination without modifying the queue.
 pub fn save_check(counts: [u32; 3], path: Option<&str>) -> Result<serde_json::Value, String> {
     if counts.iter().all(|count| *count == 0) {

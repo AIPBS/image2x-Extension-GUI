@@ -239,6 +239,18 @@ pub enum Request {
         statuses: Vec<String>,
         reprocess_finished: bool,
     },
+    QueueRemoveCategory {
+        id: String,
+        counts: [usize; 3],
+        kind: usize,
+        paths: Vec<String>,
+        resolutions: Vec<std::collections::BTreeMap<String, String>>,
+    },
+    QueueOpenSelection {
+        id: String,
+        selected: [i32; 3],
+        counts: [usize; 3],
+    },
     QueueSaveCheck {
         id: String,
         counts: [u32; 3],

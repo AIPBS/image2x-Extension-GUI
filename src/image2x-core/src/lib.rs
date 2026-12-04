@@ -306,6 +306,24 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "queue_waiting",
             serde_json::json!({"statuses": queue::waiting_statuses(&statuses, reprocess_finished)}),
         ),
+        Request::QueueRemoveCategory {
+            id,
+            counts,
+            kind,
+            paths,
+            resolutions,
+        } => match queue::remove_category(counts, kind, &paths, &resolutions) {
+            Ok(data) => Response::ok(id, "queue_remove_category", data),
+            Err(error) => Response::error(id, error),
+        },
+        Request::QueueOpenSelection {
+            id,
+            selected,
+            counts,
+        } => match queue::open_selection(selected, counts) {
+            Ok(data) => Response::ok(id, "queue_open_selection", data),
+            Err(error) => Response::error(id, error),
+        },
         Request::QueueSaveCheck { id, counts, path } => {
             match queue::save_check(counts, path.as_deref()) {
                 Ok(data) => Response::ok(id, "queue_save_check", data),

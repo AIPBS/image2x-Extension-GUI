@@ -18,6 +18,9 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QJsonDocument>
+#include <QPersistentModelIndex>
+#include <QTimer>
 
 void MainWindow::Init_ActionsMenu_checkBox_DelOriginal()
 {
@@ -51,73 +54,114 @@ void MainWindow::Init_ActionsMenu_pushButton_RemoveItem()
     ui->pushButton_RemoveItem->addAction(RemoveALL_video);
 }
 
-void MainWindow::RemoveALL_image_slot()
-{
-    ui->pushButton_RemoveItem->setEnabled(0);
-    int rowCount_image = Table_model_image->rowCount();
-    if(rowCount_image>0)
-    {
-        for( int i = 0; i < rowCount_image; i++ )
-        {
-            CustRes_remove(Table_model_image->item(i,2)->text());
-        }
-        Table_model_image->clear();
-        Init_Table();
-        curRow_image = -1;
-        ui->tableView_image->clearSelection();
-        ui->tableView_image->setVisible(0);
-    }
-    Table_FileCount_reload();
-    if(Table_model_gif->rowCount()==0&&Table_model_image->rowCount()==0&&Table_model_video->rowCount()==0)
-    {
-        on_pushButton_ClearList_clicked();
-    }
-}
+void MainWindow::RemoveALL_image_slot() { RemoveAllCategory(0); }
+void MainWindow::RemoveALL_gif_slot() { RemoveAllCategory(1); }
+void MainWindow::RemoveALL_video_slot() { RemoveAllCategory(2); }
 
-void MainWindow::RemoveALL_gif_slot()
+void MainWindow::RemoveAllCategory(int kind)
 {
-    ui->pushButton_RemoveItem->setEnabled(0);
-    int rowCount_gif = Table_model_gif->rowCount();
-    if(rowCount_gif>0)
-    {
-        for( int i = 0; i < rowCount_gif; i++ )
-        {
-            CustRes_remove(Table_model_gif->item(i,2)->text());
+    if (property("queueRemovalPending").toBool()) return;
+    if (!backendClient || backendClient->socketName().isEmpty()) {
+        QMessageBox::warning(this, tr("Error"), tr("Rust backend is unavailable."));
+        return;
+    }
+    const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
+    QJsonArray counts;
+    for (QStandardItemModel *model : models) counts.append(model->rowCount());
+    QStringList paths;
+    QJsonArray pathValues;
+    for (int row = 0; row < models.at(kind)->rowCount(); ++row) {
+        const QString path = models.at(kind)->index(row, 2).data().toString();
+        paths.append(path);
+        pathValues.append(path);
+    }
+    const auto previous = Custom_resolution_list;
+    QJsonArray resolutions;
+    for (const auto &entry : previous) {
+        QJsonObject record;
+        for (auto it = entry.cbegin(); it != entry.cend(); ++it)
+            record.insert(it.key(), it.value());
+        resolutions.append(record);
+    }
+    const QJsonObject request{{"type", "queue_remove_category"}, {"id", "queue-remove-category"},
+        {"counts", counts}, {"kind", kind}, {"paths", pathValues}, {"resolutions", resolutions}};
+    auto *socket = new QLocalSocket(this);
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    setProperty("queueRemovalPending", true);
+    for (QStandardItemModel *model : models) {
+        const auto changed = [socket] { socket->setProperty("queueRowsChanged", true); };
+        connect(model, &QAbstractItemModel::rowsAboutToBeInserted, socket, changed);
+        connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, socket, changed);
+        connect(model, &QAbstractItemModel::rowsAboutToBeMoved, socket, changed);
+        connect(model, &QAbstractItemModel::modelAboutToBeReset, socket, changed);
+        connect(model, &QAbstractItemModel::layoutAboutToBeChanged, socket, changed);
+    }
+    // The window owns the request socket, and its timer dies with the socket.
+    const auto finish = [this, socket, timer](const QString &error) {
+        timer->stop();
+        socket->disconnect();
+        socket->abort();
+        socket->deleteLater();
+        setProperty("queueRemovalPending", false);
+        if (!error.isEmpty()) QMessageBox::warning(this, tr("Error"), error);
+    };
+    connect(timer, &QTimer::timeout, socket, [finish] { finish(tr("Rust backend request timed out.")); });
+    connect(socket, &QLocalSocket::connected, socket, [socket, request] {
+        socket->write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    });
+    connect(socket, &QLocalSocket::errorOccurred, socket, [socket, finish](QLocalSocket::LocalSocketError) {
+        finish(socket->errorString());
+    });
+    connect(socket, &QLocalSocket::readyRead, socket,
+            [this, socket, finish, models, counts, kind, paths, previous] {
+        if (!socket->canReadLine()) return;
+        const QJsonDocument document = QJsonDocument::fromJson(socket->readLine());
+        const QJsonObject response = document.object();
+        const QJsonObject data = response.value("data").toObject();
+        if (!document.isObject() || !response.value("ok").toBool()
+            || response.value("id").toString() != "queue-remove-category"
+            || response.value("event").toString() != "queue_remove_category"
+            || !data.value("kept").isArray() || !data.value("clear_all").isBool()) {
+            const QString error = data.value("message").toString();
+            finish(error.isEmpty() ? tr("Invalid response from Rust backend.") : error);
+            return;
         }
-        Table_model_gif->clear();
-        Init_Table();
-        curRow_gif = -1;
-        ui->tableView_gif->clearSelection();
-        ui->tableView_gif->setVisible(0);
-    }
-    Table_FileCount_reload();
-    if(Table_model_gif->rowCount()==0&&Table_model_image->rowCount()==0&&Table_model_video->rowCount()==0)
-    {
-        on_pushButton_ClearList_clicked();
-    }
-}
-
-void MainWindow::RemoveALL_video_slot()
-{
-    ui->pushButton_RemoveItem->setEnabled(0);
-    int rowCount_video = Table_model_video->rowCount();
-    if(rowCount_video>0)
-    {
-        for( int i = 0; i < rowCount_video; i++ )
-        {
-            CustRes_remove(Table_model_video->item(i,2)->text());
+        bool unchanged = !socket->property("queueRowsChanged").toBool()
+            && Custom_resolution_list == previous;
+        for (int i = 0; unchanged && i < models.size(); ++i)
+            unchanged = models.at(i)->rowCount() == counts.at(i).toInt();
+        for (int i = 0; unchanged && i < paths.size(); ++i)
+            unchanged = models.at(kind)->index(i, 2).data().toString() == paths.at(i);
+        if (!unchanged || !ui->pushButton_RemoveItem->isEnabled()) {
+            finish(tr("File list changed before removal could be applied."));
+            return;
         }
-        Table_model_video->clear();
-        Init_Table();
-        curRow_video = -1;
-        ui->tableView_video->clearSelection();
-        ui->tableView_video->setVisible(0);
-    }
-    Table_FileCount_reload();
-    if(Table_model_gif->rowCount()==0&&Table_model_image->rowCount()==0&&Table_model_video->rowCount()==0)
-    {
-        on_pushButton_ClearList_clicked();
-    }
+        QList<QMap<QString, QString>> retained;
+        int last = -1;
+        for (const QJsonValue &value : data.value("kept").toArray()) {
+            const int index = value.toInt(-1);
+            if (!value.isDouble() || index <= last || index >= previous.size()) {
+                finish(tr("Invalid response from Rust backend."));
+                return;
+            }
+            retained.append(previous.at(index));
+            last = index;
+        }
+        Custom_resolution_list.swap(retained);
+        if (models.at(kind)->rowCount() > 0) {
+            models.at(kind)->clear();
+            Init_Table();
+            if (kind == 0) { curRow_image = -1; ui->tableView_image->clearSelection(); ui->tableView_image->setVisible(false); }
+            else if (kind == 1) { curRow_gif = -1; ui->tableView_gif->clearSelection(); ui->tableView_gif->setVisible(false); }
+            else { curRow_video = -1; ui->tableView_video->clearSelection(); ui->tableView_video->setVisible(false); }
+        }
+        Table_FileCount_reload();
+        if (data.value("clear_all").toBool()) on_pushButton_ClearList_clicked();
+        finish(QString());
+    });
+    timer->start(3000);
+    socket->connectToServer(backendClient->socketName());
 }
 
 void MainWindow::Init_ActionsMenu_lineEdit_outputPath()
@@ -185,96 +229,117 @@ void MainWindow::Cancel_CustRes_QAction_FileList_slot()
     on_pushButton_CustRes_cancel_clicked();
     EnableApply2All_CustRes=true;
 }
-void MainWindow::OpenSelectedFile_FilesList()
-{
-    if(curRow_image==-1&&curRow_video==-1&&curRow_gif==-1)
-    {
-        ui->tableView_image->clearSelection();
-        ui->tableView_gif->clearSelection();
-        ui->tableView_video->clearSelection();
-        //=====
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("No items are currently selected."));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-        //====
-        return;
-    }
-    //==========================
-    if(curRow_image >= 0)
-    {
-        if(file_OpenFile(Table_model_image->item(curRow_image,2)->text())==false)
-        {
-            OpenSelectedFile_FailedWarning_FilesList();
-        }
-        return;
-    }
-    //============================================================
-    if(curRow_video >= 0)
-    {
-        if(file_OpenFile(Table_model_video->item(curRow_video,2)->text())==false)
-        {
-            OpenSelectedFile_FailedWarning_FilesList();
-        }
-        return;
-    }
-    //============================================================
-    if(curRow_gif >= 0)
-    {
-        if(file_OpenFile(Table_model_gif->item(curRow_gif,2)->text())==false)
-        {
-            OpenSelectedFile_FailedWarning_FilesList();
-        }
-        return;
-    }
-}
+void MainWindow::OpenSelectedFile_FilesList() { OpenSelectedPath(false); }
+void MainWindow::OpenSelectedFilesFolder_FilesList() { OpenSelectedPath(true); }
 
-void MainWindow::OpenSelectedFilesFolder_FilesList()
+void MainWindow::OpenSelectedPath(bool folder)
 {
-    if(curRow_image==-1&&curRow_video==-1&&curRow_gif==-1)
-    {
+    const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
+    const QJsonArray selected{curRow_image, curRow_gif, curRow_video};
+    int selectedKind = -1;
+    int selectedCount = 0;
+    for (int i = 0; i < selected.size(); ++i) {
+        if (selected.at(i).toInt() >= 0) {
+            selectedKind = i;
+            ++selectedCount;
+        }
+    }
+    if (selectedCount == 0) {
         ui->tableView_image->clearSelection();
         ui->tableView_gif->clearSelection();
         ui->tableView_video->clearSelection();
-        //=====
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("No items are currently selected."));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-        //====
+        QMessageBox::warning(this, tr("Warning"), tr("No items are currently selected."));
         return;
     }
-    //==========================
-    if(curRow_image >= 0)
-    {
-        if(file_OpenFilesFolder(Table_model_image->item(curRow_image,2)->text())==false)
-        {
-            OpenSelectedFile_FailedWarning_FilesList();
+    if (selectedCount == 1) {
+        const QModelIndex index = models.at(selectedKind)->index(selected.at(selectedKind).toInt(), 2);
+        if (!index.isValid()) {
+            QMessageBox::warning(this, tr("Error"), tr("File selection changed before it could be opened."));
+            return;
         }
-        return;
-    }
-    //============================================================
-    if(curRow_video >= 0)
-    {
-        if(file_OpenFilesFolder(Table_model_video->item(curRow_video,2)->text())==false)
-        {
+        const QString selectedPath = index.data().toString();
+        if (selectedPath.isEmpty()) {
             OpenSelectedFile_FailedWarning_FilesList();
+            return;
         }
-        return;
-    }
-    //============================================================
-    if(curRow_gif >= 0)
-    {
-        if(file_OpenFilesFolder(Table_model_gif->item(curRow_gif,2)->text())==false)
-        {
+        const QFileInfo info(selectedPath);
+        const QString path = folder ? info.absolutePath() : info.absoluteFilePath();
+        const QFileInfo target(path);
+        if (!(folder ? target.isDir() : target.exists())
+            || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
             OpenSelectedFile_FailedWarning_FilesList();
-        }
         return;
     }
+    if (!backendClient || backendClient->socketName().isEmpty()) {
+        QMessageBox::warning(this, tr("Error"), tr("Rust backend is unavailable."));
+        return;
+    }
+    QJsonArray counts;
+    QList<QPersistentModelIndex> indexes;
+    QStringList paths;
+    for (int i = 0; i < models.size(); ++i) {
+        counts.append(models.at(i)->rowCount());
+        QPersistentModelIndex index(models.at(i)->index(selected.at(i).toInt(), 2));
+        indexes.append(index);
+        paths.append(index.data().toString());
+    }
+    const QJsonObject request{{"type", "queue_open_selection"}, {"id", "queue-open-selection"},
+        {"selected", selected}, {"counts", counts}};
+    auto *socket = new QLocalSocket(this);
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    // The window owns this request until its socket is closed or the window is destroyed.
+    const auto finish = [this, socket, timer](const QString &error) {
+        timer->stop(); socket->disconnect(); socket->abort(); socket->deleteLater();
+        if (!error.isEmpty()) QMessageBox::warning(this, tr("Error"), error);
+    };
+    connect(timer, &QTimer::timeout, socket, [finish] { finish(tr("Rust backend request timed out.")); });
+    connect(socket, &QLocalSocket::connected, socket, [socket, request] {
+        socket->write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    });
+    connect(socket, &QLocalSocket::errorOccurred, socket, [socket, finish](QLocalSocket::LocalSocketError) {
+        finish(socket->errorString());
+    });
+    connect(socket, &QLocalSocket::readyRead, socket,
+            [this, socket, finish, selected, indexes, paths, folder] {
+        if (!socket->canReadLine()) return;
+        const QJsonDocument document = QJsonDocument::fromJson(socket->readLine());
+        const QJsonObject response = document.object();
+        const QJsonObject data = response.value("data").toObject();
+        if (!document.isObject() || !response.value("ok").toBool()
+            || response.value("id").toString() != "queue-open-selection"
+            || response.value("event").toString() != "queue_open_selection"
+            || !data.value("selected").isBool()) {
+            const QString error = data.value("message").toString();
+            finish(error.isEmpty() ? tr("Invalid response from Rust backend.") : error);
+            return;
+        }
+        if (QJsonArray{curRow_image, curRow_gif, curRow_video} != selected) {
+            finish(tr("File selection changed before it could be opened."));
+            return;
+        }
+        if (!data.value("selected").toBool()) {
+            ui->tableView_image->clearSelection(); ui->tableView_gif->clearSelection(); ui->tableView_video->clearSelection();
+            finish(QString());
+            QMessageBox::warning(this, tr("Warning"), tr("No items are currently selected."));
+            return;
+        }
+        const int kind = data.value("kind").toInt(-1);
+        const int row = data.value("row").toInt(-1);
+        if (!data.value("kind").isDouble() || !data.value("row").isDouble()
+            || kind < 0 || kind >= indexes.size() || row != selected.at(kind).toInt()
+            || !indexes.at(kind).isValid() || indexes.at(kind).row() != row
+            || indexes.at(kind).data().toString() != paths.at(kind)) {
+            finish(tr("File selection changed before it could be opened."));
+            return;
+        }
+        const QString path = paths.at(kind);
+        finish(QString());
+        if (!(folder ? file_OpenFilesFolder(path) : file_OpenFile(path)))
+            OpenSelectedFile_FailedWarning_FilesList();
+    });
+    timer->start(3000);
+    socket->connectToServer(backendClient->socketName());
 }
 
 void MainWindow::OpenSelectedFile_FailedWarning_FilesList()

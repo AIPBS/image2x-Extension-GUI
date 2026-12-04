@@ -447,25 +447,31 @@ int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
         {
             const QString path = model->index(i, 2).data().toString();
             const QString resolution = model->index(i, 3).data().toString();
-            const QMap<QString, QString> dimensions = resolution.isEmpty()
-                ? QMap<QString, QString>() : CustRes_getResMap(path);
             rows.append(QJsonObject{
                 {QStringLiteral("name"), model->index(i, 0).data().toString()},
                 {QStringLiteral("status"), model->index(i, 1).data().toString()},
                 {QStringLiteral("path"), path},
                 {QStringLiteral("resolution"), resolution},
-                {QStringLiteral("height"), dimensions.value(QStringLiteral("height"))},
-                {QStringLiteral("width"), dimensions.value(QStringLiteral("width"))}
+                {QStringLiteral("height"), QString()},
+                {QStringLiteral("width"), QString()}
             });
         }
         tables.append(rows);
     }
+    QJsonArray resolutions;
+    for (const QMap<QString, QString> &entry : Custom_resolution_list)
+        resolutions.append(QJsonObject{
+            {QStringLiteral("path"), entry.value(QStringLiteral("fullpath"))},
+            {QStringLiteral("height"), entry.value(QStringLiteral("height"))},
+            {QStringLiteral("width"), entry.value(QStringLiteral("width"))}
+        });
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("storage")},
         {QStringLiteral("id"), QStringLiteral("save-queue")},
         {QStringLiteral("operation"), QStringLiteral("save_queue")},
         {QStringLiteral("path"), Table_FileList_ini},
-        {QStringLiteral("tables"), tables}
+        {QStringLiteral("tables"), tables},
+        {QStringLiteral("resolutions"), resolutions}
     }, 30000);
     if (!response.value(QStringLiteral("ok")).toBool())
     {

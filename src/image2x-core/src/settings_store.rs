@@ -48,7 +48,16 @@ pub enum StorageRequest {
     SaveQueue {
         path: String,
         tables: Vec<Vec<crate::queue::SavedRow>>,
+        #[serde(default)]
+        resolutions: Option<Vec<QueueResolution>>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QueueResolution {
+    pub path: String,
+    pub height: String,
+    pub width: String,
 }
 
 pub fn execute(request: &StorageRequest) -> io::Result<Value> {
@@ -201,7 +210,11 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
             crate::file_service::persist_bytes(checked(path)?, &bytes)?;
             Ok(json!({}))
         }
-        StorageRequest::SaveQueue { path, tables } => {
+        StorageRequest::SaveQueue {
+            path,
+            tables,
+            resolutions,
+        } => {
             if tables.len() != 3 || tables.iter().map(Vec::len).sum::<usize>() > 1_000_000 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -209,6 +222,12 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                 ));
             }
             let mut values = IniMap::new();
+            let mut dimensions = std::collections::HashMap::new();
+            if let Some(resolutions) = resolutions {
+                for resolution in resolutions {
+                    dimensions.entry(&resolution.path).or_insert(resolution);
+                }
+            }
             values.insert("Warning/EN".to_owned(), IniValue::String(
                 "Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.".to_owned(),
             ));
@@ -231,13 +250,21 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                         values.insert(format!("{prefix}{key}"), IniValue::String(value.clone()));
                     }
                     if !row.resolution.is_empty() {
+                        let matched = dimensions.get(&row.path);
+                        let (height, width) = if resolutions.is_some() {
+                            matched.map_or(("", ""), |value| {
+                                (value.height.as_str(), value.width.as_str())
+                            })
+                        } else {
+                            (row.height.as_str(), row.width.as_str())
+                        };
                         values.insert(
                             format!("{prefix}CustRes_height"),
-                            IniValue::String(row.height.clone()),
+                            IniValue::String(height.to_owned()),
                         );
                         values.insert(
                             format!("{prefix}CustRes_width"),
-                            IniValue::String(row.width.clone()),
+                            IniValue::String(width.to_owned()),
                         );
                     }
                 }

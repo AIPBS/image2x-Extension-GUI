@@ -593,6 +593,9 @@ QString MainWindow::file_getBaseName(QString path)
 */
 void MainWindow::file_MoveToTrash( QString file )
 {
+#ifdef PLATFORM_LINUX
+    fileOperation(backendClient, QStringLiteral("trash"), file);
+#else
     QFileInfo fileinfo( file );
     if( !fileinfo.exists() )
         return;
@@ -608,10 +611,9 @@ void MainWindow::file_MoveToTrash( QString file )
     fileop.pFrom = from;
     fileop.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
     SHFileOperation( &fileop );
-#elif defined(PLATFORM_LINUX)
-    fileOperation(backendClient, QStringLiteral("trash"), file);
 #else
     QProcess::execute("gio", QStringList() << "trash" << file);
+#endif
 #endif
 }
 

@@ -11,7 +11,72 @@ pub(crate) fn run_image_job_cancellable(
     timeout_ms: u64,
     retry_count: u32,
     cancellation: &Cancellation,
+    gpu_lease: Option<&crate::srmd_gpu::Lease>,
 ) -> ProcessResult {
+    run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, true, gpu_lease, None)
+}
+
+/// Runs stages under a caller-owned reservation, leaving completion to the caller.
+pub(crate) fn run_image_job_in_scope(
+    program: &str,
+    cwd: &Path,
+    stages: &[ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &Cancellation,
+) -> ProcessResult {
+    run_image_job_in_scope_with_allocator(
+        program, cwd, stages, timeout_ms, retry_count, cancellation, None,
+    )
+}
+
+/// Runs stages under a caller-owned reservation, allocating arguments per attempt.
+pub(crate) fn run_image_job_in_scope_with_allocator(
+    program: &str,
+    cwd: &Path,
+    stages: &[ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &Cancellation,
+    allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
+) -> ProcessResult {
+    run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, false, None, allocator)
+}
+
+pub(crate) fn run_srmd_job_in_scope(
+    program: &str,
+    cwd: &Path,
+    stages: &[ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &Cancellation,
+    gpu_lease: Option<&crate::srmd_gpu::Lease>,
+) -> ProcessResult {
+    run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, false, gpu_lease, None)
+}
+
+fn run_image_job(
+    program: &str,
+    cwd: &Path,
+    stages: &[ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &Cancellation,
+    complete: bool,
+    gpu_lease: Option<&crate::srmd_gpu::Lease>,
+    mut allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
+) -> ProcessResult {
+    if !stages.is_empty() && !stages.iter().any(|stage| {
+        !stage.args.iter().any(|arg| arg == &stage.output_path)
+            || stage.args.iter().any(|arg| stages.iter().any(|other| {
+                !other.output_path.is_empty() && arg != &other.output_path
+                    && arg.contains(&other.output_path)
+            }))
+    }) {
+        return super::image_direct::run_staged(program, cwd, stages, timeout_ms, retry_count, cancellation, complete, gpu_lease, allocator);
+    }
+    // Opaque arguments retain their original semantics and exclusive reservations.
+    let mut devices = vec![None; stages.len()];
     let mut last_result = ProcessResult {
         started: false,
         finished: false,
@@ -65,7 +130,7 @@ pub(crate) fn run_image_job_cancellable(
             }
             return last_result;
         }
-        for stage in stages {
+        for (stage_index, stage) in stages.iter().enumerate() {
             if cancellation.is_cancelled() {
                 last_result = cancelled(last_result);
                 completed = false;
@@ -91,9 +156,48 @@ pub(crate) fn run_image_job_cancellable(
                 completed = false;
                 break;
             }
+            let mut args = stage.args.clone();
+            if let Some(lease) = gpu_lease {
+                if devices[stage_index].is_none() {
+                    match lease.request(stage_index, cancellation, timeout_ms) {
+                        Ok(device) => devices[stage_index] = Some(device),
+                        Err(message) => {
+                            last_result = crate::frame_process::failure(message);
+                            completed = false;
+                            terminal = true;
+                            break;
+                        }
+                    }
+                }
+                let mut retained = Vec::new();
+                let mut index = 0;
+                while index < args.len() {
+                    if args[index] == "-g" || args[index] == "-t" {
+                        index += 2;
+                    } else {
+                        retained.push(args[index].clone());
+                        index += 1;
+                    }
+                }
+                if let Some((gpu, tile)) = &devices[stage_index] {
+                    retained.extend(["-g".into(), gpu.clone(), "-t".into(), tile.clone()]);
+                }
+                args = retained;
+            }
+            if let Some(allocate) = allocator.as_deref_mut() {
+                match allocate(stage_index, stage) {
+                    Ok(allocated) => args = allocated,
+                    Err(error) => {
+                        last_result = crate::frame_process::failure(error);
+                        completed = false;
+                        terminal = true;
+                        break;
+                    }
+                }
+            }
             let (result, stage_cleanup_confirmed) = run_command_cancellable(
                 program,
-                &stage.args,
+                &args,
                 cwd,
                 timeout_ms,
                 Some(&if Path::new(&stage.output_path).is_absolute() {
@@ -131,22 +235,30 @@ pub(crate) fn run_image_job_cancellable(
             }
         }
         if completed {
-            // Commit success while the reservation is still held so a concurrent
-            // cancellation cannot win after the owned outputs are released.
-            match cancellation.try_complete() {
-                Ok(false) => return last_result,
-                Ok(true) => last_result = cancelled(last_result),
-                Err(error) => {
-                    last_result.output_valid = false;
-                    if !last_result.diagnostic.is_empty() {
-                        last_result.diagnostic.push_str("; ");
-                    }
-                    last_result.diagnostic.push_str(&format!(
-                        "image job completion could not be confirmed: {error}"
-                    ));
+            if !complete {
+                if cancellation.is_cancelled() {
+                    last_result = cancelled(last_result);
+                    terminal = true;
+                } else {
+                    return last_result;
                 }
+            } else {
+                // Commit success before releasing the owned outputs.
+                match cancellation.try_complete() {
+                    Ok(false) => return last_result,
+                    Ok(true) => last_result = cancelled(last_result),
+                    Err(error) => {
+                        last_result.output_valid = false;
+                        if !last_result.diagnostic.is_empty() {
+                            last_result.diagnostic.push_str("; ");
+                        }
+                        last_result.diagnostic.push_str(&format!(
+                            "image job completion could not be confirmed: {error}"
+                        ));
+                    }
+                }
+                terminal = true;
             }
-            terminal = true;
         }
         if !cleanup_confirmed || (last_result.started && !last_result.finished) {
             last_result
@@ -171,7 +283,7 @@ pub(crate) fn run_image_job_cancellable(
     last_result
 }
 
-fn cancelled(mut result: ProcessResult) -> ProcessResult {
+pub(super) fn cancelled(mut result: ProcessResult) -> ProcessResult {
     result.output_valid = false;
     if !result.diagnostic.is_empty() {
         result.diagnostic.push_str("; ");

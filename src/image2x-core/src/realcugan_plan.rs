@@ -13,6 +13,21 @@ pub struct RealcuganPlanRequest {
     pub scale: i32,
     pub denoise: i32,
     pub always_use_2x: bool,
+    #[serde(default)]
+    pub settings: Option<RealcuganSettings>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RealcuganSettings {
+    pub variant: i32,
+    pub multi_gpu: bool,
+    pub devices: Vec<RealcuganDevice>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RealcuganDevice {
+    pub gpu: String,
+    pub tile: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -20,6 +35,7 @@ pub struct RealcuganPlan {
     pub scale: i32,
     pub initial_scale: i32,
     pub stages: Vec<Waifu2xStage>,
+    pub model: Option<String>,
 }
 
 fn next_power(base: i32, target: i32) -> Result<i32, String> {
@@ -76,6 +92,24 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
         return Err("invalid Real-CUGAN image planning parameters".into());
     }
     let (scale, initial_scale) = scales(request)?;
+    let model = if let Some(settings) = &request.settings {
+        let variant = match settings.variant {
+            0 => "se",
+            1 => "pro",
+            2 => "nose",
+            _ => return Err("invalid Real-CUGAN model variant".into()),
+        };
+        let denoise = match request.denoise {
+            0 => "no-denoise",
+            1 => "denoise1x",
+            2 => "denoise2x",
+            3 => "denoise3x",
+            _ => return Err("invalid Real-CUGAN denoise level".into()),
+        };
+        Some(format!("realcugan-{variant}-up{initial_scale}x-{denoise}"))
+    } else {
+        None
+    };
     let mut input = request.input_path.clone();
     let mut stages = Vec::new();
     let mut current = initial_scale;
@@ -84,24 +118,47 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
             "{}/{}_waifu2x_{}x_{}n_{}.png",
             request.directory, request.base_name, current, request.denoise, request.extension
         );
+        if output == request.input_path {
+            return Err("Real-CUGAN output would overwrite the input".into());
+        }
         let denoise = if stages.is_empty() {
             request.denoise
         } else {
             -1
         };
+        let mut args = vec![
+            "-i".into(), input.clone(), "-o".into(), output.clone(),
+            "-s".into(), initial_scale.to_string(), "-n".into(), denoise.to_string(),
+        ];
+        if let Some(settings) = &request.settings {
+            let device = settings.devices.get(stages.len()).or_else(|| {
+                if settings.devices.len() == 1 { settings.devices.first() } else { None }
+            })
+                .ok_or("missing Real-CUGAN GPU settings for a pass")?;
+            if device.tile.is_empty() || device.gpu.is_empty() {
+                return Err("invalid Real-CUGAN GPU settings".into());
+            }
+            if settings.multi_gpu {
+                args.extend(["-x".into(), "-j".into(), "1:1:1".into(),
+                    "-g".into(), device.gpu.clone(), "-t".into(), device.tile.clone()]);
+            } else {
+                if device.gpu != "auto" {
+                    args.extend(["-g".into(), device.gpu.clone()]);
+                }
+                args.extend(["-t".into(), device.tile.clone(), "-j".into(), "1:1:1".into()]);
+            }
+            let variant = match settings.variant {
+                0 => "models-se",
+                1 => "models-pro",
+                2 => "models-nose",
+                _ => return Err("invalid Real-CUGAN model variant".into()),
+            };
+            args.extend(["-m".into(), variant.into()]);
+        }
         stages.push(Waifu2xStage {
             input_path: input.clone(),
             output_path: output.clone(),
-            args: vec![
-                "-i".into(),
-                input,
-                "-o".into(),
-                output.clone(),
-                "-s".into(),
-                initial_scale.to_string(),
-                "-n".into(),
-                denoise.to_string(),
-            ],
+            args,
         });
         input = output;
         if current == scale {
@@ -115,5 +172,6 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
         scale,
         initial_scale,
         stages,
+        model,
     })
 }

@@ -9,6 +9,9 @@ use crate::animation::AnimationRequest;
 use crate::animation_flow::AnimationFlow;
 use crate::image_media_request::ImageMediaRequest;
 use crate::realcugan_plan::RealcuganPlanRequest;
+use crate::realesrgan_plan::RealEsrganPlanRequest;
+use crate::srmd_plan::SrmdPlanRequest;
+use crate::realsr_plan::RealsrPlanRequest;
 use crate::video_media::VideoMediaRequest;
 use crate::video_orchestration::SegmentRequest;
 use crate::video_policy::VideoPolicy;
@@ -392,10 +395,75 @@ pub enum Request {
         #[serde(flatten)]
         plan: Waifu2xPlanRequest,
     },
+    Waifu2xImage {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::waifu2x_image::Request,
+    },
+    WaifuGpuPoll {
+        id: String,
+        job_id: String,
+    },
+    WaifuGpuReply {
+        id: String,
+        job_id: String,
+        generation: u64,
+        devices: Vec<crate::waifu2x_plan::Waifu2xDevice>,
+    },
+    ProcessWaifu2xImage {
+        id: String,
+        #[serde(flatten)]
+        plan: Waifu2xPlanRequest,
+        options: crate::waifu2x_plan::Waifu2xOptions,
+        timeout_ms: u64,
+        retry_count: u32,
+    },
     PlanRealcuganImage {
         id: String,
         #[serde(flatten)]
         plan: RealcuganPlanRequest,
+    },
+    PlanRealesrganImage {
+        id: String,
+        #[serde(flatten)]
+        plan: RealEsrganPlanRequest,
+    },
+    RealesrganStillJob {
+        id: String,
+        #[serde(flatten)]
+        job: crate::realesrgan_still_job::Job,
+    },
+    PlanSrmdImage {
+        id: String,
+        #[serde(flatten)]
+        plan: SrmdPlanRequest,
+    },
+    SrmdImage {
+        id: String,
+        #[serde(flatten)]
+        job: crate::srmd_job::Job,
+    },
+    SrmdGpuPoll {
+        id: String,
+        target_id: String,
+    },
+    SrmdGpuSupply {
+        id: String,
+        target_id: String,
+        stage: usize,
+        generation: u64,
+        gpu: String,
+        tile: String,
+    },
+    PlanRealsrImage {
+        id: String,
+        #[serde(flatten)]
+        plan: RealsrPlanRequest,
+    },
+    RealImage {
+        id: String,
+        #[serde(flatten)]
+        job: crate::real_image_job::Job,
     },
     ListModels {
         id: String,
@@ -425,6 +493,13 @@ pub enum Request {
         stages: Vec<ImageJobStage>,
         #[serde(default)]
         retry_count: u32,
+        #[serde(default)]
+        srmd_gpu_on_demand: bool,
+    },
+    ProcessAnime4kImage {
+        id: String,
+        #[serde(flatten)]
+        job: crate::anime4k_image::ImageRequest,
     },
     GpuSupportDiagnosis {
         id: String,

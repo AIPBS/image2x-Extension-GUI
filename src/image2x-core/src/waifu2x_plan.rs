@@ -28,6 +28,62 @@ pub struct Waifu2xPlan {
     pub stages: Vec<Waifu2xStage>,
 }
 
+/// Per-pass device selection, captured by the UI's existing GPU scheduler.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Waifu2xDevice {
+    pub gpu: Option<String>,
+    pub tile: u32,
+}
+
+/// Engine settings for a still-image job.
+#[derive(Debug, Deserialize)]
+pub struct Waifu2xOptions {
+    pub model: String,
+    pub tta: bool,
+    pub devices: Vec<Waifu2xDevice>,
+}
+
+/// Build the executable stages from typed settings and the discovered runtime.
+pub fn executable_stages(
+    plan: &Waifu2xPlan,
+    options: &Waifu2xOptions,
+    runtime: &std::path::Path,
+) -> Result<Vec<crate::protocol::ImageJobStage>, String> {
+    let model = match options.model.as_str() {
+        "waifu2x-cunet" => "models-cunet",
+        "waifu2x-upconv-anime" => "models-upconv_7_anime_style_art_rgb",
+        "waifu2x-upconv-photo" => "models-upconv_7_photo",
+        _ => return Err("unsupported waifu2x model".into()),
+    };
+    if options.devices.len() != plan.stages.len() {
+        return Err("waifu2x device count does not match stages".into());
+    }
+    let model_path = runtime.join(model);
+    let model_path = model_path.to_str().ok_or("waifu2x model path is not UTF-8")?;
+    plan.stages.iter().zip(&options.devices).map(|(stage, device)| {
+        let mut args = stage.args.clone();
+        args.extend(["-g".into(), "0".into()]);
+        if options.tta {
+            args.push("-x".into());
+        }
+        if let Some(gpu) = &device.gpu {
+            if gpu.is_empty() || !gpu.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err("invalid waifu2x GPU ID".into());
+            }
+            args.extend(["-g".into(), gpu.clone()]);
+        }
+        args.extend([
+            "-t".into(), device.tile.to_string(), "-m".into(), model_path.into(),
+            "-j".into(), "1:1:1".into(),
+        ]);
+        Ok(crate::protocol::ImageJobStage {
+            input_path: stage.input_path.clone(),
+            output_path: stage.output_path.clone(),
+            args,
+        })
+    }).collect()
+}
+
 /// Plan the passes without touching files or starting processes.
 pub fn plan(request: &Waifu2xPlanRequest) -> Result<Waifu2xPlan, String> {
     if request.input_path.is_empty()

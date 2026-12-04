@@ -1602,11 +1602,17 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     //==========
     ui->pushButton_ForceRetry->setEnabled(0);
     //========
-    QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);//block a4k引擎线程 防止无效图片污染缓存
-    //========
 #ifdef PLATFORM_LINUX
     ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
+    if (ui->comboBox_Engine_Image->currentIndex() == 3) {
+        backendClient->forceRetryAnime4k();
+        ui->pushButton_ForceRetry->setEnabled(1);
+        emit Send_TextBrowser_NewMessage(tr("Force retry."));
+        return;
+    }
+    QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);
 #else
+    QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);
     ForceRetryCount++;
 #endif
     //========

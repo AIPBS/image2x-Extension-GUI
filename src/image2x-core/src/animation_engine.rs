@@ -120,6 +120,34 @@ pub(crate) fn run_with_progress(
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
 ) -> Result<EngineResult, String> {
+    run_with_retry_policy(application, request, deadline, cancellation, select_device, progress, false)
+}
+
+/// Video jobs retain the selected retry count; the deadline still bounds execution.
+pub(crate) fn run_video(
+    application: &Path,
+    request: &EngineRequest,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
+    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+) -> Result<EngineResult, String> {
+    if !matches!(request.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan"
+        | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan") {
+        return Err("unsupported video engine".into());
+    }
+    run_with_retry_policy(application, request, deadline, cancellation, select_device, progress, true)
+}
+
+fn run_with_retry_policy(
+    application: &Path,
+    request: &EngineRequest,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
+    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    video: bool,
+) -> Result<EngineResult, String> {
     let engine: &'static str = match request.engine.as_str() {
         "waifu2x-ncnn-vulkan" => "waifu2x-ncnn-vulkan",
         "srmd-ncnn-vulkan" => "srmd-ncnn-vulkan",
@@ -128,7 +156,7 @@ pub(crate) fn run_with_progress(
         "realcugan-ncnn-vulkan" => "realcugan-ncnn-vulkan",
         _ => return Err("unsupported animation engine".into()),
     };
-    if request.scale == 0 || request.scale > 1024 || request.retry_count > 100
+    if request.scale == 0 || request.scale > 1024 || (!video && request.retry_count > 100)
         || request.force_retry_count > 100 || request.threads.as_ref().is_some_and(|threads|
             threads.is_empty() || !threads.bytes().all(|b| b.is_ascii_digit() || b == b':' || b == b','))
     {

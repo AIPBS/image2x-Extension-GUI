@@ -2034,7 +2034,7 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int i
 #endif
 }
 
-bool MainWindow::ValidateRuntimeDependencies()
+bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
 #ifdef PLATFORM_LINUX
     const QJsonObject gifSettings = GifEngineSettings::read(ui);
@@ -2085,7 +2085,7 @@ bool MainWindow::ValidateRuntimeDependencies()
             return false;
         }
     }
-    if (Table_model_video->rowCount() > 0)
+    if (validateVideo)
     {
         if (ui->checkBox_FrameInterpolationOnly_Video->isChecked()
             || ui->groupBox_FrameInterpolation->isChecked())
@@ -2289,6 +2289,8 @@ bool MainWindow::ValidateRuntimeDependencies()
         QMessageBox::warning(this, tr("Linux runtime missing"), message);
         return false;
     }
+#else
+    Q_UNUSED(validateVideo);
 #endif
 
     return true;

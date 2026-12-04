@@ -162,7 +162,7 @@ struct JobScope<'a> {
 /// engine child, assembly and the atomic publication decision.
 pub(crate) fn run(application: &Path, id: &str, request: &Request) -> Result<Value, String> {
     if !matches!(request.engine.as_str(), "realcugan-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realsr-ncnn-vulkan")
-        || request.timeout_ms == 0 || request.retry_count > 100
+        || request.timeout_ms == 0
         || !request.requested_scale.is_finite() || !(0.0..=1024.0).contains(&request.requested_scale)
         || request.requested_scale == 0.0
         || request.segment_duration <= 0

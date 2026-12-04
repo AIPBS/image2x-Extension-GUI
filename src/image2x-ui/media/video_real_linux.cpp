@@ -111,7 +111,8 @@ int MainWindow::Video_RealNCNN(int row)
         {"custom_height", custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue()},
         {"aspect", CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? "ignore"
             : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? "fit" : "expand"},
-        {"denoise", denoise}, {"retry_count", qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
+        {"denoise", denoise}, {"retry_count", double(qMax<qint64>(0,
+            qint64(ui->spinBox_retry->value()) + qint64(ForceRetryCount) - 1))},
         {"timeout_ms", timeout}, {"bitrate_kbps", videoSettings ? ui->spinBox_bitrate_vid->value() : 0},
         {"segment_enabled", ui->checkBox_ProcessVideoBySegment->isChecked()},
         {"segment_duration", ui->spinBox_SegmentDuration->value()},

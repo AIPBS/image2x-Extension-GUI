@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Preserve selected video retry counts and report retained recovery files.
 - Correct video bitrate and fractional resolution handling, and validate resumable caches.
 - Preserve segmented video timing and report retained recovery caches.
 - Move Linux video upscaling workflows into the Rust backend.

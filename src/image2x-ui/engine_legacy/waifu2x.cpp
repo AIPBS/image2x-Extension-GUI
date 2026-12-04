@@ -103,10 +103,12 @@ void MainWindow::on_pushButton_Start_clicked()
         MSG->show();
         return;
     }
-    if(!ValidateRuntimeDependencies())
+#ifndef PLATFORM_LINUX
+    if(!ValidateRuntimeDependencies(true))
     {
         return;
     }
+#endif
     //======================================
     //      判断文件列表是否全部处理完成
     //======================================
@@ -233,6 +235,13 @@ void MainWindow::on_pushButton_Start_clicked()
     }
     //判断是否剩余可处理的文件
     const bool noEligibleFiles = rowCount_image_cache+rowCount_gif_cache+rowCount_video_cache==0;
+#endif
+#ifdef PLATFORM_LINUX
+    bool scheduledVideo = false;
+    for (const QJsonValue &entry : queuePhases[2])
+        scheduledVideo = scheduledVideo || entry.toObject().value(QStringLiteral("run")).toBool();
+    if (!ValidateRuntimeDependencies(scheduledVideo))
+        return;
 #endif
     if(noEligibleFiles)
     {

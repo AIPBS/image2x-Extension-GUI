@@ -8,15 +8,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static ACTIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn prepare_frames(output: &Path) -> Result<(), String> {
-    if output.exists() {
-        if std::fs::read_dir(output).map_err(|e| format!("video frame cache: {e}"))?.next().is_none() {
-            std::fs::remove_dir(output).map_err(|e| format!("empty video frame cache: {e}"))?;
-        } else {
-            retain_directory(output, output.parent().ok_or("video cache parent missing")?)?;
-        }
-    }
-    std::fs::create_dir(output).map_err(|e| format!("video segment frames: {e}"))
+pub(crate) fn prepare_frames(output: &Path) -> Result<Option<PathBuf>, String> {
+    let retained = match std::fs::symlink_metadata(output) {
+        Ok(metadata) if metadata.file_type().is_dir()
+            && std::fs::read_dir(output).map_err(|e| format!("video frame cache: {e}"))?.next().is_none() => {
+                return Ok(None);
+            }
+        Ok(_) => Some(retain_directory(output, output.parent().ok_or("video cache parent missing")?)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("video frame cache: {error}")),
+    };
+    std::fs::create_dir(output).map_err(|error| match &retained {
+        Some(path) => format!("video segment frames: {error}; prior data retained at {}", path.display()),
+        None => format!("video segment frames: {error}"),
+    })?;
+    Ok(retained)
 }
 
 pub(crate) fn cleanup_owned_cache(root: &Path) -> Result<bool, String> {

@@ -35,16 +35,27 @@ pub(crate) fn proven(clip: &Path) -> Result<bool, String> {
 }
 
 /// Move unproven data to a unique owned recovery directory, never overwrite it.
-pub(crate) fn retain_unproven(clip: &Path) -> Result<(), String> {
+pub(crate) fn retain_unproven(clip: &Path) -> Result<Vec<PathBuf>, String> {
     let parent = clip.parent().and_then(Path::parent).ok_or("video cache parent missing")?;
+    let mut retained = Vec::new();
     for path in [clip.to_path_buf(), proof(clip)?] {
-        match fs::symlink_metadata(&path) {
-            Ok(_) => { crate::video_real_reserve::retain_directory(&path, parent)?; }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("video clip recovery: {error}")),
+        let result = match fs::symlink_metadata(&path) {
+            Ok(_) => crate::video_real_reserve::retain_directory(&path, parent).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("video clip recovery: {error}")),
+        };
+        match result {
+            Ok(Some(path)) => retained.push(path),
+            Ok(None) => {}
+            Err(error) => {
+                let paths = retained.iter().map(|path: &PathBuf| path.display().to_string()).collect::<Vec<_>>();
+                return Err(if paths.is_empty() { error } else {
+                    format!("{error}; video recovery data retained at {}", paths.join(", "))
+                });
+            }
         }
     }
-    Ok(())
+    Ok(retained)
 }
 
 pub(crate) fn staging(clips: &Path) -> Result<PathBuf, String> {
@@ -124,8 +135,10 @@ pub(crate) fn assemble(context: Clip<'_>) -> Result<Option<String>, String> {
             Err(error) => warning = Some(format!("Existing video clip was retained after inspection failed: {error}")),
         }
     }
-    retain_unproven(context.output)?;
+    let retained = retain_unproven(context.output)?;
+    let result = (|| -> Result<(), String> {
     let staging = staging(&context.segment.clips)?;
+    let assemble = (|| -> Result<(), String> {
     crate::video_media::run_scoped(&crate::video_media::VideoMediaRequest::AssembleFrames {
         frame_directory: context.frames.to_str().ok_or("video frame path is not UTF-8")?.into(),
         output_path: staging.to_str().ok_or("video clip path is not UTF-8")?.into(),
@@ -141,5 +154,23 @@ pub(crate) fn assemble(context: Clip<'_>) -> Result<Option<String>, String> {
     }
     publish(&staging, context.output, job.source, job.source_stamp, job.cancellation)?;
     job.progress.segment(context.segment.start as u32, context.segment.duration as u32, context.video_duration, true)?;
+    Ok(())
+    })();
+    assemble.map_err(|error| format!("{error}; inspect video clip staging at {} and output at {}",
+        staging.display(), context.output.display()))
+    })();
+    let paths = retained.iter().map(|path| path.display().to_string()).collect::<Vec<_>>();
+    if let Err(error) = result {
+        return Err(if paths.is_empty() { error } else {
+            format!("{error}; video recovery data retained at {}", paths.join(", "))
+        });
+    }
+    if !paths.is_empty() {
+        let notice = format!("Video recovery data retained at {}", paths.join(", "));
+        warning = Some(match warning {
+            Some(previous) => format!("{previous}\n{notice}"),
+            None => notice,
+        });
+    }
     Ok(warning)
 }

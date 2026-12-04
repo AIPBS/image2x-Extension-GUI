@@ -125,13 +125,11 @@ pub(crate) fn run(
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
 ) -> Result<EngineResult, String> {
-    animation_engine::run_with_progress(
-        application, request, deadline, cancellation, select_device,
-        &mut |pass, passes, attempt, source, output, complete| {
+    let mut observe = |pass, passes, attempt, source: &Path, output: &Path, complete| {
             if complete {
                 restore_alpha(source, output, &request.workspace, pass, attempt, deadline, cancellation)?;
             }
             progress(pass, passes, attempt, source, output, complete)
-        },
-    )
+    };
+    animation_engine::run_video(application, request, deadline, cancellation, select_device, &mut observe)
 }

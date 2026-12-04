@@ -98,7 +98,7 @@ impl Stages for VideoStages<'_> {
         crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
         self.job.progress.segment_context(segment.start as u32, segment.duration as u32, self.video_duration)?;
         self.job.progress.segment(segment.start as u32, segment.duration as u32, self.video_duration, false)?;
-        crate::video_real_reserve::prepare_frames(output)?;
+        if let Some(path) = crate::video_real_reserve::prepare_frames(output)? { self.record_retained(&path); }
         self.media(VideoMediaRequest::ExtractFrames {
             input_path: self.input.clone(), output_directory: text(output)?, fps: self.job.fps.into(),
             digits: self.digits, start_seconds: Some(segment.start as u32),
@@ -182,8 +182,9 @@ impl Stages for VideoStages<'_> {
         crate::video_real_identity::check_stamp(self.job.source, self.job.source_stamp, self.job.cancellation)?;
         self.actual_scale = result.scale;
         if output.exists() {
-            crate::video_real_reserve::retain_directory(output, output.parent().and_then(Path::parent)
+            let retained = crate::video_real_reserve::retain_directory(output, output.parent().and_then(Path::parent)
                 .ok_or("video cache parent missing")?)?;
+            self.record_retained(&retained);
         }
         let entries = names(&result.frames)?;
         copy_frames(&result.frames, output, &entries, self.job.cancellation, self.job.deadline)?;

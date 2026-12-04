@@ -3,6 +3,18 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
+use super::VideoStages;
+
+impl VideoStages<'_> {
+    pub(super) fn record_retained(&mut self, path: &Path) {
+        self.retain_recovery = true;
+        let notice = format!("Video recovery data retained at {}", path.display());
+        self.recovery_notice = Some(match self.recovery_notice.take() {
+            Some(previous) => format!("{previous}\n{notice}"),
+            None => notice,
+        });
+    }
+}
 
 pub(super) fn text(path: &Path) -> Result<String, String> {
     path.to_str().map(str::to_owned).ok_or_else(|| "video path is not UTF-8".into())

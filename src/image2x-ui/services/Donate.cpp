@@ -47,33 +47,29 @@ int MainWindow::Donate_DownloadOnlineQRCode()
     if (data.value(QStringLiteral("github_qr")).toBool())
     {
         emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Github."));
-        emit Send_Donate_ReplaceQRCode(Current_Path + "/Online_Donate_QRCode_Github.jpg");
-        return 1;
     }
-    emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Github."));
+    else
+        emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Github."));
     if (data.value(QStringLiteral("gitee_attempted")).toBool())
     {
         emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Gitee."));
         if (data.value(QStringLiteral("gitee_qr")).toBool())
         {
             emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Gitee."));
-            emit Send_Donate_ReplaceQRCode(Current_Path + "/Online_Donate_QRCode_Gitee.jpg");
-            return 1;
         }
-        emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Gitee."));
+        else
+            emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Gitee."));
     }
-    emit Send_Donate_ReplaceQRCode("");
-    return 0;
+    const QString qrPath = data.value(QStringLiteral("qr_path")).toString();
+    emit Send_Donate_ReplaceQRCode(qrPath);
+    return qrPath.isEmpty() ? 0 : 1;
 }
 
 void MainWindow::Donate_ReplaceQRCode(QString QRCodePath)
 {
     if(QRCodePath!="")ui->label_DonateQRCode->setStyleSheet("image: url(\""+QRCodePath+"\");");
     //=================================
-    if(isFirstTimeStart)return;
-    ui->tabWidget->setCurrentIndex(0);
-    emit Send_SystemTray_NewMessage(tr("Please donate to support developers, so we can bring further update for this software, thank you!"));
-    if(QRandomGenerator::global()->bounded(1000000)<250000)FinishedProcessing_DN();
+    backendClient->requestPromotion(isFirstTimeStart);
 }
 
 void MainWindow::FinishedProcessing_DN()

@@ -56,11 +56,27 @@ BackendClient::BackendClient(QObject *parent)
             QTimer::singleShot(100, this, &BackendClient::connectSocket);
     });
     connect(&socket, &QLocalSocket::readyRead, this, &BackendClient::readSocket);
+    connect(&socket, &QLocalSocket::disconnected, this, [this] {
+        {
+            QMutexLocker locker(&runtimeMutex);
+            runtimeSnapshot = {};
+            capabilities.clear();
+            runtimeRecords.clear();
+        }
+        {
+            QMutexLocker locker(&modelMutex);
+            modelRecords.clear();
+        }
+        runtimeSnapshotId.clear();
+        emit runtimeSnapshotReadyChanged();
+    });
     connect(&socket,
             &QLocalSocket::errorOccurred,
             this,
             [this](QLocalSocket::LocalSocketError) {
                 emit unavailable(socket.errorString());
+                if (backendProcess.state() != QProcess::NotRunning)
+                    QTimer::singleShot(100, this, &BackendClient::connectSocket);
             });
 }
 
@@ -172,6 +188,12 @@ bool BackendClient::modelAvailable(const QString &model) const
 {
     QMutexLocker locker(&modelMutex);
     return modelRecords.value(model).value(QStringLiteral("available")).toBool();
+}
+
+QString BackendClient::modelRoot(const QString &model) const
+{
+    QMutexLocker locker(&modelMutex);
+    return modelRecords.value(model).value(QStringLiteral("root")).toString();
 }
 
 QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int timeoutMs,
@@ -478,6 +500,60 @@ void BackendClient::requestSupporters(const QString &requestId)
                      {QStringLiteral("id"), requestId}});
 }
 
+void BackendClient::requestRuntimeSnapshot(const QString &applicationDirectory)
+{
+    if (!isConnected())
+        return;
+    {
+        QMutexLocker locker(&runtimeMutex);
+        runtimeSnapshot = {};
+        snapshotApplicationDirectory = applicationDirectory;
+    }
+    runtimeSnapshotId = QStringLiteral("runtime-snapshot-%1").arg(nextRequestId++);
+    send({{QStringLiteral("type"), QStringLiteral("runtime_snapshot")},
+          {QStringLiteral("id"), runtimeSnapshotId},
+          {QStringLiteral("application_directory"), applicationDirectory}});
+}
+
+QJsonObject BackendClient::runtimeLayout(const QString &engine, const QString &applicationDirectory) const
+{
+    QMutexLocker locker(&runtimeMutex);
+    if (snapshotApplicationDirectory != applicationDirectory) return {};
+    return runtimeSnapshot.value(QStringLiteral("layouts")).toObject().value(engine).toObject();
+}
+
+QJsonObject BackendClient::componentInventory() const
+{
+    QMutexLocker locker(&runtimeMutex);
+    return runtimeSnapshot.value(QStringLiteral("inventory")).toObject();
+}
+
+bool BackendClient::runtimeSnapshotReady() const
+{
+    QMutexLocker locker(&runtimeMutex);
+    return !runtimeSnapshot.isEmpty();
+}
+
+bool BackendClient::hasCapability(const QString &capability) const
+{
+    QMutexLocker locker(&runtimeMutex);
+    return capabilities.contains(capability);
+}
+
+void BackendClient::requestPromotion(bool firstStart)
+{
+    pendingPromotions.enqueue(firstStart);
+    sendPendingPromotions();
+}
+
+void BackendClient::sendPendingPromotions()
+{
+    while (isConnected() && !pendingPromotions.isEmpty())
+        send({{QStringLiteral("type"), QStringLiteral("promotion_decision")},
+              {QStringLiteral("id"), QStringLiteral("promotion-%1").arg(nextRequestId++)},
+              {QStringLiteral("first_start"), pendingPromotions.dequeue()}});
+}
+
 void BackendClient::queueUiProgress(QJsonObject request)
 {
     const QString action = request.value(QStringLiteral("action")).toString();
@@ -560,13 +636,6 @@ void BackendClient::connectSocket()
     if (socket.state() != QLocalSocket::UnconnectedState)
         return;
     socket.connectToServer(socketPath);
-    if (!socket.waitForConnected(1000))
-    {
-        if (backendProcess.state() != QProcess::NotRunning)
-            QTimer::singleShot(100, this, &BackendClient::connectSocket);
-        else
-            emit unavailable(socket.errorString());
-    }
 }
 
 void BackendClient::readSocket()
@@ -589,6 +658,54 @@ void BackendClient::readSocket()
         }
         const QJsonObject event = document.object();
         const QString id = event.value(QStringLiteral("id")).toString();
+        if (!runtimeSnapshotId.isEmpty() && id == runtimeSnapshotId)
+        {
+            runtimeSnapshotId.clear();
+            const QJsonObject data = event.value(QStringLiteral("data")).toObject();
+            const QJsonObject layouts = data.value(QStringLiteral("layouts")).toObject();
+            const QJsonObject inventory = data.value(QStringLiteral("inventory")).toObject();
+            bool validLayouts = layouts.size() == 5;
+            const QStringList engines{QStringLiteral("waifu2x-ncnn-vulkan"),
+                QStringLiteral("srmd-ncnn-vulkan"), QStringLiteral("realsr-ncnn-vulkan"),
+                QStringLiteral("realesrgan-ncnn-vulkan"), QStringLiteral("realcugan-ncnn-vulkan")};
+            for (const QString &engine : engines)
+            {
+                const QJsonObject layout = layouts.value(engine).toObject();
+                validLayouts = validLayouts && layout.value(QStringLiteral("directory")).isString()
+                    && layout.value(QStringLiteral("executable")).isString()
+                    && layout.value(QStringLiteral("runtime_directory")).isString()
+                    && layout.value(QStringLiteral("model_directory")).isString()
+                    && layout.value(QStringLiteral("available")).isBool()
+                    && layout.value(QStringLiteral("missing")).isArray()
+                    && layout.value(QStringLiteral("install_instruction")).isString();
+            }
+            if (!event.value(QStringLiteral("ok")).toBool()
+                || event.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_snapshot")
+                || !validLayouts
+                || !inventory.value(QStringLiteral("missing_distributable")).isBool()
+                || !inventory.value(QStringLiteral("missing_proprietary")).isBool())
+            {
+                emit unavailable(QStringLiteral("Runtime discovery failed: ")
+                    + data.value(QStringLiteral("message")).toString());
+            }
+            else
+            {
+                {
+                    QMutexLocker locker(&runtimeMutex);
+                    runtimeSnapshot = data;
+                }
+                emit runtimeSnapshotReadyChanged();
+            }
+        }
+        if (id.startsWith(QStringLiteral("promotion-")))
+        {
+            if (event.value(QStringLiteral("ok")).toBool()
+                && event.value(QStringLiteral("event")).toString() == QStringLiteral("promotion_decision"))
+                emit promotionDecision(event.value(QStringLiteral("data")).toObject());
+            else
+                emit unavailable(QStringLiteral("Unable to decide promotion: ")
+                    + event.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        }
         if (progressInFlight && !progressRequests.isEmpty()
             && id == progressRequests.head().value(QStringLiteral("id")).toString())
         {
@@ -697,7 +814,16 @@ void BackendClient::readSocket()
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("hello")
             && event.value(QStringLiteral("ok")).toBool())
         {
+            QSet<QString> values;
+            for (const QJsonValue &value : event.value(QStringLiteral("data")).toObject()
+                                               .value(QStringLiteral("capabilities")).toArray())
+                if (value.isString()) values.insert(value.toString());
+            {
+                QMutexLocker locker(&runtimeMutex);
+                capabilities = values;
+            }
             emit ready();
+            sendPendingPromotions();
         }
     }
 }

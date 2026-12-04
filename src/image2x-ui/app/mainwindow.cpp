@@ -98,12 +98,56 @@ MainWindow::MainWindow(QWidget *parent)
     connect(backendClient, &BackendClient::unavailable, this, [this](const QString &message) {
         if (isStart_CurrentFile)
             NewTaskFinished_CurrentFile = true;
-        if (message.startsWith(QStringLiteral("Progress ")))
+        if (message.startsWith(QStringLiteral("Progress "))
+            || message.startsWith(QStringLiteral("Runtime discovery failed"))
+            || message.startsWith(QStringLiteral("Unable to decide promotion")))
             emit Send_TextBrowser_NewMessage(message);
     });
     connect(backendClient, &BackendClient::ready, this, [this] {
+        backendClient->requestRuntimeSnapshot(Current_Path);
         backendClient->listModels();
         backendClient->validateRuntime();
+    });
+    connect(backendClient, &BackendClient::runtimeSnapshotReadyChanged, this, [this] {
+#ifdef PLATFORM_LINUX
+        if (!backendClient->runtimeSnapshotReady())
+        {
+            refreshComponentDownloadButtons();
+            return;
+        }
+        const RuntimeDependencies dependencies(Current_Path, backendClient);
+        const QString runtime = dependencies.runtimeDirectory();
+        const QString proprietary = dependencies.proprietaryModelDirectory();
+        if (runtime.isEmpty() || proprietary.isEmpty())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to initialize runtime directories."));
+            return;
+        }
+        qputenv("IMAGE2X_RUNTIME_DIRECTORY", runtime.toUtf8());
+        qputenv("IMAGE2X_PROPRIETARY_MODEL_ROOT", proprietary.toUtf8());
+        on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(
+            ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex());
+        refreshComponentDownloadButtons();
+        if (!latestModelsEvent.isEmpty())
+            UpdateProprietaryModelAvailability(latestModelsEvent);
+        if (firstRunWaitingForRuntime)
+        {
+            firstRunWaitingForRuntime = false;
+            QTimer::singleShot(0, this, &MainWindow::Tip_FirstTimeStart);
+        }
+#endif
+    });
+    connect(backendClient, &BackendClient::promotionDecision, this, [this](const QJsonObject &data) {
+        if (!data.value(QStringLiteral("notify")).isBool()
+            || !data.value(QStringLiteral("popup")).isBool())
+        {
+            qWarning() << "Invalid promotion decision from backend.";
+            return;
+        }
+        if (!data.value(QStringLiteral("notify")).toBool()) return;
+        ui->tabWidget->setCurrentIndex(0);
+        emit Send_SystemTray_NewMessage(tr("Please donate to support developers, so we can bring further update for this software, thank you!"));
+        if (data.value(QStringLiteral("popup")).toBool()) FinishedProcessing_DN();
     });
     connect(backendClient, &BackendClient::eventReceived, this, [this](const QJsonObject &event) {
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime"))
@@ -133,20 +177,6 @@ MainWindow::MainWindow(QWidget *parent)
                              .filePath(QStringLiteral("image2x-core")),
 #endif
                          QCoreApplication::applicationDirPath());
-#ifdef PLATFORM_LINUX
-    const RuntimeDependencies runtimeDependencies(Current_Path, backendClient);
-    const QString runtimeDirectory = runtimeDependencies.runtimeDirectory();
-    const QString proprietaryDirectory = runtimeDependencies.proprietaryModelDirectory();
-    if (!runtimeDirectory.isEmpty() && !proprietaryDirectory.isEmpty())
-    {
-        qputenv("IMAGE2X_RUNTIME_DIRECTORY", runtimeDirectory.toUtf8());
-        qputenv("IMAGE2X_PROPRIETARY_MODEL_ROOT", proprietaryDirectory.toUtf8());
-    }
-    else
-    {
-        qWarning() << "Unable to initialize runtime directories.";
-    }
-#endif
     refreshComponentDownloadButtons();
     connect(ui->pushButton_TileSize_Add_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked);
     connect(ui->pushButton_TileSize_Minus_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Minus_TileSize_RealESRGAN_clicked);
@@ -214,6 +244,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_Table_EnableSorting(bool)), this, SLOT(Table_EnableSorting(bool)));
     connect(this, SIGNAL(Send_Add_progressBar_CompatibilityTest()), this, SLOT(Add_progressBar_CompatibilityTest()));
     connect(this, SIGNAL(Send_Unable2Connect_RawGithubusercontentCom()), this, SLOT(Unable2Connect_RawGithubusercontentCom()));
+    connect(this, &MainWindow::Send_Donate_ReplaceQRCode, this, &MainWindow::Donate_ReplaceQRCode);
     connect(this, SIGNAL(Send_SetEnable_pushButton_ForceRetry_self()), this, SLOT(SetEnable_pushButton_ForceRetry_self()));
     connect(this, SIGNAL(Send_SystemTray_NewMessage(QString)), this, SLOT(SystemTray_NewMessage(QString)));
     connect(this, SIGNAL(Send_PrograssBar_Range_min_max(int, int)), this, SLOT(progressbar_setRange_min_max(int, int)));
@@ -304,6 +335,8 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // Backend shutdown may emit disconnect notifications after the UI is gone.
+    disconnect(backendClient, nullptr, this, nullptr);
     delete ui;
 }
 
@@ -1359,6 +1392,15 @@ void MainWindow::Tip_FirstTimeStart()
     }
     else
     {
+#ifdef PLATFORM_LINUX
+        if (!backendClient->runtimeSnapshotReady())
+        {
+            if (!firstRunWaitingForRuntime)
+                emit Send_TextBrowser_NewMessage(tr("Waiting for runtime discovery before first-time setup."));
+            firstRunWaitingForRuntime = true;
+            return;
+        }
+#endif
         isFirstTimeStart=true;
         /*
           弹出语言选择对话框
@@ -1760,8 +1802,13 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int i
 {
 #ifdef PLATFORM_LINUX
     RuntimeDependencies dependencies(Current_Path, backendClient);
-    Waifu2x_ncnn_vulkan_FolderPath = dependencies.engineDirectory(RuntimeEngine::Waifu2xNcnnVulkan);
-    Waifu2x_ncnn_vulkan_ProgramPath = dependencies.executable(RuntimeEngine::Waifu2xNcnnVulkan);
+    const QString directory = dependencies.engineDirectory(RuntimeEngine::Waifu2xNcnnVulkan);
+    const QString executable = dependencies.executable(RuntimeEngine::Waifu2xNcnnVulkan);
+    if (!directory.isEmpty() && !executable.isEmpty())
+    {
+        Waifu2x_ncnn_vulkan_FolderPath = directory;
+        Waifu2x_ncnn_vulkan_ProgramPath = executable;
+    }
     ui->checkBox_TTA_vulkan->setEnabled(true);
     Q_UNUSED(index);
     return;
@@ -1825,13 +1872,7 @@ bool MainWindow::ValidateRuntimeDependencies()
 
     if (Table_model_gif->rowCount() > 0)
     {
-        const QJsonObject hello = backendClient->runRequestBlocking(
-            QJsonObject{{QStringLiteral("type"), QStringLiteral("hello")},
-                        {QStringLiteral("id"), QStringLiteral("gif-capability")}}, 5000);
-        const QJsonArray capabilities = hello.value(QStringLiteral("data")).toObject()
-                                            .value(QStringLiteral("capabilities")).toArray();
-        if (!hello.value(QStringLiteral("ok")).toBool()
-            || !capabilities.contains(QStringLiteral("process_gif"))
+        if (!backendClient->hasCapability(QStringLiteral("process_gif"))
             || !backendClient->runtimeAvailable(QStringLiteral("realcugan-ncnn-vulkan")))
         {
             const QString message = tr("The Rust GIF backend or the Real-CUGAN runtime is unavailable.");

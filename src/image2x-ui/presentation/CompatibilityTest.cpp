@@ -223,36 +223,23 @@ void MainWindow::on_pushButton_compatibilityTest_clicked()
 }
 
 #ifdef PLATFORM_LINUX
-static QJsonObject componentInventory(BackendClient *backend, const RuntimeDependencies &dependencies)
+static QJsonObject componentInventory(BackendClient *backend)
 {
     if (!backend) return {};
-    const QJsonObject response = backend->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("component_inventory")},
-        {QStringLiteral("id"), QStringLiteral("component-inventory")},
-        {QStringLiteral("runtime_directory"), dependencies.runtimeDirectory()},
-        {QStringLiteral("model_directory"), dependencies.proprietaryModelDirectory()}
-    }, 30000);
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        qWarning() << "Unable to inspect components:"
-                   << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
-        return {};
-    }
-    return response.value(QStringLiteral("data")).toObject();
+    return backend->componentInventory();
 }
 #endif
 
 void MainWindow::refreshComponentDownloadButtons()
 {
 #ifdef PLATFORM_LINUX
-    const RuntimeDependencies dependencies(Current_Path, backendClient);
-    const QJsonObject inventory = componentInventory(backendClient, dependencies);
+    const QJsonObject inventory = componentInventory(backendClient);
     const bool downloadRunning = componentDownloadProcess != nullptr;
-    ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool(true));
-    ui->pushButton_InstallLinuxRuntime->setEnabled(!downloadRunning);
+    ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool());
+    ui->pushButton_InstallLinuxRuntime->setEnabled(!downloadRunning && !inventory.isEmpty());
     ui->pushButton_DownloadProprietaryModels->setVisible(
-        inventory.value(QStringLiteral("missing_proprietary")).toBool(true));
-    ui->pushButton_DownloadProprietaryModels->setEnabled(!downloadRunning);
+        inventory.value(QStringLiteral("missing_proprietary")).toBool());
+    ui->pushButton_DownloadProprietaryModels->setEnabled(!downloadRunning && !inventory.isEmpty());
 #endif
 }
 
@@ -300,8 +287,7 @@ void MainWindow::showComponentProgressDialog(ComponentDownloadMode mode)
 bool MainWindow::showComponentDownloadDialog()
 {
 #ifdef PLATFORM_LINUX
-    const RuntimeDependencies dependencies(Current_Path, backendClient);
-    const QJsonObject inventory = componentInventory(backendClient, dependencies);
+    const QJsonObject inventory = componentInventory(backendClient);
     if (inventory.isEmpty())
     {
         QMessageBox::warning(this, tr("Component download failed"), tr("Unable to inspect components."));
@@ -498,16 +484,17 @@ void MainWindow::finishComponentDownload(bool success, const QString &message)
     {
         componentDownloadProgress->setValue(componentDownloadProgress->maximum());
     }
-    refreshComponentDownloadButtons();
     if (!success)
     {
         QMessageBox::warning(this, tr("Component download failed"), message);
     }
     else
     {
+        backendClient->requestRuntimeSnapshot(Current_Path);
         backendClient->validateRuntime();
         backendClient->listModels();
     }
+    refreshComponentDownloadButtons();
     if (componentDownloadDialog != nullptr)
     {
         componentDownloadDialog->done(success ? QDialog::Accepted : QDialog::Rejected);
@@ -752,15 +739,20 @@ int MainWindow::Waifu2x_Compatibility_Test()
         outputPath, isCompatible_RealESRGAN,
         isCompatible_RealESRGAN_CPU);
 
-    const QString installedProprietaryRoot = runtimeDependencies.installedModelDirectory();
-    const QString proprietaryEngineDirectory = QDir(installedProprietaryRoot).filePath(
-        QStringLiteral("realesrgan-ncnn-vulkan"));
     for (const ModelTestCase &model : proprietaryModelTestMatrix())
     {
         if (!proprietaryModelAvailability.value(model.name, false))
         {
             continue;
         }
+        const QString modelRoot = backendClient->modelRoot(model.name);
+        if (modelRoot.isEmpty())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to locate the proprietary model: ") + model.name);
+            continue;
+        }
+        const QString proprietaryEngineDirectory = QDir(modelRoot).filePath(
+            QStringLiteral("realesrgan-ncnn-vulkan"));
         const QString modelOutputPath = QDir(testDirectory).filePath(
             QStringLiteral("proprietary-%1.png").arg(model.name));
         bool gpuResult = false;

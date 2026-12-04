@@ -116,6 +116,7 @@ public:
     ComponentDownloadMode componentDownloadMode = ComponentDownloadMode::Distributable;
     bool componentDownloadStartupDialog = false;
     bool componentDownloadSucceeded = false;
+    bool firstRunWaitingForRuntime = false;
     bool componentProcessHandled = false;
     QGroupBox *proprietaryCompatibilityGroup = nullptr;
     QLabel *proprietaryCompatibilityStatus = nullptr;

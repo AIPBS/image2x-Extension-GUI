@@ -3,6 +3,8 @@
 
 #include <QDebug>
 #include <QJsonArray>
+#include <QCoreApplication>
+#include <QThread>
 
 RuntimeDependencies::RuntimeDependencies(const QString &applicationDirectory, BackendClient *backend)
     : applicationDirectory(applicationDirectory), backend(backend)
@@ -25,21 +27,34 @@ QJsonObject RuntimeDependencies::request(RuntimeEngine engine, const QString &mo
         qWarning() << "Runtime backend is unavailable.";
         return {};
     }
-    const QJsonObject response = backend->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("runtime_layout")},
-        {QStringLiteral("id"), QStringLiteral("runtime-layout")},
-        {QStringLiteral("application_directory"), applicationDirectory},
-        {QStringLiteral("engine"), name},
-        {QStringLiteral("model_relative_path"), modelRelativePath.isEmpty() ? QJsonValue() : QJsonValue(modelRelativePath)}
-    }, 30000);
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || response.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_layout"))
+    QJsonObject data;
+    if (modelRelativePath.isEmpty())
+        data = backend->runtimeLayout(name, applicationDirectory);
+    else if (QCoreApplication::instance()
+             && QThread::currentThread() == QCoreApplication::instance()->thread())
     {
-        qWarning() << "Runtime discovery failed:"
-                   << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+        qWarning() << "Specific model discovery must run outside the UI thread.";
         return {};
     }
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    else
+    {
+        const QJsonObject response = backend->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("runtime_layout")},
+            {QStringLiteral("id"), QStringLiteral("runtime-layout")},
+            {QStringLiteral("application_directory"), applicationDirectory},
+            {QStringLiteral("engine"), name},
+            {QStringLiteral("model_relative_path"), modelRelativePath}
+        }, 30000);
+        if (!response.value(QStringLiteral("ok")).toBool()
+            || response.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_layout"))
+        {
+            qWarning() << "Runtime discovery failed:"
+                       << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+            return {};
+        }
+        data = response.value(QStringLiteral("data")).toObject();
+    }
+    if (data.isEmpty()) return {};
     if (!data.value(QStringLiteral("runtime_directory")).isString()
         || !data.value(QStringLiteral("model_directory")).isString()
         || !data.value(QStringLiteral("directory")).isString()

@@ -22,6 +22,7 @@
 #include <QMutex>
 #include <QProcess>
 #include <QQueue>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <atomic>
@@ -64,6 +65,12 @@ public:
     void listModels();
     void validateRuntime();
     void requestSupporters(const QString &requestId);
+    void requestRuntimeSnapshot(const QString &applicationDirectory);
+    QJsonObject runtimeLayout(const QString &engine, const QString &applicationDirectory) const;
+    QJsonObject componentInventory() const;
+    bool runtimeSnapshotReady() const;
+    bool hasCapability(const QString &capability) const;
+    void requestPromotion(bool firstStart);
     void queueUiProgress(QJsonObject request);
     void requestUiEstimate(quint64 elapsed);
     void invalidateProgressEstimates();
@@ -78,6 +85,7 @@ public:
     QStringList runtimeMissing(const QString &engine) const;
     bool hasModelRecords() const;
     bool modelAvailable(const QString &model) const;
+    QString modelRoot(const QString &model) const;
     QJsonObject runRequestBlocking(const QJsonObject &request, int timeoutMs,
                                   const std::atomic_bool *stopRequested = nullptr) const;
     BackendProcessResult runCommandBlocking(const QString &program,
@@ -125,11 +133,14 @@ signals:
     void unavailable(const QString &message);
     void uiProgress(const QJsonObject &data);
     void fileEstimate(const QJsonObject &data);
+    void runtimeSnapshotReadyChanged();
+    void promotionDecision(const QJsonObject &data);
 
 private slots:
     void connectSocket();
     void readSocket();
     void sendNextUiProgress();
+    void sendPendingPromotions();
 
 private:
     void send(const QJsonObject &request);
@@ -153,6 +164,11 @@ private:
     QString fileEstimateRequestId;
     mutable QMutex runtimeMutex;
     QMap<QString, QJsonObject> runtimeRecords;
+    QJsonObject runtimeSnapshot;
+    QSet<QString> capabilities;
+    QString snapshotApplicationDirectory;
+    QString runtimeSnapshotId;
+    QQueue<bool> pendingPromotions;
     mutable QMutex modelMutex;
     QMap<QString, QJsonObject> modelRecords;
 };

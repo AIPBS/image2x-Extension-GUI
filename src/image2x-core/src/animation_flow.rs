@@ -1,0 +1,283 @@
+//! Planning and completion of animation jobs around the model callback.
+use crate::file_movement::{self, Movement};
+use crate::file_service::{self, FileOperation};
+use crate::image_media;
+use crate::image_media_request::ImageMediaRequest;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AnimationFlow {
+    Plan {
+        source: String,
+        scale: f64,
+        scale_label: String,
+        denoise: i32,
+        custom_width: Option<i32>,
+        custom_height: Option<i32>,
+    },
+    Geometry {
+        source: String,
+        scale: i32,
+        custom_width: Option<i32>,
+        custom_height: Option<i32>,
+        overscaled: bool,
+        aspect: String,
+        gif: bool,
+    },
+    Finish {
+        source: String,
+        interrupted: bool,
+        scaled: bool,
+        delete_original: bool,
+        replace_original: bool,
+        trash_original: bool,
+        trash_replaced: bool,
+        output_directory: Option<String>,
+        keep_name: bool,
+        keep_parent: bool,
+        overwrite: bool,
+        result: String,
+    },
+}
+
+fn source_info(source: &str) -> Result<(PathBuf, String, String), String> {
+    let input = Path::new(source);
+    let path = if input.is_absolute() {
+        input.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("current directory: {e}"))?
+            .join(input)
+    };
+    if !path.is_file() {
+        return Err("animation source is not a file".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("animation filename is invalid")?;
+    let (base, ext) = name.rsplit_once('.').unwrap_or(("", ""));
+    Ok((path.clone(), base.into(), ext.into()))
+}
+fn paths(source: &Path, base: &str, ext: &str) -> Result<(PathBuf, PathBuf), String> {
+    let dir = source
+        .parent()
+        .ok_or("animation source directory is missing")?;
+    Ok((
+        dir.join(format!("{base}_{ext}_splitFramesFolder_W2xEX")),
+        dir.join(format!("{base}_{ext}_scaledFramesFolder_W2xEX")),
+    ))
+}
+fn dimensions(id: &str, source: &str) -> Result<(i32, i32), String> {
+    let value = image_media::run(
+        &format!("{id}-dimensions"),
+        ImageMediaRequest::Inspect {
+            input_path: source.into(),
+        },
+    )?;
+    let w = value["width"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or("invalid image width")?;
+    let h = value["height"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or("invalid image height")?;
+    Ok((w, h))
+}
+fn fractional(id: &str, source: &str, scale: f64) -> Result<(i32, i32), String> {
+    let (w, h) = dimensions(id, source)?;
+    let w = (w as f64 * scale).round();
+    let h = (h as f64 * scale).round();
+    if w < 1.0 || h < 1.0 || w > i32::MAX as f64 || h > i32::MAX as f64 {
+        return Err("invalid animation resolution".into());
+    }
+    Ok((w as i32, h as i32))
+}
+fn remove_dir(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("animation cache cleanup: {e}")),
+    }
+}
+fn trash(path: &Path) -> Result<(), String> {
+    file_service::execute(&FileOperation::Trash {
+        path: path.to_string_lossy().into_owned(),
+    })
+    .map_err(|e| format!("trash original: {e}"))?;
+    Ok(())
+}
+fn replace(source: &Path, output: &Path, recycle: bool) -> Result<(), String> {
+    if fs::canonicalize(source).map_err(|e| e.to_string())?
+        == fs::canonicalize(output).map_err(|e| e.to_string())?
+    {
+        return Err("animation output is the original".into());
+    }
+    if !recycle {
+        return fs::rename(output, source).map_err(|e| format!("replace original: {e}"));
+    }
+    // The backup keeps the original alive until publication succeeds; no lock is held across trashing.
+    let backup = source.with_file_name(format!(
+        ".image2x-replaced-{}-{}",
+        std::process::id(),
+        uuid()
+    ));
+    fs::hard_link(source, &backup).map_err(|e| format!("original backup: {e}"))?;
+    if let Err(e) = fs::rename(output, source) {
+        let _ = fs::remove_file(&backup);
+        return Err(format!("replace original: {e}"));
+    }
+    trash(&backup)
+}
+fn uuid() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
+    match request {
+        AnimationFlow::Plan {
+            source,
+            scale,
+            scale_label,
+            denoise,
+            custom_width,
+            custom_height,
+        } => {
+            if !scale.is_finite() || scale <= 0.0 || scale_label.contains(['/', '\\']) {
+                return Err("invalid animation scale".into());
+            }
+            let (source_path, base, ext) = source_info(&source)?;
+            let (split, scaled) = paths(&source_path, &base, &ext)?;
+            let custom = match (custom_width, custom_height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+                (None, None) => None,
+                _ => return Err("invalid custom animation resolution".into()),
+            };
+            let temporary = if custom.is_none() && scale != scale.round() {
+                Some(fractional(id, &source, scale)?)
+            } else {
+                None
+            };
+            let suffix = custom
+                .map(|(w, h)| format!("{w}x{h}"))
+                .unwrap_or_else(|| format!("{scale_label}x"));
+            let result = source_path
+                .parent()
+                .ok_or("animation directory missing")?
+                .join(format!("{base}_{suffix}_{denoise}n_W2xEX.{ext}"));
+            Ok(
+                json!({"split": split, "scaled": scaled, "result": result, "temporary_width": temporary.map(|v| v.0), "temporary_height": temporary.map(|v| v.1)}),
+            )
+        }
+        AnimationFlow::Geometry {
+            source,
+            scale,
+            custom_width,
+            custom_height,
+            overscaled,
+            aspect,
+            gif,
+        } => {
+            let geometry = match (custom_width, custom_height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => {
+                    if !gif || aspect == "ignore" {
+                        format!("{w}x{h}!")
+                    } else if aspect == "fit" {
+                        format!("{w}x{h}")
+                    } else if aspect == "expand" {
+                        if w > h {
+                            w.to_string()
+                        } else {
+                            format!("x{h}")
+                        }
+                    } else {
+                        return Err("invalid aspect mode".into());
+                    }
+                }
+                (None, None) if overscaled && scale > 0 => {
+                    let (w, h) = dimensions(id, &source)?;
+                    format!(
+                        "{}x{}!",
+                        w.checked_mul(scale).ok_or("width overflow")?,
+                        h.checked_mul(scale).ok_or("height overflow")?
+                    )
+                }
+                (None, None) => String::new(),
+                _ => return Err("invalid custom animation resolution".into()),
+            };
+            Ok(json!({"geometry": geometry}))
+        }
+        AnimationFlow::Finish {
+            source,
+            interrupted,
+            scaled,
+            delete_original,
+            replace_original,
+            trash_original,
+            trash_replaced,
+            output_directory,
+            keep_name,
+            keep_parent,
+            overwrite,
+            result,
+        } => {
+            let (path, base, ext) = source_info(&source)?;
+            let (split, scaled_dir) = paths(&path, &base, &ext)?;
+            remove_dir(&split)?;
+            remove_dir(&scaled_dir)?;
+            if interrupted {
+                return Ok(json!({"status":"Interrupted", "progress":false}));
+            }
+            if !scaled {
+                return Ok(json!({"status":"Failed", "progress":true}));
+            }
+            let output = Path::new(&result);
+            if !output.is_file() {
+                return Ok(
+                    json!({"status":"Failed", "progress":true, "message":"Unable to assemble APNG."}),
+                );
+            }
+            if fs::canonicalize(output).map_err(|e| e.to_string())?
+                == fs::canonicalize(&path).map_err(|e| e.to_string())?
+            {
+                return Err("animation output is the original".into());
+            }
+            let mut final_path = result.clone();
+            if replace_original {
+                replace(&path, output, trash_replaced)?;
+                final_path = path.to_string_lossy().into_owned();
+            } else if delete_original {
+                if trash_original {
+                    trash(&path)?;
+                } else {
+                    fs::remove_file(&path).map_err(|e| format!("remove original: {e}"))?;
+                }
+            }
+            if let Some(directory) = output_directory {
+                final_path = file_movement::execute(Movement::Output {
+                    output: final_path,
+                    source: source.clone(),
+                    directory,
+                    keep_name,
+                    keep_parent,
+                    overwrite,
+                })
+                .map_err(|e| format!("move animation output: {e}"))?["path"]
+                    .as_str()
+                    .ok_or("output path unavailable")?
+                    .to_owned();
+            }
+            Ok(
+                json!({"status": if replace_original || delete_original { "Finished, original file deleted" } else { "Finished" }, "progress":true, "output": final_path}),
+            )
+        }
+    }
+}

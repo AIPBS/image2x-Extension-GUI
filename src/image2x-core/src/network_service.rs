@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::process::run_command;
+use crate::qt_ini::{self, IniValue};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.96 Safari/537.36";
 const RELEASE_URL: &str =
@@ -18,44 +19,68 @@ const GITHUB_ASSETS: &str =
 const GITEE_ASSETS: &str =
     "https://gitee.com/aaronfeng0711/Waifu2x-Extension-GUI/raw/master/.github";
 
-fn curl_args(url: &str) -> io::Result<Vec<String>> {
+fn downloader(url: &str, application: &Path) -> io::Result<(String, Vec<String>)> {
     if !url.starts_with("https://") || url.chars().any(char::is_control) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid HTTPS URL",
         ));
     }
-    Ok([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        "30",
-        "--max-filesize",
-        "67108864",
-        "--user-agent",
-        USER_AGENT,
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect())
+    #[cfg(windows)]
+    {
+        let executable = application.join("wget_waifu2xEX.exe");
+        let program = executable.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "downloader path is not UTF-8")
+        })?;
+        Ok((
+            program.to_owned(),
+            vec![
+                format!("--user-agent={USER_AGENT}"),
+                "--timeout=15".into(),
+                "--tries=1".into(),
+                "--https-only".into(),
+                "--max-redirect=10".into(),
+            ],
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = application;
+        Ok((
+            "curl".to_owned(),
+            [
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "30",
+                "--max-filesize",
+                "67108864",
+                "--user-agent",
+                USER_AGENT,
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        ))
+    }
 }
 
-pub fn download(url: &str, destination: &Path) -> io::Result<()> {
+pub fn download(url: &str, destination: &Path, application: &Path) -> io::Result<()> {
     if destination.as_os_str().is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "empty destination",
         ));
     }
-    let mut args = curl_args(url)?;
+    let (program, mut args) = downloader(url, application)?;
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -86,12 +111,12 @@ pub fn download(url: &str, destination: &Path) -> io::Result<()> {
             .to_str()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path"))?;
         args.extend([
-            "--output".to_owned(),
+            if cfg!(windows) { "-O" } else { "--output" }.to_owned(),
             output.to_owned(),
             "--".to_owned(),
             url.to_owned(),
         ]);
-        let result = run_command("curl", &args, Path::new("."), 35_000, Some(&temporary));
+        let result = run_command(&program, &args, application, 35_000, Some(&temporary));
         if !result.started
             || !result.finished
             || result.timed_out
@@ -103,6 +128,12 @@ pub fn download(url: &str, destination: &Path) -> io::Result<()> {
                 result.diagnostic,
                 result.stderr.trim()
             )));
+        }
+        if fs::metadata(&temporary)?.len() > 67_108_864 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "download exceeds size limit",
+            ));
         }
         fs::rename(&temporary, destination)
     })();
@@ -118,19 +149,53 @@ pub struct DonationResult {
     pub github_qr: bool,
     pub gitee_attempted: bool,
     pub gitee_qr: bool,
+    pub diagnostics: Vec<String>,
 }
 
-pub fn donation_assets(directory: &Path, allow_gitee: bool) -> DonationResult {
+pub fn donation_assets(directory: &Path, allow_gitee: bool, application: &Path) -> DonationResult {
     let list_path = directory.join("TopSupportersList_W2xEX.ini");
     let list_url = |base: &str| format!("{base}/TopSupportersList_W2xEX.ini");
-    let list_downloaded = download(&list_url(GITHUB_ASSETS), &list_path).is_ok()
-        || (allow_gitee && download(&list_url(GITEE_ASSETS), &list_path).is_ok());
-    let valid_qr = |base: &str, name: &str| {
+    let mut diagnostics = Vec::new();
+    let list_downloaded = match download(&list_url(GITHUB_ASSETS), &list_path, application) {
+        Ok(()) => true,
+        Err(error) => {
+            diagnostics.push(format!("GitHub supporter list: {error}"));
+            if allow_gitee {
+                match download(&list_url(GITEE_ASSETS), &list_path, application) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        diagnostics.push(format!("Gitee supporter list: {error}"));
+                        false
+                    }
+                }
+            } else {
+                false
+            }
+        }
+    };
+    let mut valid_qr = |base: &str, name: &str| {
         let path = directory.join(name);
-        download(&format!("{base}/Online_Donate_QRCode.jpg"), &path).is_ok()
-            && fs::metadata(path)
-                .map(|metadata| metadata.len() > 100_000)
-                .unwrap_or(false)
+        match download(
+            &format!("{base}/Online_Donate_QRCode.jpg"),
+            &path,
+            application,
+        ) {
+            Ok(()) => match fs::metadata(path) {
+                Ok(metadata) if metadata.len() > 100_000 => true,
+                Ok(_) => {
+                    diagnostics.push(format!("{name}: image is too small"));
+                    false
+                }
+                Err(error) => {
+                    diagnostics.push(format!("{name}: {error}"));
+                    false
+                }
+            },
+            Err(error) => {
+                diagnostics.push(format!("{name}: {error}"));
+                false
+            }
+        }
     };
     let github_qr = valid_qr(GITHUB_ASSETS, "Online_Donate_QRCode_Github.jpg");
     let gitee_attempted = !github_qr && allow_gitee;
@@ -140,6 +205,21 @@ pub fn donation_assets(directory: &Path, allow_gitee: bool) -> DonationResult {
         github_qr,
         gitee_attempted,
         gitee_qr,
+        diagnostics,
+    }
+}
+
+/// Read the cached supporters text, preserving the fallback when it is absent.
+pub fn supporters(directory: &Path) -> io::Result<Option<String>> {
+    let bytes = match fs::read(directory.join("TopSupportersList_W2xEX.ini")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let values = qt_ini::parse(&bytes, true)?;
+    match values.get("TopSupportersList/List") {
+        Some(IniValue::String(value)) if !value.trim().is_empty() => Ok(Some(value.clone())),
+        _ => Ok(None),
     }
 }
 
@@ -150,10 +230,13 @@ pub struct UpdateResult {
     pub update_available: bool,
 }
 
-pub fn check_update(current_version: &str) -> io::Result<UpdateResult> {
-    let mut args = curl_args(RELEASE_URL)?;
-    args.extend(["--".to_owned(), RELEASE_URL.to_owned()]);
-    let result = run_command("curl", &args, Path::new("."), 35_000, None);
+fn fetch_text(url: &str, application: &Path) -> io::Result<String> {
+    let (program, mut args) = downloader(url, application)?;
+    if cfg!(windows) {
+        args.extend(["-O".into(), "-".into()]);
+    }
+    args.extend(["--".to_owned(), url.to_owned()]);
+    let result = run_command(&program, &args, application, 35_000, None);
     if !result.started
         || !result.finished
         || result.timed_out
@@ -161,12 +244,28 @@ pub fn check_update(current_version: &str) -> io::Result<UpdateResult> {
         || result.diagnostic.contains("truncated")
     {
         return Err(io::Error::other(format!(
-            "update request failed: {} {}",
+            "network request failed: {} {}",
             result.diagnostic,
             result.stderr.trim()
         )));
     }
-    let release: Value = serde_json::from_str(&result.stdout).map_err(io::Error::other)?;
+    if result.stdout.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "network response is empty",
+        ));
+    }
+    Ok(result.stdout)
+}
+
+pub fn check_connectivity(application: &Path) -> io::Result<()> {
+    let url = "https://raw.githubusercontent.com/AaronFeng753/Waifu2x-Extension-GUI/master/.github/ConnectivityTest_githubusercontent.txt";
+    fetch_text(url, application).map(|_| ())
+}
+
+pub fn check_update(current_version: &str, application: &Path) -> io::Result<UpdateResult> {
+    let output = fetch_text(RELEASE_URL, application)?;
+    let release: Value = serde_json::from_str(&output).map_err(io::Error::other)?;
     let latest = release
         .get("tag_name")
         .and_then(Value::as_str)

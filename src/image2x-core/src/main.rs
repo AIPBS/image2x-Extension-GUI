@@ -28,6 +28,8 @@ struct Arguments {
     #[arg(long, default_value = ".")]
     application_directory: PathBuf,
     #[arg(long)]
+    app_data_directory: Option<PathBuf>,
+    #[arg(long)]
     install_components: Option<String>,
     #[arg(long)]
     runtime_directory: Option<PathBuf>,
@@ -57,6 +59,8 @@ fn main() -> Result<()> {
         )
         .context("component installation failed");
     }
+    image2x_core::runtime_paths::configure_flatpak(arguments.app_data_directory.as_deref())
+        .context("configure runtime directories")?;
     #[cfg(windows)]
     if let Some(parent) = arguments.parent_pid {
         transport_windows::watch_parent(parent)?;

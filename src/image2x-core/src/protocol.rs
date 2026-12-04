@@ -65,6 +65,20 @@ pub struct ImageJobStage {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    CheckConnectivity {
+        id: String,
+    },
+    RuntimeLayout {
+        id: String,
+        application_directory: String,
+        engine: String,
+        model_relative_path: Option<String>,
+    },
+    UiProgress {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::ui_progress::Request,
+    },
     AnimationFlow {
         id: String,
         #[serde(flatten)]
@@ -112,6 +126,9 @@ pub enum Request {
         id: String,
         directory: String,
         allow_gitee: bool,
+    },
+    Supporters {
+        id: String,
     },
     ComponentInventory {
         id: String,
@@ -224,6 +241,11 @@ pub enum Request {
         id: String,
         #[serde(flatten)]
         job: FrameJob,
+    },
+    PlanFrames {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::frame_plan::FramePlan,
     },
     Hello {
         id: String,

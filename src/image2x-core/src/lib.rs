@@ -15,6 +15,7 @@ mod file_service;
 pub mod finish_action;
 mod frame_cancel;
 pub mod frame_job;
+pub mod frame_plan;
 mod frame_process;
 mod gif_job;
 mod gif_media;
@@ -35,7 +36,9 @@ pub mod queue_slots;
 mod realcugan_plan;
 mod resolution;
 pub mod runtime;
+pub mod runtime_paths;
 mod settings_store;
+mod ui_progress;
 mod video_audio;
 mod video_clips;
 mod video_media;
@@ -70,18 +73,41 @@ pub enum CoreError {
 pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
     let response = match request {
+        Request::CheckConnectivity { id } => {
+            match network_service::check_connectivity(application_directory) {
+                Ok(()) => Response::ok(id, "connectivity_result", serde_json::json!({})),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
+        Request::RuntimeLayout {
+            id,
+            application_directory,
+            engine,
+            model_relative_path,
+        } => {
+            match runtime_paths::layout(
+                Path::new(&application_directory),
+                &engine,
+                model_relative_path.as_deref(),
+            ) {
+                Ok(layout) => Response::ok(id, "runtime_layout", serde_json::to_value(layout)?),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
         Request::DownloadFile {
             id,
             url,
             destination,
-        } => match network_service::download(&url, Path::new(&destination)) {
-            Ok(()) => Response::ok(id, "download_file", serde_json::json!({})),
-            Err(error) => Response::error(id, error.to_string()),
-        },
+        } => {
+            match network_service::download(&url, Path::new(&destination), application_directory) {
+                Ok(()) => Response::ok(id, "download_file", serde_json::json!({})),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
         Request::CheckUpdate {
             id,
             current_version,
-        } => match network_service::check_update(&current_version) {
+        } => match network_service::check_update(&current_version, application_directory) {
             Ok(result) => Response::ok(id, "update_result", serde_json::to_value(result)?),
             Err(error) => Response::error(id, error.to_string()),
         },
@@ -90,9 +116,21 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             directory,
             allow_gitee,
         } => {
-            let result = network_service::donation_assets(Path::new(&directory), allow_gitee);
+            let result = network_service::donation_assets(
+                Path::new(&directory),
+                allow_gitee,
+                application_directory,
+            );
             Response::ok(id, "donation_assets", serde_json::to_value(result)?)
         }
+        Request::UiProgress { id, operation } => match ui_progress::execute(operation) {
+            Ok(data) => Response::ok(id, "ui_progress", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::Supporters { id } => match network_service::supporters(application_directory) {
+            Ok(text) => Response::ok(id, "supporters", serde_json::json!({"text": text})),
+            Err(error) => Response::error(id, error.to_string()),
+        },
         Request::ComponentInventory {
             id,
             runtime_directory,
@@ -109,7 +147,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "run", "process_image", "process_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "component_inventory", "donation_assets"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {
@@ -297,9 +335,15 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "cancel_frames",
             serde_json::json!({"cancelled": frame_cancel::cancel(&target_id)}),
         ),
+        Request::PlanFrames { id, plan } => match frame_plan::plan(&plan) {
+            Ok(data) => Response::ok(id, "frame_plan", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::ProcessFrames { id, job } => {
             let result = frame_job::run_frame_request(application_directory, &id, &job);
-            Response::ok(id, "process_frames", serde_json::to_value(result)?)
+            let mut data = result.process.wire_value()?;
+            data["frame_count"] = result.frame_count.into();
+            Response::ok(id, "process_frames", data)
         }
         Request::ListModels { id } => {
             let models: Vec<ModelRecord> = model_records(application_directory);
@@ -327,13 +371,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
                 timeout_ms.unwrap_or(60_000),
                 output_path.as_deref().map(Path::new),
             );
-            Response::ok(
-                id,
-                "run_result",
-                serde_json::to_value(result).unwrap_or_else(
-                    |_| serde_json::json!({ "error": "failed to serialize process result" }),
-                ),
-            )
+            Response::ok(id, "run_result", result.wire_value()?)
         }
         Request::ProcessImage {
             id,
@@ -400,13 +438,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
                     retry_count,
                 ),
             };
-            Response::ok(
-                id,
-                "image_result",
-                serde_json::to_value(result).unwrap_or_else(
-                    |_| serde_json::json!({ "error": "failed to serialize image result" }),
-                ),
-            )
+            Response::ok(id, "image_result", result.wire_value()?)
         }
         Request::TestEngine {
             id,

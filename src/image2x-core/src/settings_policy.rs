@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -64,7 +65,28 @@ pub fn finalize(path: &str, had_backup: bool) -> io::Result<Value> {
     Ok(json!({}))
 }
 
-pub fn save(path: String, mut values: IniMap, migration_complete: bool) -> io::Result<Value> {
+// Serializes save/reset requests until their atomic file replacement completes.
+static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
+
+pub fn save(
+    path: String,
+    mut values: IniMap,
+    migration_complete: Option<bool>,
+) -> io::Result<Value> {
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .map_err(|_| io::Error::other("settings lock poisoned"))?;
+    let migration_complete = match migration_complete {
+        Some(value) => value,
+        None => match std::fs::read(&path) {
+            Ok(bytes) => matches!(
+                crate::qt_ini::parse(&bytes, true)?.get("settings/__image2x_migration_complete"),
+                Some(IniValue::String(value)) if value == "true"
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        },
+    };
     values.insert(
         "settings/__image2x_migration_complete".to_owned(),
         IniValue::String(migration_complete.to_string()),
@@ -81,6 +103,9 @@ pub fn save(path: String, mut values: IniMap, migration_complete: bool) -> io::R
 }
 
 pub fn reset(path: String) -> io::Result<Value> {
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .map_err(|_| io::Error::other("settings lock poisoned"))?;
     let mut values = IniMap::new();
     values.insert(
         "settings/__image2x_reset".to_owned(),

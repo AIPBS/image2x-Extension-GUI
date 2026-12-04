@@ -1187,14 +1187,18 @@ void MainWindow::Waifu2x_Finished()
     //===================== 关机 ==============================
     if(ui->comboBox_FinishAction->currentIndex()>0)
     {
-        AutoFinishAction_Message();
         //关机前自动保存设置
-        if(ui->checkBox_AutoSaveSettings->isChecked())
+        if (ui->checkBox_AutoSaveSettings->isChecked() && !Settings_isReseted
+            && Settings_Save() != 0)
         {
-            emit Send_Settings_Save();
+            QMessageBox::warning(this, tr("Error"), tr("Unable to save settings. The finish action was cancelled."));
         }
-        const int finishAction = ui->comboBox_FinishAction->currentIndex();
-        QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown, finishAction);
+        else
+        {
+            AutoFinishAction_Message();
+            const int finishAction = ui->comboBox_FinishAction->currentIndex();
+            QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown, finishAction);
+        }
     }
     //==================== 进度条 =================================
     progressbar_SetToMax(Progressbar_MaxVal);

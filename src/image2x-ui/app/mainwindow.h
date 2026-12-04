@@ -561,6 +561,7 @@ public:
     //======================== 设置 ===========================================
     int Settings_Read_Apply();//读取与apply设置
     bool Settings_isReseted = false;//是否重置设置标记
+    mutable QString settingsResolvedPath;
     QVariant Settings_Read_value(QString Key);
     QVariantMap loadedSettings;
     bool settingsLoadFailed = false;

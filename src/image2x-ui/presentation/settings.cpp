@@ -49,6 +49,8 @@ static bool applyGpuOption(BackendClient *backend, const QList<QMap<QString, QSt
 
 QString MainWindow::Settings_FilePath() const
 {
+    if (!settingsResolvedPath.isEmpty())
+        return settingsResolvedPath;
     const QString settingsDirectory = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
     if (!backendClient)
         return {};
@@ -65,7 +67,8 @@ QString MainWindow::Settings_FilePath() const
                    << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
         return {};
     }
-    return response.value(QStringLiteral("data")).toObject().value(QStringLiteral("path")).toString();
+    settingsResolvedPath = response.value(QStringLiteral("data")).toObject().value(QStringLiteral("path")).toString();
+    return settingsResolvedPath;
 }
 
 /*

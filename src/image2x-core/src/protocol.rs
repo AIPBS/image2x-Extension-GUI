@@ -223,7 +223,7 @@ pub enum Request {
         path: String,
         values: crate::qt_ini::IniMap,
         #[serde(default)]
-        migration_complete: bool,
+        migration_complete: Option<bool>,
     },
     SettingsReset {
         id: String,

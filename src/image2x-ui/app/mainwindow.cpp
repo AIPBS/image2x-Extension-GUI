@@ -347,7 +347,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     {
         QMessageBox Msg(QMessageBox::Question, QString(tr("Notification")), QString(tr("Do you really wanna exit Waifu2x-Extension-GUI ?")), QMessageBox::NoButton, this);
         Msg.setIcon(QMessageBox::Question);
-        QAbstractButton *pYesBtn = Msg.addButton(QString(tr("YES")), QMessageBox::YesRole);
+        Msg.addButton(QString(tr("YES")), QMessageBox::YesRole);
         QAbstractButton *pNoBtn = Msg.addButton(QString(tr("NO")), QMessageBox::NoRole);
         Msg.exec();
         if (Msg.clickedButton() == pNoBtn)
@@ -355,7 +355,13 @@ void MainWindow::closeEvent(QCloseEvent *event)
             event->ignore();
             return;
         }
-        if (Msg.clickedButton() == pYesBtn)isAlreadyClosed=true;
+    }
+    const bool autoSaveSettings = ui->checkBox_AutoSaveSettings->isChecked() && !Settings_isReseted;
+    if (autoSaveSettings && Settings_Save() != 0)
+    {
+        QMessageBox::warning(this, tr("Error"), tr("Unable to save settings. The application will remain open."));
+        event->ignore();
+        return;
     }
     //=============================
     isAlreadyClosed=true;
@@ -373,16 +379,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     AutoUpdate.cancel();
     DownloadOnlineQRCode.cancel();
     //=====
-    bool AutoSaveSettings = ui->checkBox_AutoSaveSettings->isChecked();
-    if(AutoSaveSettings&&(!Settings_isReseted))
-    {
-        Settings_Save();
-        QtConcurrent::run(this, &MainWindow::Auto_Save_Settings_Watchdog,true);
-    }
-    else
-    {
-        QtConcurrent::run(this, &MainWindow::Auto_Save_Settings_Watchdog,false);
-    }
+    QtConcurrent::run(this, &MainWindow::Auto_Save_Settings_Watchdog, autoSaveSettings);
 }
 
 int MainWindow::Auto_Save_Settings_Watchdog(bool)

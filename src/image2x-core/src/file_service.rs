@@ -1,0 +1,185 @@
+//! Filesystem operations requested by the presentation layer.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum FileOperation {
+    MakeDirectory { path: String },
+    RemoveDirectory { path: String },
+    WriteMarker { path: String, message: String },
+    DirectoryWritable { path: String },
+    DirectoryEmpty { path: String },
+    Trash { path: String },
+    Persist { path: String, source: String },
+    FinishAction { program: String, action: String },
+}
+
+pub fn execute(operation: &FileOperation) -> io::Result<Value> {
+    match operation {
+        FileOperation::MakeDirectory { path } => {
+            let path = checked_path(path)?;
+            match fs::create_dir(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        FileOperation::RemoveDirectory { path } => {
+            let path = checked_path(path)?;
+            match fs::remove_dir_all(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        FileOperation::WriteMarker { path, message } => {
+            let message = if message.trim().is_empty() {
+                "Waifu2x-Extension-GUI\nDo NOT delete this file!!"
+            } else {
+                message
+            };
+            fs::write(checked_path(path)?, message)?;
+        }
+        FileOperation::DirectoryWritable { path } => {
+            check_writable(checked_path(path)?)?;
+        }
+        FileOperation::DirectoryEmpty { path } => {
+            let mut entries = fs::read_dir(checked_path(path)?)?;
+            let empty = loop {
+                match entries.next() {
+                    Some(Ok(entry)) if entry.file_name().to_string_lossy().starts_with('.') => {}
+                    Some(Ok(_)) => break false,
+                    Some(Err(error)) => return Err(error),
+                    None => break true,
+                }
+            };
+            return Ok(json!({"empty": empty}));
+        }
+        FileOperation::Trash { path } => {
+            let path = checked_path(path)?;
+            if !path.exists() {
+                return Ok(json!({}));
+            }
+            // Wait for gio to finish before reporting that the file was trashed.
+            let status = Command::new("gio")
+                .arg("trash")
+                .arg("--")
+                .arg(path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!("gio trash failed: {status}")));
+            }
+        }
+        FileOperation::Persist { path, source } => {
+            persist(checked_path(path)?, checked_path(source)?)?;
+        }
+        FileOperation::FinishAction { program, action } => {
+            if action != "standby" && action != "hibernate" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid finish action",
+                ));
+            }
+            // The request owns the helper until it exits, including a failed exit.
+            let status = Command::new(checked_path(program)?).arg(action).status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!("finish action failed: {status}")));
+            }
+        }
+    }
+    Ok(json!({}))
+}
+
+pub(crate) fn persist(destination: &Path, source: &Path) -> io::Result<()> {
+    persist_from(destination, &mut fs::File::open(source)?)
+}
+
+pub(crate) fn persist_bytes(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    persist_from(destination, &mut io::Cursor::new(bytes))
+}
+
+fn persist_from(destination: &Path, source: &mut impl io::Read) -> io::Result<()> {
+    // Each writer owns its temporary file until rename; concurrent saves are last-writer-wins.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    for _ in 0..32 {
+        let temp = parent.join(format!(
+            ".image2x-save-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut output = match options.open(&temp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let result = (|| {
+            io::copy(source, &mut output)?;
+            if let Ok(metadata) = fs::metadata(destination) {
+                output.set_permissions(metadata.permissions())?;
+            }
+            output.sync_all()?;
+            drop(output);
+            fs::rename(&temp, destination)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        return result;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "unable to reserve save file",
+    ))
+}
+
+fn checked_path(path: &str) -> io::Result<&Path> {
+    if path.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty path"));
+    }
+    Ok(Path::new(path))
+}
+
+fn check_writable(path: &Path) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..32 {
+        let name = format!(
+            ".image2x-write-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let probe = path.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(mut file) => {
+                let result = file.write_all(b"image2x");
+                drop(file);
+                let cleanup = fs::remove_file(probe);
+                result?;
+                return cleanup;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "unable to reserve writable probe",
+    ))
+}

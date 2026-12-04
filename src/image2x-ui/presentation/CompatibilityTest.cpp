@@ -129,7 +129,6 @@ static QString compatibilityReportRow(const QJsonObject &row)
         return MainWindow::tr("%1 (CPU): %2").arg(name, translated);
     return MainWindow::tr("%1: %2").arg(name, translated);
 }
-#endif
 
 void MainWindow::InitializeCompatibilityCpuCheckboxes()
 {
@@ -289,24 +288,6 @@ void MainWindow::RetranslateCompatibilityPresentation()
         cpu->setText(QStringLiteral("CPU"));
         cpu->setToolTip(tr("CPU fallback for %1").arg(name));
     }
-#ifdef PLATFORM_WINDOWS
-    const QMap<QString, QCheckBox *> untestedWidgets = {
-        {"realesrgan", ui->checkBox_isCompatible_RealESRGAN},
-        {"realcugan", ui->checkBox_isCompatible_RealCUGAN},
-        {"ifrnet", ui->checkBox_isCompatible_IFRNetNcnnVulkan},
-        {"rtx", ui->checkBox_isCompatible_RTXSuperRes},
-        {"maxine", ui->checkBox_isCompatible_NvidiaMaxine},
-        {"apng", ui->checkBox_isCompatible_APNG}
-    };
-    for (auto it = untestedWidgets.cbegin(); it != untestedWidgets.cend(); ++it) {
-        if (!compatibilityUntested.contains(it.key())) continue;
-        if (!it.value()->text().endsWith(tr(" (not tested)")))
-            it.value()->setText(it.value()->text() + tr(" (not tested)"));
-        it.value()->setToolTip(tr("Not tested"));
-        QCheckBox *cpu = CompatibilityCpuCheckboxes.value(it.value(), nullptr);
-        if (cpu) cpu->setToolTip(tr("Not tested"));
-    }
-#endif
     if (proprietaryCompatibilityGroup && proprietaryCompatibilityStatus) {
         proprietaryCompatibilityGroup->setTitle(tr("Proprietary W2xEX models (optional)"));
         const QString status = proprietaryCompatibilityPolicy.value(QStringLiteral("status")).toString();
@@ -330,7 +311,6 @@ void MainWindow::RetranslateCompatibilityPresentation()
                 .arg(proprietaryCompatibilityPolicy.value(QStringLiteral("total_count")).toInt()));
         }
         for (QCheckBox *checkbox : proprietaryCompatibilityCheckboxes) {
-#ifdef PLATFORM_LINUX
             const QVariant stored = checkbox->property("compatibilityResult");
             if (stored.isValid()) {
                 const QJsonObject result = QJsonObject::fromVariantMap(stored.toMap());
@@ -339,11 +319,9 @@ void MainWindow::RetranslateCompatibilityPresentation()
                     compatibilityState(result.value(QStringLiteral("cpu_state")).toString())));
                 continue;
             }
-#endif
             checkbox->setToolTip(tr("Proprietary W2xEX model. It is tested only when its model files are installed."));
         }
     }
-#ifdef PLATFORM_LINUX
     for (QDialog *dialog : findChildren<QDialog *>(QStringLiteral("compatibilityResultsDialog"))) {
         dialog->setWindowTitle(tr("Compatibility Test Results"));
         QPlainTextEdit *text = dialog->findChild<QPlainTextEdit *>(QStringLiteral("compatibilityResultsText"));
@@ -356,7 +334,6 @@ void MainWindow::RetranslateCompatibilityPresentation()
         QPushButton *close = dialog->findChild<QPushButton *>(QStringLiteral("compatibilityResultsCloseButton"));
         if (close) close->setText(tr("Close"));
     }
-#endif
 }
 
 void MainWindow::on_pushButton_compatibilityTest_clicked()
@@ -374,17 +351,14 @@ void MainWindow::on_pushButton_compatibilityTest_clicked()
     QtConcurrent::run(this, &MainWindow::Waifu2x_Compatibility_Test);
 }
 
-#ifdef PLATFORM_LINUX
 static QJsonObject componentInventory(BackendClient *backend)
 {
     if (!backend) return {};
     return backend->componentInventory();
 }
-#endif
 
 void MainWindow::refreshComponentDownloadButtons()
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject inventory = componentInventory(backendClient);
     const bool downloadRunning = componentDownloadRunning;
     ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool());
@@ -392,12 +366,10 @@ void MainWindow::refreshComponentDownloadButtons()
     ui->pushButton_DownloadProprietaryModels->setVisible(
         inventory.value(QStringLiteral("missing_proprietary")).toBool());
     ui->pushButton_DownloadProprietaryModels->setEnabled(!downloadRunning && !inventory.isEmpty());
-#endif
 }
 
 void MainWindow::showComponentProgressDialog(ComponentDownloadMode mode)
 {
-#ifdef PLATFORM_LINUX
     if (componentDownloadDialog != nullptr || componentDownloadRunning)
     {
         return;
@@ -431,14 +403,10 @@ void MainWindow::showComponentProgressDialog(ComponentDownloadMode mode)
     });
     dialog->show();
     startComponentDownload(mode);
-#else
-    Q_UNUSED(mode)
-#endif
 }
 
 bool MainWindow::showComponentDownloadDialog()
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject inventory = componentInventory(backendClient);
     if (inventory.isEmpty())
     {
@@ -496,14 +464,10 @@ bool MainWindow::showComponentDownloadDialog()
     componentDownloadProgress = nullptr;
     componentDownloadStartupDialog = false;
     return componentDownloadSucceeded;
-#else
-    return true;
-#endif
 }
 
 void MainWindow::startComponentDownload(ComponentDownloadMode mode)
 {
-#ifdef PLATFORM_LINUX
     if (componentDownloadRunning)
     {
         return;
@@ -515,14 +479,10 @@ void MainWindow::startComponentDownload(ComponentDownloadMode mode)
         componentDownloadProgress->setValue(0);
     }
     startComponentPhase(mode == ComponentDownloadMode::NonFree);
-#else
-    Q_UNUSED(mode)
-#endif
 }
 
 void MainWindow::startComponentPhase(bool proprietary)
 {
-#ifdef PLATFORM_LINUX
     if (!backendClient || !backendClient->isConnected())
     {
         finishComponentDownload(false, tr("The component installer backend is unavailable."));
@@ -612,14 +572,10 @@ void MainWindow::startComponentPhase(bool proprietary)
         {QStringLiteral("mode"), mode}
     });
     poller->start();
-#else
-    Q_UNUSED(proprietary)
-#endif
 }
 
 void MainWindow::finishComponentDownload(bool success, const QString &message)
 {
-#ifdef PLATFORM_LINUX
     componentDownloadRunning = false;
     componentDownloadSucceeded = success;
     if (success && componentDownloadProgress != nullptr)
@@ -641,10 +597,6 @@ void MainWindow::finishComponentDownload(bool success, const QString &message)
     {
         componentDownloadDialog->done(success ? QDialog::Accepted : QDialog::Rejected);
     }
-#else
-    Q_UNUSED(success)
-    Q_UNUSED(message)
-#endif
 }
 
 void MainWindow::on_pushButton_InstallLinuxRuntime_clicked()
@@ -659,7 +611,6 @@ void MainWindow::on_pushButton_DownloadProprietaryModels_clicked()
 
 int MainWindow::Waifu2x_Compatibility_Test()
 {
-#ifdef PLATFORM_LINUX
     emit Send_TextBrowser_NewMessage(tr("Compatibility test is ongoing, please wait."));
 
     const QString appDataDirectory = QStandardPaths::writableLocation(
@@ -879,140 +830,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
     emit Send_SystemTray_NewMessage(tr("Compatibility test is complete!"));
     emit Send_Waifu2x_Compatibility_Test_finished();
     return 0;
-#elif defined(PLATFORM_WINDOWS)
-    emit Send_TextBrowser_NewMessage(tr("Compatibility test is ongoing, please wait."));
-    const QMap<QString, bool *> targets = {
-        {"waifu", &isCompatible_Waifu2x_NCNN_Vulkan_NEW},
-        {"waifu_old", &isCompatible_Waifu2x_NCNN_Vulkan_OLD},
-        {"waifu_fp16", &isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P},
-        {"srmd", &isCompatible_SRMD_NCNN_Vulkan},
-        {"converter", &isCompatible_Waifu2x_Converter},
-        {"anime_cpu", &isCompatible_Anime4k_CPU}, {"anime_gpu", &isCompatible_Anime4k_GPU},
-        {"caffe_cpu", &isCompatible_Waifu2x_Caffe_CPU}, {"caffe_gpu", &isCompatible_Waifu2x_Caffe_GPU},
-        {"caffe_cudnn", &isCompatible_Waifu2x_Caffe_cuDNN}, {"realsr", &isCompatible_Realsr_NCNN_Vulkan},
-        {"srmd_cuda", &isCompatible_SRMD_CUDA}, {"rife", &isCompatible_RifeNcnnVulkan},
-        {"cain", &isCompatible_CainNcnnVulkan}, {"dain", &isCompatible_DainNcnnVulkan},
-        {"ffmpeg", &isCompatible_FFmpeg}, {"ffprobe", &isCompatible_FFprobe},
-        {"imagemagick", &isCompatible_ImageMagick}, {"gifsicle", &isCompatible_Gifsicle}, {"sox", &isCompatible_SoX}
-    };
-    QJsonObject finalResults;
-    QJsonObject recommendation;
-    QJsonObject pairPolicy;
-    const QString appDataDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    const QString suiteId = QString::number(QRandomGenerator::global()->generate64());
-    const QJsonObject started = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("compatibility_suite_start")},
-        {QStringLiteral("id"), QStringLiteral("compatibility-suite-start")},
-            {QStringLiteral("suite_id"), suiteId},
-        {QStringLiteral("application_directory"), Current_Path},
-        {QStringLiteral("test_directory"), appDataDirectory}
-    }, 30000);
-    bool running = started.value(QStringLiteral("ok")).toBool();
-    bool succeeded = running;
-    if (!running) emit Send_TextBrowser_NewMessage(tr("Unable to start compatibility checks: %1").arg(
-        started.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
-    while (running) {
-        const QJsonObject response = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("compatibility_suite_poll")},
-            {QStringLiteral("id"), QStringLiteral("compatibility-suite-poll")},
-            {QStringLiteral("suite_id"), suiteId}
-        }, 10000);
-        if (!response.value(QStringLiteral("ok")).toBool()) {
-            emit Send_TextBrowser_NewMessage(tr("Compatibility progress failed: %1").arg(
-                response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
-            succeeded = false;
-            break;
-        }
-        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-        recommendation = data.value(QStringLiteral("recommendation")).toObject();
-        pairPolicy = data.value(QStringLiteral("pair_policy")).toObject();
-        const int done = data.value(QStringLiteral("done")).toInt();
-        const int total = data.value(QStringLiteral("total")).toInt();
-        QMetaObject::invokeMethod(this, [this, done, total] {
-            ui->progressBar_CompatibilityTest->setRange(0, total);
-            ui->progressBar_CompatibilityTest->setValue(done);
-        }, Qt::QueuedConnection);
-        for (const QJsonValue &value : data.value(QStringLiteral("events")).toArray()) {
-            const QJsonObject event = value.toObject();
-            const QString kind = event.value(QStringLiteral("kind")).toString();
-            const QString key = event.value(QStringLiteral("key")).toString();
-            if (kind == QStringLiteral("error")) {
-                succeeded = false;
-                emit Send_TextBrowser_NewMessage(suiteFailure(event));
-            } else if (kind == QStringLiteral("windows") && targets.contains(key)) {
-                const QJsonValue passed = event.value(QStringLiteral("passed"));
-                emit Send_TextBrowser_NewMessage(tr("Compatible with %1: %2. %3").arg(
-                    key, !passed.isBool() ? tr("Not tested") : passed.toBool() ? tr("Yes") : tr("No"),
-                    event.value(QStringLiteral("diagnostic")).toString()));
-            }
-        }
-        running = data.value(QStringLiteral("running")).toBool();
-        if (!running && !data.value(QStringLiteral("complete")).toBool()) {
-            if (succeeded) emit Send_TextBrowser_NewMessage(incompleteSuiteReason(
-                data.value(QStringLiteral("incomplete_reason")).toObject()));
-            succeeded = false;
-        }
-        if (running) QThread::msleep(data.value(QStringLiteral("poll_after_ms")).toInt(150));
-        else if (!data.value(QStringLiteral("final_results")).isObject()) succeeded = false;
-        else finalResults = data.value(QStringLiteral("final_results")).toObject();
-    }
-    const QJsonValue windowsValue = finalResults.value(QStringLiteral("windows"));
-    const QJsonValue notTestedValue = finalResults.value(QStringLiteral("not_tested"));
-    const QJsonObject found = windowsValue.toObject();
-    QSet<QString> notTested;
-    if (succeeded) {
-        succeeded = windowsValue.isObject() && notTestedValue.isArray();
-        for (auto it = targets.cbegin(); it != targets.cend(); ++it)
-            succeeded = succeeded && found.value(it.key()).isBool();
-        for (const QJsonValue &value : notTestedValue.toArray()) {
-            succeeded = succeeded && value.isString();
-            if (value.isString()) notTested.insert(value.toString());
-        }
-        if (!succeeded) emit Send_TextBrowser_NewMessage(tr("Compatibility suite did not complete."));
-    }
-    if (succeeded) {
-        for (auto it = targets.cbegin(); it != targets.cend(); ++it) *it.value() = found.value(it.key()).toBool();
-        compatibilityUntested = notTested;
-        compatibilityRecommendation = recommendation;
-        compatibilityPairPolicy = pairPolicy;
-        const QMap<QString, bool *> untestedTargets = {
-            {"realesrgan", &isCompatible_RealESRGAN}, {"realesrgan_cpu", &isCompatible_RealESRGAN_CPU},
-            {"realcugan", &isCompatible_RealCUGAN}, {"realcugan_cpu", &isCompatible_RealCUGAN_CPU},
-            {"ifrnet", &isCompatible_IFRNetNcnnVulkan}, {"ifrnet_cpu", &isCompatible_IFRNetNcnnVulkan_CPU},
-            {"rtx", &isCompatible_RTXSuperRes}, {"maxine", &isCompatible_NvidiaMaxine}, {"apng", &isCompatible_APNG}
-        };
-        for (const QString &key : notTested)
-            if (untestedTargets.contains(key)) *untestedTargets.value(key) = false;
-        emit Send_TextBrowser_NewMessage(tr("Compatibility test is complete!"));
-        emit Send_SystemTray_NewMessage(tr("Compatibility test is complete!"));
-        emit Send_Waifu2x_Compatibility_Test_finished();
-        return 0;
-    }
-    if (started.value(QStringLiteral("ok")).toBool())
-        backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("compatibility_suite_cancel")},
-            {QStringLiteral("id"), QStringLiteral("compatibility-suite-cancel")},
-            {QStringLiteral("suite_id"), suiteId}
-        }, 3000);
-    QMetaObject::invokeMethod(this, [this] {
-        Finish_progressBar_CompatibilityTest();
-        ui->tab_Home->setEnabled(true); Start_SystemTrayIcon->setEnabled(true);
-        ui->tab_EngineSettings->setEnabled(true); ui->tab_VideoSettings->setEnabled(true);
-        ui->tab_AdditionalSettings->setEnabled(true); ui->pushButton_compatibilityTest->setEnabled(true);
-        ui->pushButton_compatibilityTest->setText(tr("Start compatibility test"));
-    }, Qt::QueuedConnection);
-    return 1;
-#else
-    emit Send_TextBrowser_NewMessage(tr("Compatibility checks are not available on this platform."));
-    QMetaObject::invokeMethod(this, [this] {
-        Finish_progressBar_CompatibilityTest();
-        ui->tab_Home->setEnabled(true); Start_SystemTrayIcon->setEnabled(true);
-        ui->tab_EngineSettings->setEnabled(true); ui->tab_VideoSettings->setEnabled(true);
-        ui->tab_AdditionalSettings->setEnabled(true); ui->pushButton_compatibilityTest->setEnabled(true);
-        ui->pushButton_compatibilityTest->setText(tr("Start compatibility test"));
-    }, Qt::QueuedConnection);
-    return 1;
-#endif
 }
 
 int MainWindow::Waifu2x_Compatibility_Test_finished()
@@ -1121,28 +938,6 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
                             isCompatible_RTXSuperRes, false);
     updateGpuCpuCheckboxes(ui->checkBox_isCompatible_NvidiaMaxine,
                             isCompatible_NvidiaMaxine, false);
-#ifdef PLATFORM_WINDOWS
-    const QMap<QString, QCheckBox *> untestedWidgets = {
-        {"realesrgan", ui->checkBox_isCompatible_RealESRGAN},
-        {"realcugan", ui->checkBox_isCompatible_RealCUGAN},
-        {"ifrnet", ui->checkBox_isCompatible_IFRNetNcnnVulkan},
-        {"rtx", ui->checkBox_isCompatible_RTXSuperRes},
-        {"maxine", ui->checkBox_isCompatible_NvidiaMaxine},
-        {"apng", ui->checkBox_isCompatible_APNG}
-    };
-    for (auto it = untestedWidgets.cbegin(); it != untestedWidgets.cend(); ++it) {
-        if (!compatibilityUntested.contains(it.key())) continue;
-        it.value()->setChecked(false);
-        it.value()->setToolTip(tr("Not tested"));
-        if (!it.value()->text().endsWith(tr(" (not tested)")))
-            it.value()->setText(it.value()->text() + tr(" (not tested)"));
-        QCheckBox *cpu = CompatibilityCpuCheckboxes.value(it.value(), nullptr);
-        if (cpu) {
-            cpu->setChecked(false);
-            cpu->setToolTip(tr("Not tested"));
-        }
-    }
-#endif
     //解除界面管制
     Finish_progressBar_CompatibilityTest();
     ui->tab_Home->setEnabled(1);

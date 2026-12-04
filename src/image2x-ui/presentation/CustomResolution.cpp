@@ -51,19 +51,6 @@ static std::optional<bool> dimensionProbeIsVideo(
     return kind == QStringLiteral("video");
 }
 
-static QHash<QString, QMap<QString, QString>> resolutionSnapshot(
-    const QList<QMap<QString, QString>> &entries)
-{
-    QHash<QString, QMap<QString, QString>> result;
-    result.reserve(entries.size());
-    for (const auto &entry : entries) {
-        const QString path = entry.value("fullpath");
-        if (!result.contains(path))
-            result.insert(path, entry);
-    }
-    return result;
-}
-
 int MainWindow::CustRes_SetCustRes()
 {
     return CustRes_RequestSelection(false);
@@ -84,8 +71,13 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
         return 0;
     }
     QStandardItemModel *models[] = {Table_model_image, Table_model_gif, Table_model_video};
-    const bool applyAll = ui->checkBox_custres_isAll->isChecked() && EnableApply2All_CustRes;
-    const auto previous = resolutionSnapshot(Custom_resolution_list);
+    QJsonObject state;
+    QString stateError;
+    if (!CustRes_snapshot(&state, &stateError)) {
+        QMessageBox::warning(this, tr("Error"), stateError);
+        return 0;
+    }
+    const QJsonValue revision = state.value("revision");
     QJsonArray counts;
     QList<QList<QPersistentModelIndex>> indexes;
     QList<QList<QString>> paths;

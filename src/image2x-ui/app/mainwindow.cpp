@@ -253,7 +253,6 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_Table_image_CustRes_rowNumInt_HeightQString_WidthQString(int,QString,QString)), this, SLOT(Table_image_CustRes_rowNumInt_HeightQString_WidthQString(int,QString,QString)));
     connect(this, SIGNAL(Send_Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(int,QString,QString)), this, SLOT(Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(int,QString,QString)));
     connect(this, SIGNAL(Send_Table_video_CustRes_rowNumInt_HeightQString_WidthQString(int,QString,QString)), this, SLOT(Table_video_CustRes_rowNumInt_HeightQString_WidthQString(int,QString,QString)));
-    connect(this, SIGNAL(Send_Table_Read_Saved_Table_Filelist_Finished(QString)), this, SLOT(Table_Read_Saved_Table_Filelist_Finished(QString)));
     connect(this, &MainWindow::Send_Waifu2x_Finished,
             this, &MainWindow::Waifu2x_Finished);
     connect(this, &MainWindow::Send_Waifu2x_Finished_manual,
@@ -324,6 +323,8 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // The worker uses the backend until its bounded request returns.
+    for (QFuture<int> &load : queueRestoreFutures) load.waitForFinished();
     finishStopRequested = true;
     // Finish workers retain the window and backend until their bounded requests end.
     finishCountdownFuture.waitForFinished();
@@ -1006,13 +1007,34 @@ void MainWindow::on_comboBox_language_currentIndexChanged(int index)
 
 void MainWindow::on_pushButton_ReadFileList_clicked()
 {
+    if (queueRestorePending || property("queueRemovalPending").toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Please wait for the current file-list operation."));
+        return;
+    }
     file_mkDir(Current_Path+"/FilesList_W2xEX");//生成保存文件列表的文件夹
     QString Table_FileList_ini = QFileDialog::getOpenFileName(this, tr("Select saved files list @Waifu2x-Extension-GUI"), Current_Path+"/FilesList_W2xEX", "*.ini");
     if(Table_FileList_ini=="")return;
+    if (queueRestorePending || property("queueRemovalPending").toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Please wait for the current file-list operation."));
+        return;
+    }
     //========
     if(QFile::exists(Table_FileList_ini))
     {
-        ui_tableViews_setUpdatesEnabled(false);
+        queueRestoreControls = {ui->groupBox_FileList->isEnabled(), ui->pushButton_Start->isEnabled(),
+                                ui->pushButton_CustRes_cancel->isEnabled(), ui->pushButton_CustRes_apply->isEnabled(),
+                                ui->pushButton_ReadFileList->isEnabled(), ui->pushButton_SaveFileList->isEnabled(),
+                                ui->pushButton_BrowserFile->isEnabled()};
+        queueRestoreUpdates = {ui->tableView_image->updatesEnabled(), ui->tableView_gif->updatesEnabled(),
+                               ui->tableView_video->updatesEnabled()};
+        queueRestoreDrops = acceptDrops();
+        queueRestorePending = true;
+        const quint64 generation = ++queueRestoreGeneration;
+        queueRestoreTimer.start();
+        setProperty("resolutionGeneration", QVariant::fromValue(property("resolutionGeneration").toULongLong() + 1));
+        ui->groupBox_FileList->setEnabled(false);
         this->setAcceptDrops(0);//禁止drop file
         pushButton_Start_setEnabled_self(0);//禁用start button
         ui->pushButton_CustRes_cancel->setEnabled(0);
@@ -1020,10 +1042,16 @@ void MainWindow::on_pushButton_ReadFileList_clicked()
         ui->pushButton_ReadFileList->setEnabled(0);
         ui->pushButton_SaveFileList->setEnabled(0);
         ui->pushButton_BrowserFile->setEnabled(0);
-        on_pushButton_ClearList_clicked();
         Send_TextBrowser_NewMessage(tr("Please wait while reading the file."));
-        ui->label_DropFile->setText(tr("Loading list, please wait."));
-        QtConcurrent::run(this, &MainWindow::Table_Read_Saved_Table_Filelist,Table_FileList_ini);
+        QTimer::singleShot(40000, this, [this, generation] {
+            if (!queueRestorePending || queueRestoreGeneration != generation) return;
+            emit Send_TextBrowser_NewMessage(tr("Unable to load file list: request timed out."));
+            Table_Read_Saved_Table_Filelist_Finished(QString());
+        });
+        for (int i = queueRestoreFutures.size() - 1; i >= 0; --i)
+            if (queueRestoreFutures.at(i).isFinished()) queueRestoreFutures.removeAt(i);
+        queueRestoreFutures.append(QtConcurrent::run(this, &MainWindow::Table_Read_Saved_Table_Filelist,
+                                                    Table_FileList_ini, generation));
     }
     else
     {

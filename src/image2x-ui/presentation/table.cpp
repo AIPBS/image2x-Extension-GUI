@@ -576,7 +576,7 @@ int MainWindow::Table_Save_Current_Table_Filelist_Finished()
     //===
     return 0;
 }
-int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
+int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini, quint64 generation)
 {
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("storage")},
@@ -585,74 +585,46 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
         {QStringLiteral("path"), Table_FileList_ini}
     }, 30000);
     const QJsonObject metadata = response.value(QStringLiteral("data")).toObject();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || !metadata.value(QStringLiteral("rows")).isArray())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to load file list: ")
-            + metadata.value(QStringLiteral("message")).toString());
-        emit Send_Table_Read_Saved_Table_Filelist_Finished(QString());
-        return 1;
-    }
+    const bool valid = response.value(QStringLiteral("ok")).toBool()
+        && response.value(QStringLiteral("event")).toString() == QStringLiteral("storage")
+        && metadata.value(QStringLiteral("rows")).isArray();
     const QJsonArray rows = metadata.value(QStringLiteral("rows")).toArray();
-    //==========
-    Progressbar_MaxVal = rows.size();
-
-    emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-    for (const QJsonValue &value : rows)
-    {
-        const QJsonObject row = value.toObject();
-        const QString kind = row.value(QStringLiteral("kind")).toString();
-        const int index = row.value(QStringLiteral("index")).toInt();
-        const QString name = row.value(QStringLiteral("name")).toString();
-        const QString path = row.value(QStringLiteral("path")).toString();
-        const QString status = row.value(QStringLiteral("status")).toString();
-        const QString height = row.value(QStringLiteral("height")).toString();
-        const QString width = row.value(QStringLiteral("width")).toString();
-        if (!Table_insert_with_timeout(kind, name, path))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to load file list: the file list did not respond."));
-            emit Send_Table_Read_Saved_Table_Filelist_Finished(QString());
-            return 1;
+    const QString error = metadata.value(QStringLiteral("message")).toString();
+    // The receiver owns the callback; a timed-out generation cannot commit later.
+    const bool queued = QMetaObject::invokeMethod(this, [this, generation, valid, rows, error, Table_FileList_ini] {
+        if (!queueRestorePending || generation != queueRestoreGeneration) return;
+        if (!valid) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to load file list: ")
+                + (error.isEmpty() ? tr("Invalid backend response.") : error));
+            Table_Read_Saved_Table_Filelist_Finished(QString());
+            return;
         }
-        if (kind == QStringLiteral("image")) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(index, status);
-        else if (kind == QStringLiteral("gif")) emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(index, status);
-        else emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(index, status);
-        if (row.value(QStringLiteral("failed")).toBool()) emit Send_TextBrowser_NewMessage(tr("[Failed]--[") + path + "]");
-        if (row.value(QStringLiteral("has_resolution")).toBool())
-        {
-            if (kind == QStringLiteral("image")) emit Send_Table_image_CustRes_rowNumInt_HeightQString_WidthQString(index, height, width);
-            else if (kind == QStringLiteral("gif")) emit Send_Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(index, height, width);
-            else emit Send_Table_video_CustRes_rowNumInt_HeightQString_WidthQString(index, height, width);
-            QMap<QString, QString> resolution;
-            resolution["fullpath"] = path;
-            resolution["height"] = height;
-            resolution["width"] = width;
-            Custom_resolution_list.append(resolution);
-        }
-        emit Send_progressbar_Add();
-    }
-    emit Send_Table_Read_Saved_Table_Filelist_Finished(Table_FileList_ini);
-    return 0;
+        Table_StageLoadedQueue(rows, Table_FileList_ini);
+    }, Qt::QueuedConnection);
+    return valid && queued ? 0 : 1;
 }
 int MainWindow::Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_ini)
 {
-    Progressbar_MaxVal = 0;
-
-    progressbar_clear();
+    if (!queueRestorePending) return 0;
+    queueRestorePending = false;
     //====
-    ui_tableViews_setUpdatesEnabled(true);
-    this->setAcceptDrops(1);
-    pushButton_Start_setEnabled_self(1);
-    ui->pushButton_CustRes_cancel->setEnabled(1);
-    ui->pushButton_CustRes_apply->setEnabled(1);
-    ui->pushButton_ReadFileList->setEnabled(1);
-    ui->pushButton_SaveFileList->setEnabled(1);
-    ui->pushButton_BrowserFile->setEnabled(1);
+    ui->tableView_image->setUpdatesEnabled(queueRestoreUpdates.value(0));
+    ui->tableView_gif->setUpdatesEnabled(queueRestoreUpdates.value(1));
+    ui->tableView_video->setUpdatesEnabled(queueRestoreUpdates.value(2));
+    ui->groupBox_FileList->setEnabled(queueRestoreControls.value(0));
+    this->setAcceptDrops(queueRestoreDrops);
+    pushButton_Start_setEnabled_self(queueRestoreControls.value(1));
+    ui->pushButton_CustRes_cancel->setEnabled(queueRestoreControls.value(2));
+    ui->pushButton_CustRes_apply->setEnabled(queueRestoreControls.value(3));
+    ui->pushButton_ReadFileList->setEnabled(queueRestoreControls.value(4));
+    ui->pushButton_SaveFileList->setEnabled(queueRestoreControls.value(5));
+    ui->pushButton_BrowserFile->setEnabled(queueRestoreControls.value(6));
     if(Table_FileList_ini.isEmpty())
     {
-        Table_FileCount_reload();
         return 0;
     }
+    Progressbar_MaxVal = 0;
+    progressbar_clear();
     //=================
     int rowCount_image = Table_model_image->rowCount();
     int rowCount_gif = Table_model_gif->rowCount();

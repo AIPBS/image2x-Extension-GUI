@@ -79,6 +79,7 @@ SOURCES += \
     presentation/Right-click_Menu.cpp \
     presentation/settings.cpp \
     presentation/table.cpp \
+    presentation/queue_restore.cpp \
     services/Donate.cpp \
     services/Web_Activities.cpp \
     services/checkupdate.cpp \

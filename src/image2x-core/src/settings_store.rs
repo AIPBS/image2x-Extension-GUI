@@ -182,10 +182,21 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
             let mut tables = Vec::new();
             let mut count_total = 0usize;
             for section in ["table_image", "table_gif", "table_video"] {
-                let count = text(&values, &format!("{section}/rowCount"))
-                    .parse::<i64>()
-                    .unwrap_or(0)
-                    .max(0);
+                let key = format!("{section}/rowCount");
+                let count = match values.get(&key) {
+                    Some(IniValue::String(value)) => value.trim().parse::<u64>().map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid saved file-list row count",
+                        )
+                    })?,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "missing saved file-list row count",
+                        ))
+                    }
+                };
                 if count > 1_000_000 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -202,6 +213,25 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                 let mut rows = Vec::with_capacity(count as usize);
                 for index in 0..count {
                     let prefix = format!("{section}/{index}_");
+                    for field in ["FileName", "status", "fullPath"] {
+                        if !matches!(
+                            values.get(&format!("{prefix}{field}")),
+                            Some(IniValue::String(_))
+                        ) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid saved file-list row",
+                            ));
+                        }
+                    }
+                    if let Some(value) = values.get(&format!("{prefix}CustRes_str")) {
+                        if !matches!(value, IniValue::String(_)) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid saved file-list resolution",
+                            ));
+                        }
+                    }
                     rows.push(crate::queue::SavedRow {
                         name: text(&values, &format!("{prefix}FileName")),
                         status: text(&values, &format!("{prefix}status")),
@@ -213,7 +243,8 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                 }
                 tables.push(rows);
             }
-            let rows = crate::queue::restore(tables).map_err(io::Error::other)?;
+            let rows = crate::queue::restore(tables)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             Ok(json!({"rows": rows}))
         }
         StorageRequest::SaveIni { path, values, utf8 } => {

@@ -191,7 +191,15 @@ public:
     int Table_Save_Current_Table_Filelist(QString Table_FileList_ini);//保存当前文件列表(包括table
     QJsonObject Table_QueueSnapshot(const QString &path);
 
-    int Table_Read_Saved_Table_Filelist(QString Table_FileList_ini);//读取保存的文件列表
+    int Table_Read_Saved_Table_Filelist(QString path, quint64 generation);
+    void Table_StageLoadedQueue(const QJsonArray &rows, const QString &path);
+    quint64 queueRestoreGeneration = 0;
+    bool queueRestorePending = false;
+    QElapsedTimer queueRestoreTimer;
+    QList<QFuture<int>> queueRestoreFutures;
+    QList<bool> queueRestoreControls;
+    QList<bool> queueRestoreUpdates;
+    bool queueRestoreDrops = false;
 
     bool Table_insert_with_timeout(const QString &kind, const QString &name, const QString &path);
 
@@ -1312,8 +1320,6 @@ signals:
     void Send_Table_image_CustRes_rowNumInt_HeightQString_WidthQString(int rowNum, QString height, QString width);
     void Send_Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(int rowNum, QString height, QString width);
     void Send_Table_video_CustRes_rowNumInt_HeightQString_WidthQString(int rowNum, QString height, QString width);
-
-    void Send_Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_ini);
 
     void Send_SystemShutDown(int action);
 

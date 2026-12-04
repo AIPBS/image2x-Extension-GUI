@@ -92,6 +92,16 @@ pub fn restore(tables: Vec<Vec<SavedRow>>) -> Result<Vec<RestoreRow>, String> {
         for (index, row) in rows.into_iter().enumerate() {
             let failed = row.status == "Failed";
             let has_resolution = !row.resolution.is_empty();
+            if row.path.trim().is_empty() || row.path.contains('\0') {
+                return Err("saved file-list row has an invalid path".into());
+            }
+            if has_resolution
+                && [row.width.as_str(), row.height.as_str()]
+                    .iter()
+                    .any(|value| value.trim().parse::<i32>().map_or(true, |size| size <= 0))
+            {
+                return Err("saved file-list row has invalid custom dimensions".into());
+            }
             result.push(RestoreRow {
                 kind,
                 index,

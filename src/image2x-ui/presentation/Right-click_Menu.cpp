@@ -60,7 +60,7 @@ void MainWindow::RemoveALL_video_slot() { RemoveAllCategory(2); }
 
 void MainWindow::RemoveAllCategory(int kind)
 {
-    if (property("queueRemovalPending").toBool()) return;
+    if (queueRestorePending || property("queueRemovalPending").toBool()) return;
     if (!backendClient || backendClient->socketName().isEmpty()) {
         QMessageBox::warning(this, tr("Error"), tr("Rust backend is unavailable."));
         return;

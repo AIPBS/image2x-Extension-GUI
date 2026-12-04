@@ -1,0 +1,132 @@
+//! Complete Waifu still-image job, including the alpha repair pass.
+use crate::frame_cancel::Cancellation;
+use crate::waifu2x_image::{run_in_scope, Request};
+use crate::waifu2x_plan::{Waifu2xDevice, Waifu2xOptions, Waifu2xPlanRequest};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::Path;
+
+#[derive(Debug, Deserialize)]
+pub struct Job {
+    original: String,
+    directory: String,
+    preprocess: bool,
+    alpha: bool,
+    scale: f64,
+    custom: Option<[i32; 2]>,
+    denoise: i32,
+    model: String,
+    tta: bool,
+    multi_gpu: bool,
+    gpu: Option<String>,
+    tile: u32,
+    timeout_ms: u64,
+    retry_count: u32,
+    aspect: String,
+    format: String,
+    quality: u32,
+    auto_alpha: bool,
+    check_alpha: bool,
+    scale_label: String,
+}
+
+fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing image {key}"))
+}
+
+pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
+    let runtime = crate::runtime::runtime_records(application).into_iter()
+        .find(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available)
+        .ok_or("waifu2x runtime is unavailable")?;
+    if !crate::manifest::model_records(application).into_iter()
+        .any(|record| record.name == job.model && record.engine == "waifu2x-ncnn-vulkan" && record.available) {
+        return Err(format!("model is unavailable: {}", job.model));
+    }
+    let program = runtime.executable.to_str().ok_or("waifu2x executable path is not UTF-8")?;
+    let mut directory = job.directory.clone();
+    for pass in 0..2 {
+        if cancel.is_cancelled() {
+            return Err("image job cancelled".into());
+        }
+        if pass == 1 {
+            let retry = Path::new(&job.directory).join("alpha-retry");
+            std::fs::create_dir(&retry).map_err(|e| format!("alpha retry staging: {e}"))?;
+            directory = retry.to_str().ok_or("invalid alpha retry staging path")?.to_owned();
+        }
+        let prepared = run_in_scope(Request::Prepare {
+            original: job.original.clone(), directory: directory.clone(),
+            preprocess: job.preprocess, alpha: job.alpha || pass == 1,
+            scale: job.scale, custom: job.custom, denoise: job.denoise,
+        }, application, cancel)?;
+        let source = string(&prepared, "source")?.to_owned();
+        let scale = prepared["scale"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid planned scale")?;
+        let custom = if prepared["custom"].as_bool().ok_or("invalid custom resolution")? {
+            Some([
+                prepared["width"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid width")?,
+                prepared["height"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("invalid height")?,
+            ])
+        } else { None };
+        let names = &prepared["names"];
+        let plan = crate::waifu2x_plan::plan(&Waifu2xPlanRequest {
+            input_path: source.clone(), directory: directory.clone(),
+            base_name: string(names, "base_name")?.to_owned(),
+            extension: string(names, "extension")?.to_owned(),
+            scale: u32::try_from(scale).map_err(|_| "invalid image scale")?, denoise: job.denoise,
+        })?;
+        let devices = vec![Waifu2xDevice {
+            gpu: if job.multi_gpu { None } else { job.gpu.clone() },
+            tile: job.tile,
+        }; plan.stages.len()];
+        let stages = crate::waifu2x_plan::executable_stages(&plan, &Waifu2xOptions {
+            model: job.model.clone(), tta: job.tta, devices,
+        }, &runtime.directory)?;
+        // Each pass takes the next shared-cursor device when it starts; retries
+        // of that pass reuse the same assignment rather than advancing again.
+        let mut assigned = vec![None; stages.len()];
+        let mut prepare = |index: usize, stage: &crate::protocol::ImageJobStage| -> Result<Vec<String>, String> {
+            if !job.multi_gpu { return Ok(stage.args.clone()); }
+            if assigned[index].is_none() {
+                assigned[index] = Some(crate::waifu2x_gpu::allocate(id, 1, cancel)?
+                    .into_iter().next().ok_or("missing GPU allocation")?);
+            }
+            let device = assigned[index].as_ref().ok_or("missing GPU allocation")?;
+            let mut args = stage.args.clone();
+            let tile = args.iter().position(|arg| arg == "-t").ok_or("missing waifu2x tile option")?;
+            if tile + 1 >= args.len() { return Err("missing waifu2x tile value".into()); }
+            args[tile + 1] = device.tile.to_string();
+            if let Some(gpu) = &device.gpu {
+                if gpu.is_empty() || !gpu.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("invalid waifu2x GPU ID".into());
+                }
+                args.splice(tile..tile, ["-g".to_owned(), gpu.clone()]);
+            }
+            Ok(args)
+        };
+        let result = crate::process::run_image_job_in_scope_with_allocator(
+            program, &runtime.directory, &stages, job.timeout_ms, job.retry_count, cancel,
+            Some(&mut prepare),
+        );
+        if !result.succeeded() {
+            let cleanup_confirmed = !result.diagnostic.contains("cleanup was not confirmed")
+                && (!result.started || result.finished);
+            return Ok(json!({"succeeded": false, "cleanup_confirmed": cleanup_confirmed,
+                "diagnostic": result.diagnostic}));
+        }
+        let input = stages.last().ok_or("image plan has no stages")?.output_path.clone();
+        let output = string(names, if custom.is_some() { "custom_output" } else { "output" })?.to_owned();
+        let finished = run_in_scope(Request::Finish {
+            original: job.original.clone(), input, source, directory: directory.clone(),
+            scale, engine_scale: i32::try_from(plan.scale).map_err(|_| "invalid engine scale")?,
+            custom, aspect: job.aspect.clone(), output, format: job.format.clone(),
+            quality: job.quality, auto_alpha: job.auto_alpha, check_alpha: job.check_alpha && pass == 0,
+            scale_label: job.scale_label.clone(), denoise: job.denoise,
+            source_has_alpha: None,
+        }, application, cancel)?;
+        if finished["retry_alpha"].as_bool().ok_or("invalid alpha result")? {
+            continue;
+        }
+        return Ok(json!({"succeeded": true, "cleanup_confirmed": true,
+            "output_path": string(&finished, "output_path")?, "alpha_reprocessed": pass == 1}));
+    }
+    Err("alpha retry did not complete".into())
+}

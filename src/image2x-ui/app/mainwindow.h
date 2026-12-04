@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QList>
 #include <QMap>
+#include <atomic>
 #include <optional>
 #include <QtConcurrent>
 #include <QProcess>
@@ -353,11 +354,11 @@ public:
     //====================================
 
     void Wait_waifu2x_stop();//等待waifu2x主线程完全停止所有子线程的看门狗线程
-    bool waifu2x_STOP = false;//负责通知waifu2x主线程及其子线程的停止信号
-    bool waifu2x_STOP_confirm = false;//返回给waifu2x停止看门狗的信号
+    std::atomic_bool waifu2x_STOP{false};//负责通知waifu2x主线程及其子线程的停止信号
+    std::atomic_bool waifu2x_STOP_confirm{false};//返回给waifu2x停止看门狗的信号
 
-    int ThreadNumMax = 0;//waifu2x放大线程最大值
-    int ThreadNumRunning = 0;//正在运行的waifu2x线程数量
+    std::atomic_int ThreadNumMax{0};//waifu2x放大线程最大值
+    std::atomic_int ThreadNumRunning{0};//正在运行的waifu2x线程数量
 
     QMutex mutex_ThreadNumRunning;//监管总线程数量的mutex
     QMutex mutex_SubThreadNumRunning;//监管内部线程数量的mutex
@@ -677,7 +678,7 @@ public:
     //=========== 关闭窗口时执行的代码 ===============
     void closeEvent(QCloseEvent* event);//关闭事件
     //void Close_self();//包含所有关闭时执行的代码
-    bool QProcess_stop=false;//所有QProcess停止标记
+    std::atomic_bool QProcess_stop{false};//所有QProcess停止标记
     int Auto_Save_Settings_Watchdog(bool isWaitForSave);//自动保存设置的看门狗
     QFuture<int> AutoUpdate;//监视自动检查更新线程
     QFuture<int> DownloadOnlineQRCode;//监视在线下载二维码线程

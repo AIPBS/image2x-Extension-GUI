@@ -286,6 +286,7 @@ bool MainWindow::file_isDirWritable(QString DirPath)
 /*
 判断当前处理的文件所在的文件夹是否可以写入
 */
+#ifndef PLATFORM_LINUX
 bool MainWindow::file_isFilesFolderWritable_row_image(int rowNum)
 {
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
@@ -332,6 +333,7 @@ bool MainWindow::file_isFilesFolderWritable_row_video(int rowNum)
         return false;
     }
 }
+#endif
 
 bool MainWindow::file_OpenFolder(QString FolderPath)
 {

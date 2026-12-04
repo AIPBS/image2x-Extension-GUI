@@ -43,6 +43,8 @@
 - Keep custom-resolution records and finish-action coordination in Rust.
 
 ### Fixed
+- Stop Linux image jobs through the backend and retain outputs when cleanup
+  cannot be confirmed.
 - Keep progress updates and remaining-time estimates consistent across runs.
 - Stop processing when image transparency inspection fails.
 - Keep runtime discovery responsive and preserve valid cached donation images.

@@ -287,6 +287,7 @@ void MainWindow::on_pushButton_Start_clicked()
     }
     //============== 数值初始化 ==================
     waifu2x_STOP = false;
+    backendClient->setImageJobsStopped(false);
     waifu2x_STOP_confirm = false;
     ThreadNumMax = 0;
     ThreadNumRunning = 0;
@@ -377,7 +378,8 @@ int MainWindow::Waifu2xMainThread()
 #ifdef PLATFORM_LINUX
     QList<QFuture<void>> imageWorkers;
     const auto slotFailure = std::make_shared<std::atomic_bool>(false);
-    auto waitForSlots = [&](const QString &action, int row) {
+    auto waitForSlots = [&](const QString &action, int row, bool *cancelled = nullptr) {
+        if (cancelled) *cancelled = false;
         while (!slotFailure->load())
         {
             const QJsonObject response = queueSlotRequest(backendClient, action, row);
@@ -399,7 +401,10 @@ int MainWindow::Waifu2xMainThread()
             if (ready.toBool())
                 return true;
             if (waifu2x_STOP && action == QStringLiteral("acquire"))
+            {
+                if (cancelled) *cancelled = true;
                 return false;
+            }
             Delay_msec_sleep(250);
         }
         return false;
@@ -501,6 +506,45 @@ int MainWindow::Waifu2xMainThread()
         *skip = data.value(QStringLiteral("skip")).toBool();
         return true;
     };
+    auto preflight = [&](int phase, int row, const QString &outcome, const QString &source, bool *proceed) {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {"type", "queue_progress"}, {"id", "queue-preflight"},
+            {"action", "preflight"}, {"outcome", outcome}, {"source", source}
+        }, 3000);
+        const QJsonObject data = response.value("data").toObject();
+        if (!response.value("ok").toBool()
+            || response.value("event").toString() != QStringLiteral("queue_progress")
+            || !data.value("status").isString() || !data.value("progress").isBool()
+            || !data.value("proceed").isBool() || !data.value("diagnostic").isString()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to evaluate file preflight: ")
+                + data.value("message").toString());
+            return false;
+        }
+        *proceed = data.value("proceed").toBool();
+        const QString status = data.value("status").toString();
+        const bool progress = data.value("progress").toBool();
+        if ((*proceed && (!status.isEmpty() || progress || outcome != "check_writable"))
+            || (!*proceed && ((status != "Failed" && status != "Skipped" && status != "Interrupted")
+                || progress != (status != "Interrupted" && outcome != "cleanup_failed")
+                || (outcome == "cancelled" && status != "Interrupted")
+                || (outcome == "failed" && status != "Failed")
+                || (outcome == "cleanup_failed" && status != "Failed")
+                || (outcome == "skipped" && status != "Skipped")
+                || (outcome == "check_writable" && status != "Failed")))) {
+            emit Send_TextBrowser_NewMessage(tr("File preflight returned an invalid response."));
+            return false;
+        }
+        if (!status.isEmpty()) {
+            if (phase == 0) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(row, status);
+            else if (phase == 1) emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(row, status);
+            else emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(row, status);
+        }
+        const QString diagnostic = data.value("diagnostic").toString();
+        if (!diagnostic.isEmpty())
+            emit Send_TextBrowser_NewMessage(tr("Unable to access the source folder: ") + source + " " + diagnostic);
+        if (progress) emit Send_progressbar_Add();
+        return true;
+    };
 #endif
     if(rowCount_image>0)
     {
@@ -519,6 +563,11 @@ int MainWindow::Waifu2xMainThread()
             if(waifu2x_STOP)
             {
 #ifdef PLATFORM_LINUX
+                if (plannedRow.value(QStringLiteral("run")).toBool()) {
+                    bool proceed = false;
+                    if (!preflight(0, currentRowNumber, "cancelled", QString(), &proceed))
+                    { abortQueue(); return 0; }
+                }
                 abortQueue();
 #else
                 while (ThreadNumRunning > 0)
@@ -552,11 +601,19 @@ int MainWindow::Waifu2xMainThread()
             }
 #endif
             //============== 判断权限 =====================
+#ifdef PLATFORM_LINUX
+            bool writableImage = false;
+            if (!preflight(0, currentRowNumber, "check_writable",
+                           Table_model_image->item(currentRowNumber, 2)->text(), &writableImage))
+            { abortQueue(); return 0; }
+            if (!writableImage) continue;
+#else
             if(file_isFilesFolderWritable_row_image(currentRowNumber)==false)
             {
                 emit Send_progressbar_Add();
                 continue;
             }
+#endif
             //============ 自动跳过高分辨率文件 ===================
 #ifdef PLATFORM_LINUX
             bool skipImage = false;
@@ -576,9 +633,12 @@ int MainWindow::Waifu2xMainThread()
             if(*skipImage)
 #endif
             {
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
 #ifdef PLATFORM_LINUX
-                emit Send_progressbar_Add();
+                bool proceed = false;
+                if (!preflight(0, currentRowNumber, "skipped", QString(), &proceed))
+                { abortQueue(); return 0; }
+#else
+                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
 #endif
                 continue;
             }
@@ -586,8 +646,14 @@ int MainWindow::Waifu2xMainThread()
             const auto animated = APNG_isAnimatedPNG(currentRowNumber);
             if (!animated)
             {
+#ifdef PLATFORM_LINUX
+                bool proceed = false;
+                if (!preflight(0, currentRowNumber, "failed", QString(), &proceed))
+                { abortQueue(); return 0; }
+#else
                 emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
                 emit Send_progressbar_Add();
+#endif
                 continue;
             }
             if(*animated)
@@ -642,8 +708,14 @@ int MainWindow::Waifu2xMainThread()
                 abortQueue();
                 return 0;
             }
-            if (!waitForSlots(QStringLiteral("acquire"), currentRowNumber))
+            bool slotCancelled = false;
+            if (!waitForSlots(QStringLiteral("acquire"), currentRowNumber, &slotCancelled))
             {
+                if (slotCancelled) {
+                    bool proceed = false;
+                    if (!preflight(0, currentRowNumber, "cancelled", QString(), &proceed))
+                    { abortQueue(); return 0; }
+                }
                 abortQueue();
                 return 0;
             }
@@ -791,7 +863,16 @@ int MainWindow::Waifu2xMainThread()
 #endif
             if(waifu2x_STOP)
             {
+#ifdef PLATFORM_LINUX
+                if (plannedRow.value(QStringLiteral("run")).toBool()) {
+                    bool proceed = false;
+                    if (!preflight(1, currentRowNumber, "cancelled", QString(), &proceed))
+                    { abortQueue(); return 0; }
+                }
+                abortQueue();
+#else
                 waifu2x_STOP_confirm = true;
+#endif
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
@@ -817,11 +898,19 @@ int MainWindow::Waifu2xMainThread()
             }
 #endif
             //============== 判断权限 =====================
+#ifdef PLATFORM_LINUX
+            bool writableGif = false;
+            if (!preflight(1, currentRowNumber, "check_writable",
+                           Table_model_gif->item(currentRowNumber, 2)->text(), &writableGif))
+            { abortQueue(); return 0; }
+            if (!writableGif) continue;
+#else
             if(file_isFilesFolderWritable_row_gif(currentRowNumber)==false)
             {
                 emit Send_progressbar_Add();
                 continue;
             }
+#endif
             //============ 自动跳过高分辨率文件 ===================
 #ifdef PLATFORM_LINUX
             bool skipGif = false;
@@ -841,9 +930,12 @@ int MainWindow::Waifu2xMainThread()
             if(*skipGif)
 #endif
             {
-                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
 #ifdef PLATFORM_LINUX
-                emit Send_progressbar_Add();
+                bool proceed = false;
+                if (!preflight(1, currentRowNumber, "skipped", QString(), &proceed))
+                { abortQueue(); return 0; }
+#else
+                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
 #endif
                 continue;
             }
@@ -883,8 +975,14 @@ int MainWindow::Waifu2xMainThread()
                 const auto prepared = Gif_DoubleScaleRatioPrep(currentRowNumber);
                 if (!prepared)
                 {
+#ifdef PLATFORM_LINUX
+                    bool proceed = false;
+                    if (!preflight(1, currentRowNumber, "failed", QString(), &proceed))
+                    { abortQueue(); return 0; }
+#else
                     emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
                     emit Send_progressbar_Add();
+#endif
                     continue;
                 }
                 isNeedRemoveFromCustResList = *prepared;
@@ -947,14 +1045,19 @@ int MainWindow::Waifu2xMainThread()
             }
             //========
             const bool temporaryRemoved = !isNeedRemoveFromCustResList || Gif_RemoveFromCustResList(currentRowNumber);
+#ifndef PLATFORM_LINUX
             if (!temporaryRemoved)
                 emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+#endif
             //========
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
             if (!temporaryRemoved) {
 #ifdef PLATFORM_LINUX
+                bool proceed = false;
+                if (!preflight(1, currentRowNumber, "cleanup_failed", QString(), &proceed))
+                { abortQueue(); return 0; }
                 abortQueue();
 #endif
                 return 0;
@@ -997,7 +1100,16 @@ int MainWindow::Waifu2xMainThread()
 #endif
             if(waifu2x_STOP)
             {
+#ifdef PLATFORM_LINUX
+                if (plannedRow.value(QStringLiteral("run")).toBool()) {
+                    bool proceed = false;
+                    if (!preflight(2, currentRowNumber, "cancelled", QString(), &proceed))
+                    { abortQueue(); return 0; }
+                }
+                abortQueue();
+#else
                 waifu2x_STOP_confirm = true;
+#endif
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
@@ -1023,11 +1135,19 @@ int MainWindow::Waifu2xMainThread()
             }
 #endif
             //============== 判断权限 =====================
+#ifdef PLATFORM_LINUX
+            bool writableVideo = false;
+            if (!preflight(2, currentRowNumber, "check_writable",
+                           Table_model_video->item(currentRowNumber, 2)->text(), &writableVideo))
+            { abortQueue(); return 0; }
+            if (!writableVideo) continue;
+#else
             if(file_isFilesFolderWritable_row_video(currentRowNumber)==false)
             {
                 emit Send_progressbar_Add();
                 continue;
             }
+#endif
             //============ 自动跳过高分辨率文件 ===================
 #ifdef PLATFORM_LINUX
             bool skipVideo = false;
@@ -1047,9 +1167,12 @@ int MainWindow::Waifu2xMainThread()
             if (*skipVideo)
 #endif
             {
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
 #ifdef PLATFORM_LINUX
-                emit Send_progressbar_Add();
+                bool proceed = false;
+                if (!preflight(2, currentRowNumber, "skipped", QString(), &proceed))
+                { abortQueue(); return 0; }
+#else
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
 #endif
                 continue;
             }
@@ -1059,8 +1182,14 @@ int MainWindow::Waifu2xMainThread()
             {
                 const auto prepared = video_DoubleScaleRatioPrep(currentRowNumber);
                 if (!prepared) {
+#ifdef PLATFORM_LINUX
+                    bool proceed = false;
+                    if (!preflight(2, currentRowNumber, "failed", QString(), &proceed))
+                    { abortQueue(); return 0; }
+#else
                     emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
                     emit Send_progressbar_Add();
+#endif
                     continue;
                 }
                 isNeedRemoveFromCustResList = *prepared;
@@ -1177,14 +1306,19 @@ int MainWindow::Waifu2xMainThread()
             }
             //=======
             const bool temporaryRemoved = !isNeedRemoveFromCustResList || video_RemoveFromCustResList(currentRowNumber);
+#ifndef PLATFORM_LINUX
             if (!temporaryRemoved)
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+#endif
             //========
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
             if (!temporaryRemoved) {
 #ifdef PLATFORM_LINUX
+                bool proceed = false;
+                if (!preflight(2, currentRowNumber, "cleanup_failed", QString(), &proceed))
+                { abortQueue(); return 0; }
                 abortQueue();
 #endif
                 return 0;
@@ -1201,7 +1335,7 @@ int MainWindow::Waifu2xMainThread()
         {QStringLiteral("type"), QStringLiteral("queue_slots")},
         {QStringLiteral("id"), QStringLiteral("queue-finish")},
         {QStringLiteral("action"), QStringLiteral("finish")},
-        {QStringLiteral("stopped"), waifu2x_STOP}
+        {QStringLiteral("stopped"), waifu2x_STOP.load()}
     }, 3000);
     const QJsonObject completionData = completion.value(QStringLiteral("data")).toObject();
     if (!completion.value(QStringLiteral("ok")).toBool()

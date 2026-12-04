@@ -2,6 +2,7 @@
 #define IMAGE2X_VIDEO_REQUEST_H
 
 #include "backend_client.h"
+#include "cancellable_request.h"
 
 #include <QJsonObject>
 #include <QUuid>
@@ -26,17 +27,7 @@ inline QJsonObject run(BackendClient *client, QJsonObject request, int timeoutMs
     if (!stop)
         return client->runRequestBlocking(request, timeoutMs + 5000);
 
-    // The backend owns the media child until the response, even after Stop.
-    auto result = std::async(std::launch::async, [client, request, timeoutMs] {
-        return client->runRequestBlocking(request, timeoutMs + 5000);
-    });
-    bool accepted = false;
-    while (result.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)
-    {
-        if (stop() && !accepted)
-            accepted = client->cancelFramesBlocking(id);
-    }
-    return result.get();
+    return CancellableRequest::run(client, request, timeoutMs + 5000, id, stop);
 }
 
 inline bool succeeded(const QJsonObject &response)

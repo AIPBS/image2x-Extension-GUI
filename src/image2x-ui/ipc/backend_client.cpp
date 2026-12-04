@@ -13,6 +13,7 @@
 */
 
 #include "backend_client.h"
+#include "cancellable_request.h"
 #include "frame_request.h"
 
 #include <QCoreApplication>
@@ -416,9 +417,10 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
     {
         jsonArguments.append(argument);
     }
+    const QString requestId = QStringLiteral("image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {QStringLiteral("type"), QStringLiteral("process_image")},
-        {QStringLiteral("id"), QStringLiteral("image-%1").arg(QRandomGenerator::global()->generate())},
+        {QStringLiteral("id"), requestId},
         {QStringLiteral("engine"), engine},
         {QStringLiteral("model"), model},
         {QStringLiteral("input_path"), inputPath},
@@ -426,7 +428,11 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
         {QStringLiteral("args"), jsonArguments},
         {QStringLiteral("timeout_ms"), timeoutMs},
     };
-    const QJsonObject response = runRequestBlocking(request, timeoutMs + 5000);
+    bool stopObserved = false;
+    bool cancelAccepted = false;
+    const QJsonObject response = CancellableRequest::run(
+        this, request, timeoutMs + 5000, requestId,
+        [this] { return imageJobsStopped.load(); }, &stopObserved, &cancelAccepted);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
     result.started = data.value(QStringLiteral("started")).toBool();
@@ -446,6 +452,17 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
                                 .value(QStringLiteral("message"))
                                 .toString();
     }
+    if (stopObserved && result.success) {
+        result.success = false;
+        result.diagnostic = cancelAccepted
+            ? QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")
+            : QStringLiteral("Image cancellation was not confirmed; the job reported success.");
+    }
+    else if (stopObserved && !cancelAccepted) {
+        result.diagnostic += QStringLiteral("; image cancellation was not confirmed.");
+    }
+    if (stopObserved && response.value(QStringLiteral("id")).toString() != requestId)
+        result.diagnostic += QStringLiteral("; image process cleanup was not confirmed; output was retained.");
     return result;
 }
 
@@ -470,9 +487,10 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
             {QStringLiteral("args"), arguments},
         });
     }
+    const QString requestId = QStringLiteral("image-stages-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {QStringLiteral("type"), QStringLiteral("process_image")},
-        {QStringLiteral("id"), QStringLiteral("image-stages-%1").arg(QRandomGenerator::global()->generate())},
+        {QStringLiteral("id"), requestId},
         {QStringLiteral("engine"), engine},
         {QStringLiteral("model"), model},
         {QStringLiteral("input_path"), stages.isEmpty() ? QString() : stages.first().inputPath},
@@ -486,7 +504,11 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
     qint64 waitMs = qMax(1, timeoutMs);
     for (qint64 factor : {qMax<qint64>(1, stages.size()), qint64(qMax(0, retryCount)) + 1})
         waitMs = waitMs > (maximum - 5000) / factor ? maximum - 5000 : waitMs * factor;
-    const QJsonObject response = runRequestBlocking(request, int(waitMs + 5000));
+    bool stopObserved = false;
+    bool cancelAccepted = false;
+    const QJsonObject response = CancellableRequest::run(
+        this, request, int(waitMs + 5000), requestId,
+        [this] { return imageJobsStopped.load(); }, &stopObserved, &cancelAccepted);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
     result.started = data.value(QStringLiteral("started")).toBool();
@@ -506,6 +528,17 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
                                 .value(QStringLiteral("message"))
                                 .toString();
     }
+    if (stopObserved && result.success) {
+        result.success = false;
+        result.diagnostic = cancelAccepted
+            ? QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")
+            : QStringLiteral("Image cancellation was not confirmed; the job reported success.");
+    }
+    else if (stopObserved && !cancelAccepted) {
+        result.diagnostic += QStringLiteral("; image cancellation was not confirmed.");
+    }
+    if (stopObserved && response.value(QStringLiteral("id")).toString() != requestId)
+        result.diagnostic += QStringLiteral("; image process cleanup was not confirmed; output was retained.");
     return result;
 }
 

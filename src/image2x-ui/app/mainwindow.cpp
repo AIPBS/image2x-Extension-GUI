@@ -441,6 +441,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         TimeCostTimer->stop();
         pushButton_Stop_setEnabled_self(0);//隐藏stop button
         waifu2x_STOP = true;
+        backendClient->setImageJobsStopped(true);
         emit TextBrowser_NewMessage(tr("Trying to stop, please wait..."));
     }
     AutoUpdate.cancel();
@@ -581,6 +582,7 @@ void MainWindow::on_pushButton_Stop_clicked()
     TimeCostTimer->stop();
     pushButton_Stop_setEnabled_self(0);//隐藏stop button
     waifu2x_STOP = true;
+    backendClient->setImageJobsStopped(true);
     emit TextBrowser_NewMessage(tr("Trying to stop, please wait..."));
     QtConcurrent::run(this, &MainWindow::Wait_waifu2x_stop);
 }

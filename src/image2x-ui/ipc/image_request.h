@@ -1,6 +1,7 @@
 #ifndef IMAGE2X_IMAGE_REQUEST_H
 #define IMAGE2X_IMAGE_REQUEST_H
 #include "backend_client.h"
+#include "cancellable_request.h"
 #include <QDebug>
 #include <QUuid>
 #include <chrono>
@@ -15,11 +16,7 @@ inline QJsonObject run(BackendClient *client, QJsonObject request, const std::fu
     const QString id = QStringLiteral("image-media-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     request.insert(QStringLiteral("type"), QStringLiteral("image_media"));
     request.insert(QStringLiteral("id"), id);
-    auto future = std::async(std::launch::async, [client, request] { return client->runRequestBlocking(request, 3605000); });
-    bool cancelled = false;
-    while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)
-        if (stop && stop() && !cancelled) cancelled = client->cancelFramesBlocking(id);
-    const QJsonObject response = future.get();
+    const QJsonObject response = CancellableRequest::run(client, request, 3605000, id, stop);
     if (!response.value(QStringLiteral("ok")).toBool())
         qWarning().noquote() << "Image processing:" << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
     return response;

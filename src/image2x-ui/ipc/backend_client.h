@@ -111,6 +111,7 @@ public:
                                                 const QList<BackendImageStage> &stages,
                                                 int timeoutMs,
                                                 int retryCount) const;
+    void setImageJobsStopped(bool stopped) { imageJobsStopped.store(stopped); }
     BackendProcessResult runFramesBlocking(const QString &model,
                                           const QString &inputPath,
                                           const QString &outputPath,
@@ -153,6 +154,7 @@ private slots:
     void sendPendingPromotions();
 
 private:
+    std::atomic_bool imageJobsStopped{false};
     void send(const QJsonObject &request);
     void recoverUiProgress();
     void sendNextCurrentProgress();

@@ -22,6 +22,7 @@
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 
 int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
@@ -44,6 +45,11 @@ int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         mutex_ThreadNumRunning.unlock();//线程数量统计-1
         return 0;
     }
+    const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        Image_ProcessingFailed(rowNum, tr("Unable to read custom resolution: ") + resolution.error);
+        return 0;
+    }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
@@ -57,10 +63,10 @@ int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     int CustRes_height=0;
     int CustRes_width=0;
     //检查是是否有自定义分辨率
-    if(CustRes_isContained(SourceFile_fullPath_Original))
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath_Original);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;//res_map["fullpath"],["height"],["width"]
         ScaleRatio = CustRes_CalNewScaleRatio(SourceFile_fullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
         if(ScaleRatio==0)
         {
@@ -303,18 +309,21 @@ QImage QImage_source(SourceFile_fullPath_Original);
     }
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final);
+        if (replacement == ReplacementResult::Failed) { Image_ProcessingFailed(rowNum, tr("Unable to replace the original file.")); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
         }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -346,6 +355,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
 
 int MainWindow::SRMD_CUDA_GIF(int rowNum)
 {
+    CurrentFileProgressScope progressScope(this);
     //============================= 读取设置 ================================
     int ScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
     int DenoiseLevel = ui->spinBox_DenoiseLevel_gif->value();
@@ -366,10 +376,17 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
     bool CustRes_isEnabled = false;
     int CustRes_height=0;
     int CustRes_width=0;
-    if(CustRes_isContained(SourceFile_fullPath))
+    const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to read custom resolution for [") + SourceFile_fullPath + "]: " + resolution.error);
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;//res_map["fullpath"],["height"],["width"]
         CustRes_height=Res_map["height"].toInt();
         CustRes_width=Res_map["width"].toInt();
     }
@@ -451,7 +468,7 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
         {
             NumOfRounds++;
         }
-        emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,NumOfSplitFrames*NumOfRounds);
+        ReportCurrentFileStart(file_name+"."+file_ext,NumOfSplitFrames*NumOfRounds);
     }
     //读取配置讯息
     QProcess *Waifu2x = new QProcess();
@@ -495,12 +512,12 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
                         Waifu2x->close();
                         delete Waifu2x;
                         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-                        emit Send_CurrentFileProgress_Stop();
+                        ReportCurrentFileStop();
                         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                         emit Send_progressbar_Add();
                         return 0;
                     }
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+listedFrames.size());
+                    ReportCurrentFileSet((NumOfSplitFrames*CountFinishedRounds)+listedFrames.size());
                 }
             }
             //========= 检测是否成功,是否需要重试 ============
@@ -510,7 +527,7 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
                 Waifu2x->close();
                 delete Waifu2x;
                 emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
                 return 0;
@@ -535,7 +552,7 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
         if(ScaleRatio_Current_tmp<ScaleRatio_Max)
         {
             if (!file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true)) {
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
                 return 0;
@@ -544,7 +561,7 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
         }
         CountFinishedRounds++;
     }
-    emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+    ReportCurrentFileStop();//停止当前文件进度条
     //======================= 检查是否成功放大所有帧 ===========================
     QStringList Frame_fileName_list_scaled;
     if (!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled))
@@ -552,7 +569,7 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
         Waifu2x->close();
         delete Waifu2x;
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-        emit Send_CurrentFileProgress_Stop();
+        ReportCurrentFileStop();
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         return 0;
@@ -598,18 +615,21 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
             }
         }
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -636,6 +656,7 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
 
 int MainWindow::SRMD_CUDA_Video(int rowNum)
 {
+    CurrentFileProgressScope progressScope(this);
     //============================= 读取设置 ================================
     int ScaleRatio = ui->doubleSpinBox_ScaleRatio_video->value();
     int DenoiseLevel = ui->spinBox_DenoiseLevel_video->value();
@@ -658,6 +679,13 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
     QString file_ext = fileinfo.suffix();
     QString file_path = file_getFolderPath(fileinfo);
     //===================================================================
+    const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to read custom resolution for [") + SourceFile_fullPath + "]: " + resolution.error);
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     //生成mp4
     QString video_mp4_fullpath=video_To_CFRMp4(SourceFile_fullPath);
     if(!QFile::exists(video_mp4_fullpath))//检查是否成功生成mp4
@@ -671,21 +699,26 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
     bool CustRes_isEnabled = false;
     int CustRes_height=0;
     int CustRes_width=0;
-    if(CustRes_isContained(SourceFile_fullPath))
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;//res_map["fullpath"],["height"],["width"]
         CustRes_height=Res_map["height"].toInt();
         CustRes_width=Res_map["width"].toInt();
     }
     //=================
-    QString AudioPath = file_path+"/Audio_"+file_name+"_"+file_ext+"_W2xEX.wav";//音频
-    QString SplitFramesFolderPath = file_path+"/"+file_name+"_"+file_ext+"_SplitFrames_W2xEX";//拆分后存储frame的文件夹
-    QString ScaledFramesFolderPath = SplitFramesFolderPath+"/ScaledFrames_W2xEX";//存储放大后的帧
+    QJsonObject jobNames;
+    if (!processingVideoNames(backendClient, SourceFile_fullPath, &jobNames)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
+    }
+    QString AudioPath = jobNames.value("audio").toString();
+    QString SplitFramesFolderPath = jobNames.value("split").toString();
+    QString ScaledFramesFolderPath = jobNames.value("scaled").toString();
     //==========================
     //   检测之前的视频配置文件
     //==========================
-    QString VideoConfiguration_fullPath = file_path+"/VideoConfiguration_"+file_name+"_"+file_ext+"_Waifu2xEX.ini";
+    QString VideoConfiguration_fullPath = jobNames.value("config").toString();
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -900,7 +933,7 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
         {
             NumOfRounds++;
         }
-        emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,NumOfSplitFrames*NumOfRounds);
+        ReportCurrentFileStart(file_name+"."+file_ext,NumOfSplitFrames*NumOfRounds);
     }
     //读取配置讯息
     QProcess *Waifu2x = new QProcess();
@@ -962,12 +995,12 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
                         Waifu2x->close();
                         delete Waifu2x;
                         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-                        emit Send_CurrentFileProgress_Stop();
+                        ReportCurrentFileStop();
                         emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                         emit Send_progressbar_Add();
                         return 0;
                     }
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+listedFrames.size());
+                    ReportCurrentFileSet((NumOfSplitFrames*CountFinishedRounds)+listedFrames.size());
                 }
             }
             //========= 检测是否成功,是否需要重试 ============
@@ -977,7 +1010,7 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
                 Waifu2x->close();
                 delete Waifu2x;
                 emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
                 return 0;
@@ -1007,13 +1040,13 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
                 Waifu2x->close();
                 delete Waifu2x;
                 emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
                 return 0;
             }
             if (!file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true)) {
-                emit Send_CurrentFileProgress_Stop();
+                ReportCurrentFileStop();
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
                 return 0;
@@ -1022,7 +1055,7 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
         }
         CountFinishedRounds++;
     }
-    emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+    ReportCurrentFileStop();//停止当前文件进度条
     //================ 扫描放大后的帧文件数量,判断是否放大成功 =======================
     QStringList Frame_fileName_list_scaled;
     if (!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled))
@@ -1030,7 +1063,7 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
         Waifu2x->close();
         delete Waifu2x;
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
-        emit Send_CurrentFileProgress_Stop();
+        ReportCurrentFileStop();
         emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         return 0;
@@ -1044,13 +1077,7 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
     }
     //======================================== 组装 ======================================================
     QString video_mp4_scaled_fullpath = "";
-    if(CustRes_isEnabled)
-    {
-        video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(CustRes_width,10)+"x"+QString::number(CustRes_height,10)+"_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
-    }
-    else
-    {
-        video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(ScaleRatio,10)+"x_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
+    const QString dimensions = CustRes_isEnabled ? QString::number(CustRes_width)+"x"+QString::number(CustRes_height) : QString::number(ScaleRatio)+"x";
     }
     const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,ScaledFramesFolderPath,AudioPath,CustRes_isEnabled,CustRes_height,CustRes_width,isOverScaled);
     if(assemblyResult < 0 || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频

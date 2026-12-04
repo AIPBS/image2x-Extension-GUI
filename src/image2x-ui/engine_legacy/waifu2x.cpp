@@ -1185,7 +1185,7 @@ void MainWindow::Waifu2x_Finished()
     //=================== 提示音 =================================
     QtConcurrent::run(this, &MainWindow::Play_NFSound);
     //===================== 关机 ==============================
-    if(ui->comboBox_FinishAction->currentIndex()>0)
+    if(!isAlreadyClosed && ui->comboBox_FinishAction->currentIndex()>0)
     {
         //关机前自动保存设置
         if (ui->checkBox_AutoSaveSettings->isChecked() && !Settings_isReseted
@@ -1193,12 +1193,15 @@ void MainWindow::Waifu2x_Finished()
         {
             QMessageBox::warning(this, tr("Error"), tr("Unable to save settings. The finish action was cancelled."));
         }
-        else
+        else if (!finishCountdownFuture.isRunning() && !finishActionFuture.isRunning())
         {
             AutoFinishAction_Message();
             const int finishAction = ui->comboBox_FinishAction->currentIndex();
-            QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown, finishAction);
+            finishStopRequested = false;
+            finishCountdownFuture = QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown, finishAction);
         }
+        else
+            emit Send_TextBrowser_NewMessage(tr("A finish action is already pending."));
     }
     //==================== 进度条 =================================
     progressbar_SetToMax(Progressbar_MaxVal);
@@ -1578,23 +1581,23 @@ QStringList MainWindow::WaitForEngineIO(QStringList OutPutFilesFullPathList)
     while (true);
     return ExistFileList;
 }
-QStringList MainWindow::WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath)
+bool MainWindow::WaitForEngineIO_NcnnVulkan(QString path, QStringList *names)
 {
-    QStringList ExistFileList = file_getFileNames_in_Folder_nofilter(OutputFolderFullPath);
-    QString fullpath_tmp;
+    if (!file_getFileNames_in_Folder_nofilter(path, names))
+        return false;
     QList<qint64> FilesSizeList;
-    for(int i = 0; i < ExistFileList.size(); i++)
+    for(int i = 0; i < names->size(); i++)
     {
-        QFileInfo finfo(OutputFolderFullPath+"/"+ExistFileList.at(i));
+        QFileInfo finfo(path+"/"+names->at(i));
         FilesSizeList.append(finfo.size());
     }
     do
     {
         Delay_sec_sleep(3);
         QList<qint64> FilesSizeList_tmp;
-        for(int i = 0; i < ExistFileList.size(); i++)
+        for(int i = 0; i < names->size(); i++)
         {
-            QFileInfo finfo(OutputFolderFullPath+"/"+ExistFileList.at(i));
+            QFileInfo finfo(path+"/"+names->at(i));
             FilesSizeList_tmp.append(finfo.size());
         }
         if(FilesSizeList_tmp == FilesSizeList)
@@ -1607,14 +1610,13 @@ QStringList MainWindow::WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath)
         }
     }
     while (true);
-    return ExistFileList;
+    return true;
 }
 /*
 恢复拆分帧文件夹
 */
 void MainWindow::Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QStringList GPU_SplitFramesFolderPath_List)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("file_movement")},
         {QStringLiteral("id"), QStringLiteral("restore-frames")},
@@ -1627,29 +1629,12 @@ void MainWindow::Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QS
     if (!response.value(QStringLiteral("ok")).toBool())
         emit Send_TextBrowser_NewMessage(tr("Unable to restore frame files: ")
             + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-#else
-    if(file_isDirExist(SplitFramesFolderPath)==false)return;
-    for(int x = 0; x < GPU_SplitFramesFolderPath_List.size(); x++)
-    {
-        QString GPUfolder = GPU_SplitFramesFolderPath_List.at(x);
-        if(file_isDirExist(GPUfolder)==false)continue;
-        QStringList file_waitformove = file_getFileNames_in_Folder_nofilter(GPUfolder);
-        for(int i = 0; i < file_waitformove.size(); i++)
-        {
-            QString FileName = file_waitformove.at(i);
-            QFile::remove(SplitFramesFolderPath+"/"+FileName);
-            QFile::rename(GPUfolder+"/"+FileName,SplitFramesFolderPath+"/"+FileName);
-        }
-        file_DelDir(GPUfolder);
-    }
-#endif
 }
 /*
 复制一个文件夹的内容到另一个文件夹 Ncnn Vulkan
 */
-void MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_)
+bool MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("file_movement")},
         {QStringLiteral("id"), QStringLiteral("move-frames")},
@@ -1659,34 +1644,12 @@ void MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folde
         {QStringLiteral("strip_extra_extensions"), true},
         {QStringLiteral("remove_sources"), Delete_}
     }, 3600000);
-    if (!response.value(QStringLiteral("ok")).toBool())
+    if (!response.value(QStringLiteral("ok")).toBool()) {
         emit Send_TextBrowser_NewMessage(tr("Unable to move frame files: ")
             + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-#else
-    if(file_isDirExist(Old_folder)==false || file_isDirExist(New_folder)==false)return;
-    QStringList file_waitformove = file_getFileNames_in_Folder_nofilter(Old_folder);
-    QString NewName="";
-    QString FileName="";
-    for(int i = 0; i < file_waitformove.size(); i++)
-    {
-        FileName = file_waitformove.at(i);
-        if(FileName.count(".")>1)
-        {
-            NewName = file_getBaseName(Old_folder+"/"+FileName);
-            do
-            {
-                if(NewName.count(".")<2)break;
-                NewName = file_getBaseName(Old_folder+"/"+NewName);
-            }
-            while(true);
-            QFile::rename(Old_folder+"/"+FileName,Old_folder+"/"+NewName);
-            FileName = NewName;
-        }
-        QFile::remove(New_folder+"/"+FileName);
-        QFile::rename(Old_folder+"/"+FileName,New_folder+"/"+FileName);
+        return false;
     }
-    if(Delete_)file_DelDir(Old_folder);
-#endif
+    return true;
 }
 /*
 //杀死进程,可选管理员

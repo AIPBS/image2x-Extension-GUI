@@ -6,14 +6,6 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-const ENGINES: &[&str] = &[
-    "waifu2x-ncnn-vulkan",
-    "srmd-ncnn-vulkan",
-    "realsr-ncnn-vulkan",
-    "realesrgan-ncnn-vulkan",
-    "realcugan-ncnn-vulkan",
-];
-
 #[derive(Serialize)]
 pub struct Layout {
     runtime_directory: PathBuf,
@@ -30,13 +22,32 @@ pub struct Layout {
 pub struct Snapshot {
     required_layouts: &'static [&'static str],
     layouts: BTreeMap<&'static str, Layout>,
+    choices: BTreeMap<String, &'static str>,
     inventory: crate::component_install::Inventory,
+}
+
+// Stable UI choice values are resolved to engine IDs by the core.
+const UI_ENGINES: [&str; 5] = [
+    "waifu2x-ncnn-vulkan",
+    "srmd-ncnn-vulkan",
+    "realsr-ncnn-vulkan",
+    "realesrgan-ncnn-vulkan",
+    "realcugan-ncnn-vulkan",
+];
+
+pub fn engine_for_choice(choice: u8) -> io::Result<&'static str> {
+    UI_ENGINES
+        .get(usize::from(choice))
+        .copied()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown runtime choice"))
 }
 
 pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
     let mut layouts = BTreeMap::new();
-    for &engine in ENGINES {
+    let mut choices = BTreeMap::new();
+    for (choice, engine) in UI_ENGINES.into_iter().enumerate() {
         layouts.insert(engine, layout(application, engine, None)?);
+        choices.insert(choice.to_string(), engine);
     }
     let base = layouts
         .get("waifu2x-ncnn-vulkan")
@@ -44,8 +55,9 @@ pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
     let inventory =
         crate::component_install::inventory(&base.runtime_directory, &base.model_directory);
     Ok(Snapshot {
-        required_layouts: ENGINES,
+        required_layouts: &UI_ENGINES,
         layouts,
+        choices,
         inventory,
     })
 }
@@ -57,12 +69,14 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
             "empty application directory",
         ));
     }
-    if !ENGINES.contains(&engine) {
+    if !UI_ENGINES.contains(&engine) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unknown runtime engine",
         ));
     }
+    let definition = crate::runtime::definition(engine)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown runtime engine"))?;
     if let Some(model) = model.filter(|value| !value.is_empty()) {
         if Path::new(model)
             .components()
@@ -90,7 +104,7 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     #[cfg(not(target_os = "linux"))]
     let directory = application.join(engine);
     let executable_name = if cfg!(target_os = "linux") || engine != "waifu2x-ncnn-vulkan" {
-        engine
+        definition.executable
     } else {
         "waifu2x-ncnn-vulkan_waifu2xEX.exe"
     };
@@ -102,32 +116,13 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     if !executable.is_file() || !crate::runtime::is_executable(&executable) {
         missing.push(executable.clone());
     }
-    let defaults: &[&str] = match engine {
-        "waifu2x-ncnn-vulkan" => &[
-            "models-cunet",
-            "models-upconv_7_anime_style_art_rgb",
-            "models-upconv_7_photo",
-        ],
-        "srmd-ncnn-vulkan" => &["models-srmd"],
-        "realsr-ncnn-vulkan" => &["models-DF2K", "models-DF2K_JPEG"],
-        "realesrgan-ncnn-vulkan" => &["models"],
-        "realcugan-ncnn-vulkan" => &["models-se", "models-pro", "models-nose"],
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unknown runtime engine",
-            ))
-        }
-    };
     let selected = model
         .filter(|value| !value.is_empty())
         .map(|value| vec![value])
-        .unwrap_or_else(|| defaults.to_vec());
+        .unwrap_or_else(|| definition.models.to_vec());
     for model in selected {
         let path = directory.join(model);
-        let param = directory.join(format!("{model}.param"));
-        let bin = directory.join(format!("{model}.bin"));
-        if !path.is_dir() && !(param.is_file() && bin.is_file()) {
+        if !crate::runtime::model_available(&directory, model, true) {
             missing.push(path);
         }
     }

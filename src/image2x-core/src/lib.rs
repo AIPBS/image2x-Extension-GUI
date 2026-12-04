@@ -96,13 +96,24 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             id,
             application_directory,
             engine,
+            choice,
             model_relative_path,
         } => {
-            match runtime_paths::layout(
-                Path::new(&application_directory),
-                &engine,
-                model_relative_path.as_deref(),
-            ) {
+            let selected = match (engine.as_deref(), choice) {
+                (Some(engine), None) => Ok(engine),
+                (None, Some(choice)) => runtime_paths::engine_for_choice(choice),
+                _ => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "provide exactly one runtime engine or choice",
+                )),
+            };
+            match selected.and_then(|engine| {
+                runtime_paths::layout(
+                    Path::new(&application_directory),
+                    engine,
+                    model_relative_path.as_deref(),
+                )
+            }) {
                 Ok(layout) => Response::ok(id, "runtime_layout", serde_json::to_value(layout)?),
                 Err(error) => Response::error(id, error.to_string()),
             }

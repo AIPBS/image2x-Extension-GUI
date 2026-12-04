@@ -84,7 +84,8 @@ pub enum Request {
     RuntimeLayout {
         id: String,
         application_directory: String,
-        engine: String,
+        engine: Option<String>,
+        choice: Option<u8>,
         model_relative_path: Option<String>,
     },
     UiProgress {

@@ -8,11 +8,11 @@
 class BackendClient;
 
 enum class RuntimeEngine {
-    Waifu2xNcnnVulkan,
-    SrmdNcnnVulkan,
-    RealSrNcnnVulkan,
-    RealESRGANNcnnVulkan,
-    RealCUGANNcnnVulkan,
+    Waifu2xNcnnVulkan = 0,
+    SrmdNcnnVulkan = 1,
+    RealSrNcnnVulkan = 2,
+    RealESRGANNcnnVulkan = 3,
+    RealCUGANNcnnVulkan = 4,
 };
 
 class RuntimeDependencies

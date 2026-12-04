@@ -66,7 +66,7 @@ public:
     void validateRuntime();
     void requestSupporters(const QString &requestId);
     void requestRuntimeSnapshot(const QString &applicationDirectory);
-    QJsonObject runtimeLayout(const QString &engine, const QString &applicationDirectory) const;
+    QJsonObject runtimeLayout(int choice, const QString &applicationDirectory) const;
     QJsonObject componentInventory() const;
     bool runtimeSnapshotReady() const;
     bool hasCapability(const QString &capability) const;

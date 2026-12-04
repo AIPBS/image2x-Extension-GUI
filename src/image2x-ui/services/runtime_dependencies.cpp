@@ -13,15 +13,6 @@ RuntimeDependencies::RuntimeDependencies(const QString &applicationDirectory, Ba
 
 QJsonObject RuntimeDependencies::request(RuntimeEngine engine, const QString &modelRelativePath) const
 {
-    QString name;
-    switch (engine)
-    {
-    case RuntimeEngine::Waifu2xNcnnVulkan: name = QStringLiteral("waifu2x-ncnn-vulkan"); break;
-    case RuntimeEngine::SrmdNcnnVulkan: name = QStringLiteral("srmd-ncnn-vulkan"); break;
-    case RuntimeEngine::RealSrNcnnVulkan: name = QStringLiteral("realsr-ncnn-vulkan"); break;
-    case RuntimeEngine::RealESRGANNcnnVulkan: name = QStringLiteral("realesrgan-ncnn-vulkan"); break;
-    case RuntimeEngine::RealCUGANNcnnVulkan: name = QStringLiteral("realcugan-ncnn-vulkan"); break;
-    }
     if (!backend)
     {
         qWarning() << "Runtime backend is unavailable.";
@@ -29,7 +20,7 @@ QJsonObject RuntimeDependencies::request(RuntimeEngine engine, const QString &mo
     }
     QJsonObject data;
     if (modelRelativePath.isEmpty())
-        data = backend->runtimeLayout(name, applicationDirectory);
+        data = backend->runtimeLayout(static_cast<int>(engine), applicationDirectory);
     else if (QCoreApplication::instance()
              && QThread::currentThread() == QCoreApplication::instance()->thread())
     {
@@ -42,7 +33,7 @@ QJsonObject RuntimeDependencies::request(RuntimeEngine engine, const QString &mo
             {QStringLiteral("type"), QStringLiteral("runtime_layout")},
             {QStringLiteral("id"), QStringLiteral("runtime-layout")},
             {QStringLiteral("application_directory"), applicationDirectory},
-            {QStringLiteral("engine"), name},
+            {QStringLiteral("choice"), static_cast<int>(engine)},
             {QStringLiteral("model_relative_path"), modelRelativePath}
         }, 30000);
         if (!response.value(QStringLiteral("ok")).toBool()

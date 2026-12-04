@@ -18,10 +18,10 @@ pub struct RuntimeRecord {
     pub available: bool,
 }
 
-struct RuntimeDefinition {
-    engine: &'static str,
-    executable: &'static str,
-    models: &'static [&'static str],
+pub(crate) struct RuntimeDefinition {
+    pub(crate) engine: &'static str,
+    pub(crate) executable: &'static str,
+    pub(crate) models: &'static [&'static str],
 }
 
 const RUNTIMES: &[RuntimeDefinition] = &[
@@ -78,6 +78,19 @@ const RUNTIMES: &[RuntimeDefinition] = &[
     },
 ];
 
+pub(crate) fn definition(engine: &str) -> Option<&'static RuntimeDefinition> {
+    RUNTIMES
+        .iter()
+        .find(|definition| definition.engine == engine)
+}
+
+pub(crate) fn model_available(directory: &Path, model: &str, allow_pair: bool) -> bool {
+    directory.join(model).is_dir()
+        || (allow_pair
+            && directory.join(format!("{model}.param")).is_file()
+            && directory.join(format!("{model}.bin")).is_file())
+}
+
 pub fn runtime_root(application_directory: &Path) -> PathBuf {
     if let Ok(configured) = std::env::var("IMAGE2X_RUNTIME_DIRECTORY") {
         if !configured.is_empty() {
@@ -111,11 +124,9 @@ pub(crate) fn runtime_records_from_root(runtime_root: &Path) -> Vec<RuntimeRecor
                 let model_path = directory.join(model);
                 // CAIN/DAIN detection passes -m to these sentinel directories,
                 // not to a flat param/bin basename used by some still engines.
-                let model_pair =
-                    !matches!(definition.engine, "cain-ncnn-vulkan" | "dain-ncnn-vulkan")
-                        && directory.join(format!("{model}.param")).is_file()
-                        && directory.join(format!("{model}.bin")).is_file();
-                if !model_path.is_dir() && !model_pair {
+                let allow_pair =
+                    !matches!(definition.engine, "cain-ncnn-vulkan" | "dain-ncnn-vulkan");
+                if !model_available(&directory, model, allow_pair) {
                     missing.push(model_path);
                 }
             }

@@ -516,10 +516,13 @@ void BackendClient::requestRuntimeSnapshot(const QString &applicationDirectory)
           {QStringLiteral("application_directory"), applicationDirectory}});
 }
 
-QJsonObject BackendClient::runtimeLayout(const QString &engine, const QString &applicationDirectory) const
+QJsonObject BackendClient::runtimeLayout(int choice, const QString &applicationDirectory) const
 {
     QMutexLocker locker(&runtimeMutex);
     if (snapshotApplicationDirectory != applicationDirectory) return {};
+    const QString engine = runtimeSnapshot.value(QStringLiteral("choices")).toObject()
+                               .value(QString::number(choice)).toString();
+    if (engine.isEmpty()) return {};
     return runtimeSnapshot.value(QStringLiteral("layouts")).toObject().value(engine).toObject();
 }
 
@@ -664,6 +667,7 @@ void BackendClient::readSocket()
             runtimeSnapshotId.clear();
             const QJsonObject data = event.value(QStringLiteral("data")).toObject();
             const QJsonObject layouts = data.value(QStringLiteral("layouts")).toObject();
+            const QJsonObject choices = data.value(QStringLiteral("choices")).toObject();
             const QJsonObject inventory = data.value(QStringLiteral("inventory")).toObject();
             const QJsonValue requiredValue = data.value(QStringLiteral("required_layouts"));
             const QJsonArray required = requiredValue.toArray();
@@ -686,6 +690,17 @@ void BackendClient::readSocket()
                     && layout.value(QStringLiteral("missing")).isArray()
                     && layout.value(QStringLiteral("install_instruction")).isString();
                 seen.insert(engine);
+            }
+            QSet<QString> mappedEngines;
+            validLayouts = validLayouts && data.value(QStringLiteral("choices")).isObject()
+                && choices.size() == required.size();
+            for (int choice = 0; choice < choices.size(); ++choice)
+            {
+                const QJsonValue value = choices.value(QString::number(choice));
+                const QString engine = value.toString();
+                validLayouts = validLayouts && value.isString() && seen.contains(engine)
+                    && !mappedEngines.contains(engine);
+                mappedEngines.insert(engine);
             }
             if (!event.value(QStringLiteral("ok")).toBool()
                 || event.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_snapshot")

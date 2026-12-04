@@ -28,8 +28,6 @@
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QPlainTextEdit>
-#include <QProcessEnvironment>
-#include <QSharedPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QtMath>
@@ -234,7 +232,7 @@ void MainWindow::refreshComponentDownloadButtons()
 {
 #ifdef PLATFORM_LINUX
     const QJsonObject inventory = componentInventory(backendClient);
-    const bool downloadRunning = componentDownloadProcess != nullptr;
+    const bool downloadRunning = componentDownloadRunning;
     ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool());
     ui->pushButton_InstallLinuxRuntime->setEnabled(!downloadRunning && !inventory.isEmpty());
     ui->pushButton_DownloadProprietaryModels->setVisible(
@@ -246,7 +244,7 @@ void MainWindow::refreshComponentDownloadButtons()
 void MainWindow::showComponentProgressDialog(ComponentDownloadMode mode)
 {
 #ifdef PLATFORM_LINUX
-    if (componentDownloadDialog != nullptr || componentDownloadProcess != nullptr)
+    if (componentDownloadDialog != nullptr || componentDownloadRunning)
     {
         return;
     }
@@ -352,12 +350,11 @@ bool MainWindow::showComponentDownloadDialog()
 void MainWindow::startComponentDownload(ComponentDownloadMode mode)
 {
 #ifdef PLATFORM_LINUX
-    if (componentDownloadProcess != nullptr)
+    if (componentDownloadRunning)
     {
         return;
     }
     componentDownloadMode = mode;
-    componentProcessHandled = false;
     if (componentDownloadProgress != nullptr)
     {
         const int maximum = mode == ComponentDownloadMode::DistributableAndNonFree ? 11
@@ -374,7 +371,11 @@ void MainWindow::startComponentDownload(ComponentDownloadMode mode)
 void MainWindow::startComponentPhase(bool proprietary)
 {
 #ifdef PLATFORM_LINUX
-    componentProcessHandled = false;
+    if (!backendClient || !backendClient->isConnected())
+    {
+        finishComponentDownload(false, tr("The component installer backend is unavailable."));
+        return;
+    }
     const RuntimeDependencies dependencies(Current_Path, backendClient);
     if (componentDownloadStatus != nullptr)
     {
@@ -382,90 +383,66 @@ void MainWindow::startComponentPhase(bool proprietary)
             ? tr("Downloading proprietary W2xEX models...")
             : tr("Downloading distributable engines and public models..."));
     }
-    componentDownloadProcess = new QProcess(this);
-    componentDownloadProcess->setProcessChannelMode(QProcess::MergedChannels);
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    environment.insert(QStringLiteral("IMAGE2X_RUNTIME_DIRECTORY"),
-                       dependencies.runtimeDirectory());
-    environment.insert(QStringLiteral("MODEL_OUTPUT_DIRECTORY"),
-                       dependencies.proprietaryModelDirectory());
-    componentDownloadProcess->setProcessEnvironment(environment);
     const QString mode = componentDownloadMode == ComponentDownloadMode::NonFree
         ? QStringLiteral("non-free")
         : componentDownloadMode == ComponentDownloadMode::DistributableAndNonFree
             ? QStringLiteral("all") : QStringLiteral("distributable");
-    componentDownloadProcess->setProgram(QDir(QCoreApplication::applicationDirPath())
-                                             .filePath(QStringLiteral("image2x-core")));
-    componentDownloadProcess->setArguments({
-        QStringLiteral("--install-components"), mode,
-        QStringLiteral("--application-directory"), Current_Path,
-        QStringLiteral("--runtime-directory"), dependencies.runtimeDirectory(),
-        QStringLiteral("--model-directory"), dependencies.proprietaryModelDirectory()
+    componentDownloadRunning = true;
+    refreshComponentDownloadButtons();
+    QTimer *poller = new QTimer(this);
+    poller->setSingleShot(true);
+    poller->setInterval(250);
+    connect(poller, &QTimer::timeout, this, [this] {
+        backendClient->sendRequest({{QStringLiteral("type"), QStringLiteral("component_install_poll")},
+                                    {QStringLiteral("id"), QStringLiteral("component-install-poll")}});
     });
-
-    const auto pending = QSharedPointer<QByteArray>::create();
-    const auto consumeOutput = [this, pending](const QByteArray &bytes) {
-        pending->append(bytes);
-        if (pending->size() > 65536 && !pending->contains('\n'))
+    connect(backendClient, &BackendClient::unavailable, poller, [this, poller](const QString &message) {
+        poller->deleteLater();
+        finishComponentDownload(false, message);
+    });
+    connect(backendClient, &BackendClient::eventReceived, poller, [this, poller](const QJsonObject &response) {
+        const QString id = response.value(QStringLiteral("id")).toString();
+        if (id != QStringLiteral("component-install-start") && id != QStringLiteral("component-install-poll")) return;
+        if (!response.value(QStringLiteral("ok")).toBool())
         {
-            emit Send_TextBrowser_NewMessage(QString::fromLocal8Bit(pending->right(1024)).trimmed());
-            pending->clear();
-        }
-        while (pending->contains('\n'))
-        {
-            const int newline = pending->indexOf('\n');
-            const QString line = QString::fromLocal8Bit(pending->left(newline));
-            pending->remove(0, newline + 1);
-            const QStringList parts = line.split(' ', Qt::SkipEmptyParts);
-            if (parts.size() >= 2 && parts.at(0) == QStringLiteral("IMAGE2X_PHASE"))
-            {
-                if (componentDownloadStatus != nullptr)
-                    componentDownloadStatus->setText(parts.at(1) == QStringLiteral("non-free")
-                        ? tr("Downloading proprietary W2xEX models...")
-                        : tr("Downloading distributable engines and public models..."));
-            }
-            else if (parts.size() >= 3 && parts.at(0) == QStringLiteral("IMAGE2X_PROGRESS"))
-            {
-                bool doneOk = false;
-                bool totalOk = false;
-                const int done = parts.at(1).toInt(&doneOk);
-                const int total = parts.at(2).toInt(&totalOk);
-                if (doneOk && totalOk && total > 0 && componentDownloadProgress != nullptr)
-                {
-                    componentDownloadProgress->setValue(
-                        qRound((done * componentDownloadProgress->maximum()) / static_cast<double>(total)));
-                }
-            }
-            else if (!line.trimmed().isEmpty())
-            {
-                emit Send_TextBrowser_NewMessage(line.trimmed());
-            }
-        }
-    };
-    connect(componentDownloadProcess, &QProcess::readyReadStandardOutput, this,
-            [this, consumeOutput] { consumeOutput(componentDownloadProcess->readAllStandardOutput()); });
-    connect(componentDownloadProcess,
-            qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, consumeOutput](int exitCode, QProcess::ExitStatus exitStatus) {
-        if (componentProcessHandled)
-        {
+            const QString error = response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+            poller->deleteLater();
+            finishComponentDownload(false, error);
             return;
         }
-        componentProcessHandled = true;
-        consumeOutput(componentDownloadProcess->readAllStandardOutput() + '\n');
-        const bool success = exitStatus == QProcess::NormalExit && exitCode == 0;
-        finishComponentDownload(success, success ? QString() : tr(
-            "The component download process exited unsuccessfully."));
-    });
-    connect(componentDownloadProcess, &QProcess::errorOccurred, this,
-            [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && !componentProcessHandled)
+        if (id == QStringLiteral("component-install-start"))
         {
-            componentProcessHandled = true;
-            finishComponentDownload(false, tr("The component installer could not start."));
+            poller->start();
+            return;
         }
+        const QJsonObject status = response.value(QStringLiteral("data")).toObject();
+        const QString phase = status.value(QStringLiteral("phase")).toString();
+        if (componentDownloadStatus != nullptr && !phase.isEmpty())
+            componentDownloadStatus->setText(phase == QStringLiteral("non-free")
+                ? tr("Downloading proprietary W2xEX models...")
+                : tr("Downloading distributable engines and public models..."));
+        const int total = status.value(QStringLiteral("total")).toInt();
+        if (componentDownloadProgress != nullptr && total > 0)
+            componentDownloadProgress->setValue(qRound(status.value(QStringLiteral("done")).toInt()
+                * componentDownloadProgress->maximum() / static_cast<double>(total)));
+        for (const QJsonValue &line : status.value(QStringLiteral("lines")).toArray())
+            if (!line.toString().trimmed().isEmpty()) emit Send_TextBrowser_NewMessage(line.toString().trimmed());
+        if (status.value(QStringLiteral("finished")).toBool())
+        {
+            poller->deleteLater();
+            finishComponentDownload(status.value(QStringLiteral("success")).toBool(),
+                                    status.value(QStringLiteral("error")).toString());
+        }
+        else poller->start();
     });
-    componentDownloadProcess->start();
+    backendClient->sendRequest({
+        {QStringLiteral("type"), QStringLiteral("component_install_start")},
+        {QStringLiteral("id"), QStringLiteral("component-install-start")},
+        {QStringLiteral("application_directory"), Current_Path},
+        {QStringLiteral("runtime_directory"), dependencies.runtimeDirectory()},
+        {QStringLiteral("model_directory"), dependencies.proprietaryModelDirectory()},
+        {QStringLiteral("mode"), mode}
+    });
 #else
     Q_UNUSED(proprietary)
 #endif
@@ -474,11 +451,7 @@ void MainWindow::startComponentPhase(bool proprietary)
 void MainWindow::finishComponentDownload(bool success, const QString &message)
 {
 #ifdef PLATFORM_LINUX
-    if (componentDownloadProcess != nullptr)
-    {
-        componentDownloadProcess->deleteLater();
-        componentDownloadProcess = nullptr;
-    }
+    componentDownloadRunning = false;
     componentDownloadSucceeded = success;
     if (success && componentDownloadProgress != nullptr)
     {
@@ -535,28 +508,19 @@ int MainWindow::Waifu2x_Compatibility_Test()
     const QString testDirectory = QDir(appDataDirectory).filePath("Compatibility_Test");
     const QString inputPath = testDirectory + "/Compatibility_Test.png";
     const QString outputPath = testDirectory + "/res.png";
-    const QString videoPath = testDirectory + "/CompatibilityTest_Video.mp4";
-    const QString imageMagickOutputPath = testDirectory + "/convert_res.bmp";
-    const QString gifInputPath = testDirectory + "/CompatibilityTest_GIF.gif";
-    const QString gifOutputPath = testDirectory + "/CompatibilityTest_GIF_RES.gif";
-    const QString apngFrameOnePath = testDirectory + "/frame001.png";
-    const QString apngFrameTwoPath = testDirectory + "/frame002.png";
-    const QString apngOutputPath = testDirectory + "/CompatibilityTest_APNG.png";
-    const QString apngExtractedFramePath = testDirectory + "/1.png";
     const QString frameInputPath = testDirectory + "/Compatibility_Test_1.png";
-    const QString soxInputPath = testDirectory + "/CompatibilityTest_Sound.wav";
-    const QString soxProfilePath = testDirectory + "/TestTemp_DenoiseProfile.dp";
-
-    const auto runProcess = [this](const QString &program, const QStringList &arguments) {
-        const BackendProcessResult result = backendClient->runCommandBlocking(
-            program, arguments, QDir::currentPath(), QString(), 30000);
-        return result.succeeded();
-    };
-    const auto runProcessInDirectory = [this](const QString &program, const QStringList &arguments,
-                                          const QString &workingDirectory) {
-        const BackendProcessResult result = backendClient->runCommandBlocking(
-            program, arguments, workingDirectory, QString(), 30000);
-        return result.succeeded();
+    const auto utilityProbe = [&](const QString &utility, int timeoutMs = 70000) {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("utility_probe")},
+            {QStringLiteral("id"), QStringLiteral("utility-probe")},
+            {QStringLiteral("utility"), utility},
+            {QStringLiteral("directory"), testDirectory},
+            {QStringLiteral("input_path"), inputPath}
+        }, timeoutMs);
+        if (!response.value(QStringLiteral("ok")).toBool())
+            emit Send_TextBrowser_NewMessage(response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        return response.value(QStringLiteral("ok")).toBool()
+            && response.value(QStringLiteral("data")).toObject().value(QStringLiteral("passed")).toBool();
     };
     const auto hardwareVulkanAdvice = [](const QString &deviceName) {
         if (deviceName.isEmpty())
@@ -571,23 +535,22 @@ int MainWindow::Waifu2x_Compatibility_Test()
             : tr("The installed '%1' package did not pass its functional check.").arg(package);
     };
 
-    const bool testDirectoryReady = !appDataDirectory.isEmpty()
-        && QDir().mkpath(testDirectory);
-    QFile::remove(outputPath);
-    bool inputImageReady = false;
-    bool frameInputImageReady = false;
-    if (testDirectoryReady)
+    bool testDirectoryReady = false;
+    if (!appDataDirectory.isEmpty())
     {
-        QImage inputImage(32, 32, QImage::Format_RGB32);
-        inputImage.fill(Qt::white);
-        inputImageReady = inputImage.save(inputPath);
-        QImage frameInputImage(32, 32, QImage::Format_RGB32);
-        frameInputImage.fill(Qt::black);
-        frameInputImageReady = frameInputImage.save(frameInputPath);
+        const QJsonObject preparation = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("compatibility_prepare")},
+            {QStringLiteral("id"), QStringLiteral("compatibility-prepare")},
+            {QStringLiteral("test_directory"), testDirectory}
+        }, 30000);
+        testDirectoryReady = preparation.value(QStringLiteral("ok")).toBool();
+        if (!testDirectoryReady)
+            emit Send_TextBrowser_NewMessage(preparation.value(QStringLiteral("data"))
+                                                  .toObject().value(QStringLiteral("message")).toString());
     }
+    const bool inputImageReady = testDirectoryReady;
+    const bool frameInputImageReady = testDirectoryReady;
 
-    const RuntimeDependencies runtimeDependencies(Current_Path, backendClient);
-    const QString enginesDirectory = runtimeDependencies.runtimeDirectory();
     const auto reportUnavailable = [&](const QString &name, bool &compatible, const QString &advice) {
         compatible = false;
         emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(name, advice));
@@ -643,132 +606,73 @@ int MainWindow::Waifu2x_Compatibility_Test()
             report(data.value(QStringLiteral("cpu")).toObject(), QStringLiteral("CPU"), cpuResult);
     };
 
-    if (!backendClient->runtimeAvailable(QStringLiteral("waifu2x-ncnn-vulkan")))
-        reportUnavailable(QStringLiteral("waifu2x-ncnn-vulkan"), isCompatible_Waifu2x_NCNN_Vulkan_NEW,
-                          tr("Install the Linux runtime supplied with this application."));
-    else
-        testGpuThenCpu(QStringLiteral("waifu2x-ncnn-vulkan"),
-            backendClient->runtimeExecutable(QStringLiteral("waifu2x-ncnn-vulkan")),
-            QStringList() << "-i" << inputPath << "-o" << outputPath << "-s" << "2"
-                          << "-n" << "0" << "-t" << "32"
-                          << "-m" << "models-upconv_7_anime_style_art_rgb" << "-j" << "1:1:1",
-            outputPath, isCompatible_Waifu2x_NCNN_Vulkan_NEW,
-            isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU, 60000,
-            backendClient->runtimeDirectory(QStringLiteral("waifu2x-ncnn-vulkan")));
-
-    const QString realSrDirectory = enginesDirectory + "/realsr-ncnn-vulkan";
-    testGpuThenCpu(
-        "RealSR-NCNN-Vulkan", realSrDirectory + "/realsr-ncnn-vulkan",
-        QStringList() << "-i" << inputPath << "-o" << outputPath << "-s" << "4"
-                      << "-t" << "32" << "-m" << "models-DF2K",
-        outputPath, isCompatible_Realsr_NCNN_Vulkan,
-        isCompatible_Realsr_NCNN_Vulkan_CPU, 60000);
-
-    const QString srmdDirectory = enginesDirectory + "/srmd-ncnn-vulkan";
-    testGpuThenCpu(
-        "SRMD-NCNN-Vulkan", srmdDirectory + "/srmd-ncnn-vulkan",
-        QStringList() << "-i" << inputPath << "-o" << outputPath << "-s" << "2"
-                      << "-n" << "0" << "-t" << "32" << "-m" << "models-srmd",
-        outputPath, isCompatible_SRMD_NCNN_Vulkan,
-        isCompatible_SRMD_NCNN_Vulkan_CPU);
-
-    const QString realEsrganDirectory = enginesDirectory + "/realesrgan-ncnn-vulkan";
-    testGpuThenCpu(
-        "Real-ESRGAN", realEsrganDirectory + "/realesrgan-ncnn-vulkan",
-        QStringList() << "-i" << inputPath << "-o" << outputPath << "-s" << "2"
-                      << "-n" << "realesr-animevideov3-x2" << "-t" << "32"
-                      << "-m" << "models",
-        outputPath, isCompatible_RealESRGAN,
-        isCompatible_RealESRGAN_CPU);
-
-    for (const ModelTestCase &model : proprietaryModelTestMatrix())
+    const QJsonObject planResponse = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("compatibility_plan")},
+        {QStringLiteral("id"), QStringLiteral("compatibility-plan")},
+        {QStringLiteral("application_directory"), Current_Path},
+        {QStringLiteral("test_directory"), testDirectory}
+    }, 30000);
+    if (!planResponse.value(QStringLiteral("ok")).toBool())
+        emit Send_TextBrowser_NewMessage(tr("Unable to prepare compatibility checks: %1").arg(
+            planResponse.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
+    const QMap<QString, QPair<bool *, bool *>> results = {
+        {QStringLiteral("waifu"), {&isCompatible_Waifu2x_NCNN_Vulkan_NEW, &isCompatible_Waifu2x_NCNN_Vulkan_NEW_CPU}},
+        {QStringLiteral("realsr"), {&isCompatible_Realsr_NCNN_Vulkan, &isCompatible_Realsr_NCNN_Vulkan_CPU}},
+        {QStringLiteral("srmd"), {&isCompatible_SRMD_NCNN_Vulkan, &isCompatible_SRMD_NCNN_Vulkan_CPU}},
+        {QStringLiteral("realesrgan"), {&isCompatible_RealESRGAN, &isCompatible_RealESRGAN_CPU}},
+        {QStringLiteral("realcugan"), {&isCompatible_RealCUGAN, &isCompatible_RealCUGAN_CPU}},
+        {QStringLiteral("rife"), {&isCompatible_RifeNcnnVulkan, &isCompatible_RifeNcnnVulkan_CPU}},
+        {QStringLiteral("cain"), {&isCompatible_CainNcnnVulkan, &isCompatible_CainNcnnVulkan_CPU}},
+        {QStringLiteral("dain"), {&isCompatible_DainNcnnVulkan, &isCompatible_DainNcnnVulkan_CPU}},
+        {QStringLiteral("ifrnet"), {&isCompatible_IFRNetNcnnVulkan, &isCompatible_IFRNetNcnnVulkan_CPU}}
+    };
+    for (const auto &result : results)
     {
-        if (!proprietaryModelAvailability.value(model.name, false))
+        *result.first = false;
+        *result.second = false;
+    }
+    for (const QJsonValue &value : planResponse.value(QStringLiteral("data")).toArray())
+    {
+        const QJsonObject probe = value.toObject();
+        const QString key = probe.value(QStringLiteral("key")).toString();
+        const QString name = probe.value(QStringLiteral("name")).toString();
+        const bool proprietary = probe.value(QStringLiteral("proprietary")).toBool();
+        if (key == QStringLiteral("waifu") && !backendClient->runtimeAvailable(QStringLiteral("waifu2x-ncnn-vulkan")))
         {
+            reportUnavailable(name, isCompatible_Waifu2x_NCNN_Vulkan_NEW,
+                              tr("Install the Linux runtime supplied with this application."));
             continue;
         }
-        const QString modelRoot = backendClient->modelRoot(model.name);
-        if (modelRoot.isEmpty())
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to locate the proprietary model: ") + model.name);
+        if (!frameInputImageReady && (key == QStringLiteral("rife") || key == QStringLiteral("cain")
+                                      || key == QStringLiteral("dain") || key == QStringLiteral("ifrnet")))
             continue;
-        }
-        const QString proprietaryEngineDirectory = QDir(modelRoot).filePath(
-            QStringLiteral("realesrgan-ncnn-vulkan"));
-        const QString modelOutputPath = QDir(testDirectory).filePath(
-            QStringLiteral("proprietary-%1.png").arg(model.name));
-        bool gpuResult = false;
-        bool cpuResult = false;
-        testGpuThenCpu(
-            model.name + " (proprietary)",
-            realEsrganDirectory + "/realesrgan-ncnn-vulkan",
-            QStringList() << "-i" << inputPath << "-o" << modelOutputPath
-                           << "-s" << QString::number(model.scale)
-                           << "-n" << model.model << "-t" << "32"
-                           << "-m" << "models",
-            modelOutputPath, gpuResult, cpuResult, 60000, proprietaryEngineDirectory);
-        QCheckBox *checkbox = proprietaryCompatibilityCheckboxes.value(model.name, nullptr);
-        if (checkbox != nullptr)
+        QStringList arguments;
+        for (const QJsonValue &argument : probe.value(QStringLiteral("args")).toArray())
+            arguments.append(argument.toString());
+        bool gpu = false;
+        bool cpu = false;
+        testGpuThenCpu(proprietary ? name + QStringLiteral(" (proprietary)") : name,
+                       probe.value(QStringLiteral("program")).toString(), arguments,
+                       probe.value(QStringLiteral("output_path")).toString(), gpu, cpu,
+                       probe.value(QStringLiteral("timeout_ms")).toInt(),
+                       probe.value(QStringLiteral("cwd")).toString());
+        if (proprietary)
         {
-            checkbox->setChecked(gpuResult || cpuResult);
-            checkbox->setToolTip(
-                tr("GPU: %1; CPU fallback: %2")
-                    .arg(gpuResult ? tr("pass") : tr("fail"),
-                         cpuResult ? tr("pass") : tr("fail")));
+            QCheckBox *checkbox = proprietaryCompatibilityCheckboxes.value(name, nullptr);
+            if (checkbox != nullptr)
+            {
+                checkbox->setChecked(gpu || cpu);
+                checkbox->setToolTip(tr("GPU: %1; CPU fallback: %2")
+                    .arg(gpu ? tr("pass") : tr("fail"),
+                         gpu ? tr("not tested") : cpu ? tr("pass") : tr("fail")));
+            }
+            QFile::remove(probe.value(QStringLiteral("output_path")).toString());
         }
-        QFile::remove(modelOutputPath);
-    }
-
-    const QString realCuganDirectory = enginesDirectory + "/realcugan-ncnn-vulkan";
-    testGpuThenCpu(
-        "Real-CUGAN", realCuganDirectory + "/realcugan-ncnn-vulkan",
-        QStringList() << "-i" << inputPath << "-o" << outputPath << "-s" << "2"
-                      << "-n" << "0" << "-t" << "32" << "-m" << "models-se",
-        outputPath, isCompatible_RealCUGAN,
-        isCompatible_RealCUGAN_CPU);
-
-    const QString rifeDirectory = enginesDirectory + "/rife-ncnn-vulkan";
-    if (frameInputImageReady)
-    {
-        testGpuThenCpu(
-            "RIFE-NCNN-Vulkan", rifeDirectory + "/rife-ncnn-vulkan",
-            QStringList() << "-0" << inputPath << "-1" << frameInputPath << "-o" << outputPath
-                           << "-j" << "1:1:1" << "-m" << "rife-v4.6",
-            outputPath, isCompatible_RifeNcnnVulkan,
-            isCompatible_RifeNcnnVulkan_CPU);
-    }
-
-    const QString cainDirectory = enginesDirectory + "/cain-ncnn-vulkan";
-    if (frameInputImageReady)
-    {
-        testGpuThenCpu(
-            "CAIN-NCNN-Vulkan", cainDirectory + "/cain-ncnn-vulkan",
-            QStringList() << "-0" << inputPath << "-1" << frameInputPath << "-o" << outputPath
-                           << "-j" << "1:1:1" << "-m" << "cain",
-            outputPath, isCompatible_CainNcnnVulkan,
-            isCompatible_CainNcnnVulkan_CPU, 60000);
-    }
-
-    const QString dainDirectory = enginesDirectory + "/dain-ncnn-vulkan";
-    if (frameInputImageReady)
-    {
-        testGpuThenCpu(
-            "DAIN-NCNN-Vulkan", dainDirectory + "/dain-ncnn-vulkan",
-            QStringList() << "-0" << inputPath << "-1" << frameInputPath << "-o" << outputPath
-                           << "-j" << "1:1:1" << "-m" << "best",
-            outputPath, isCompatible_DainNcnnVulkan,
-            isCompatible_DainNcnnVulkan_CPU);
-    }
-
-    const QString ifrnetDirectory = enginesDirectory + "/ifrnet-ncnn-vulkan";
-    if (frameInputImageReady)
-    {
-        testGpuThenCpu(
-            "IFRNet-NCNN-Vulkan", ifrnetDirectory + "/ifrnet-ncnn-vulkan",
-            QStringList() << "-0" << inputPath << "-1" << frameInputPath << "-o" << outputPath
-                           << "-j" << "1:1:1" << "-m" << "IFRNet_Vimeo90K",
-            outputPath, isCompatible_IFRNetNcnnVulkan,
-            isCompatible_IFRNetNcnnVulkan_CPU);
+        else if (results.contains(key))
+        {
+            *results.value(key).first = gpu;
+            *results.value(key).second = cpu;
+        }
     }
 
     reportUnavailable("waifu2x-ncnn-vulkan (FP16)", isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P,
@@ -793,100 +697,42 @@ int MainWindow::Waifu2x_Compatibility_Test()
                       tr("This requires NVIDIA driver support; it is not an app package."));
     reportUnavailable("NVIDIA Maxine", isCompatible_NvidiaMaxine,
                       tr("This requires the NVIDIA Video Effects SDK; it is not an apt package."));
-    QImage apngFrameOne(1, 1, QImage::Format_RGB32);
-    QImage apngFrameTwo(1, 1, QImage::Format_RGB32);
-    apngFrameOne.fill(Qt::white);
-    apngFrameTwo.fill(Qt::black);
-    const bool apngFramesReady = testDirectoryReady
-        && apngFrameOne.save(apngFrameOnePath)
-        && apngFrameTwo.save(apngFrameTwoPath);
     const QString apngAdvice = QStandardPaths::findExecutable("apngasm").isEmpty()
         || QStandardPaths::findExecutable("apngdis").isEmpty()
         ? tr("Install packages 'apngasm' and 'apngdis' with your package manager.")
         : tr("The installed APNG tools did not pass their functional check.");
-    isCompatible_APNG = apngFramesReady
-        && runProcess("apngasm", QStringList() << apngOutputPath << apngFrameOnePath << "-l1")
-        && runProcessInDirectory("apngdis", QStringList() << apngOutputPath, testDirectory)
-        && QFileInfo(apngExtractedFramePath).size() > 0;
-    emit Send_TextBrowser_NewMessage(
-        isCompatible_APNG
-            ? tr("Compatible with APNG Tools: Yes.")
-            : tr("Compatible with APNG Tools: No. %1").arg(apngAdvice));
+    isCompatible_APNG = testDirectoryReady && utilityProbe(QStringLiteral("apng"));
+    emit Send_TextBrowser_NewMessage(isCompatible_APNG
+        ? tr("Compatible with APNG Tools: Yes.")
+        : tr("Compatible with APNG Tools: No. %1").arg(apngAdvice));
     emit Send_Add_progressBar_CompatibilityTest();
-
     QFile::remove(outputPath);
-    QFile::remove(videoPath);
-    QFile::remove(imageMagickOutputPath);
-    QFile::remove(gifInputPath);
-    QFile::remove(gifOutputPath);
-    QFile::remove(apngFrameOnePath);
-    QFile::remove(apngFrameTwoPath);
-    QFile::remove(apngOutputPath);
-    QFile::remove(apngExtractedFramePath);
-    QFile::remove(soxInputPath);
-    QFile::remove(soxProfilePath);
-
     if (testDirectoryReady)
     {
-        isCompatible_FFmpeg = runProcess(
-            "ffmpeg",
-            QStringList()
-                << "-hide_banner" << "-loglevel" << "error" << "-y"
-                << "-f" << "lavfi" << "-i" << "testsrc=size=16x16:rate=1"
-                << "-t" << "0.1" << "-pix_fmt" << "yuv420p" << videoPath)
-            && QFileInfo(videoPath).size() > 0;
-        emit Send_TextBrowser_NewMessage(
-            isCompatible_FFmpeg
-                ? tr("Compatible with FFmpeg: Yes.")
-                : tr("Compatible with FFmpeg: No. %1").arg(missingPackageAdvice("ffmpeg", "ffmpeg")));
+        isCompatible_FFmpeg = utilityProbe(QStringLiteral("ffmpeg"));
+        emit Send_TextBrowser_NewMessage(isCompatible_FFmpeg
+            ? tr("Compatible with FFmpeg: Yes.")
+            : tr("Compatible with FFmpeg: No. %1").arg(missingPackageAdvice("ffmpeg", "ffmpeg")));
         emit Send_Add_progressBar_CompatibilityTest();
-
-        const BackendProcessResult ffprobeResult = backendClient->runCommandBlocking(
-            "ffprobe",
-            QStringList()
-                << "-v" << "error" << "-show_entries" << "format=duration"
-                << "-of" << "default=noprint_wrappers=1:nokey=1" << videoPath,
-            QDir::currentPath(), QString(), 120000);
-        isCompatible_FFprobe = ffprobeResult.succeeded()
-            && !ffprobeResult.standardOutput.trimmed().isEmpty();
-        emit Send_TextBrowser_NewMessage(
-            isCompatible_FFprobe
-                ? tr("Compatible with FFprobe: Yes.")
-                : tr("Compatible with FFprobe: No. %1").arg(missingPackageAdvice("ffprobe", "ffmpeg")));
+        isCompatible_FFprobe = utilityProbe(QStringLiteral("ffprobe"), 130000);
+        emit Send_TextBrowser_NewMessage(isCompatible_FFprobe
+            ? tr("Compatible with FFprobe: Yes.")
+            : tr("Compatible with FFprobe: No. %1").arg(missingPackageAdvice("ffprobe", "ffmpeg")));
         emit Send_Add_progressBar_CompatibilityTest();
-
-        isCompatible_ImageMagick = inputImageReady
-            && runProcess("convert", QStringList() << inputPath << imageMagickOutputPath)
-            && QFileInfo(imageMagickOutputPath).size() > 0;
-        emit Send_TextBrowser_NewMessage(
-            isCompatible_ImageMagick
-                ? tr("Compatible with ImageMagick: Yes.")
-                : tr("Compatible with ImageMagick: No. %1").arg(missingPackageAdvice("convert", "imagemagick")));
+        isCompatible_ImageMagick = inputImageReady && utilityProbe(QStringLiteral("imagemagick"));
+        emit Send_TextBrowser_NewMessage(isCompatible_ImageMagick
+            ? tr("Compatible with ImageMagick: Yes.")
+            : tr("Compatible with ImageMagick: No. %1").arg(missingPackageAdvice("convert", "imagemagick")));
         emit Send_Add_progressBar_CompatibilityTest();
-
-        QFile gifInput(gifInputPath);
-        const bool gifInputReady = gifInput.open(QIODevice::WriteOnly)
-            && gifInput.write(QByteArray::fromHex(
-                "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b")) > 0;
-        gifInput.close();
-        isCompatible_Gifsicle = gifInputReady
-            && runProcess("gifsicle", QStringList() << "-O3" << "-i" << gifInputPath << "-o" << gifOutputPath)
-            && QFileInfo(gifOutputPath).size() > 0;
-        emit Send_TextBrowser_NewMessage(
-            isCompatible_Gifsicle
-                ? tr("Compatible with Gifsicle: Yes.")
-                : tr("Compatible with Gifsicle: No. %1").arg(missingPackageAdvice("gifsicle", "gifsicle")));
+        isCompatible_Gifsicle = utilityProbe(QStringLiteral("gifsicle"));
+        emit Send_TextBrowser_NewMessage(isCompatible_Gifsicle
+            ? tr("Compatible with Gifsicle: Yes.")
+            : tr("Compatible with Gifsicle: No. %1").arg(missingPackageAdvice("gifsicle", "gifsicle")));
         emit Send_Add_progressBar_CompatibilityTest();
-
-        const bool soxInputReady = runProcess(
-            "sox", QStringList() << "-n" << soxInputPath << "synth" << "0.1" << "sine" << "440");
-        isCompatible_SoX = soxInputReady
-            && runProcess("sox", QStringList() << soxInputPath << "-n" << "noiseprof" << soxProfilePath)
-            && QFileInfo(soxProfilePath).size() > 0;
-        emit Send_TextBrowser_NewMessage(
-            isCompatible_SoX
-                ? tr("Compatible with SoX: Yes.")
-                : tr("Compatible with SoX: No. %1").arg(missingPackageAdvice("sox", "sox")));
+        isCompatible_SoX = utilityProbe(QStringLiteral("sox"));
+        emit Send_TextBrowser_NewMessage(isCompatible_SoX
+            ? tr("Compatible with SoX: Yes.")
+            : tr("Compatible with SoX: No. %1").arg(missingPackageAdvice("sox", "sox")));
         emit Send_Add_progressBar_CompatibilityTest();
     }
     else
@@ -968,18 +814,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
             "Install guidance: install packages 'apngasm' and 'apngdis' with your package manager."));
     }
 
-    QFile::remove(videoPath);
     QFile::remove(inputPath);
     QFile::remove(frameInputPath);
-    QFile::remove(imageMagickOutputPath);
-    QFile::remove(gifInputPath);
-    QFile::remove(gifOutputPath);
-    QFile::remove(apngFrameOnePath);
-    QFile::remove(apngFrameTwoPath);
-    QFile::remove(apngOutputPath);
-    QFile::remove(apngExtractedFramePath);
-    QFile::remove(soxInputPath);
-    QFile::remove(soxProfilePath);
     emit Send_TextBrowser_NewMessage(tr("Compatibility test is complete!"));
     emit Send_SystemTray_NewMessage(tr("Compatibility test is complete!"));
     emit Send_Waifu2x_Compatibility_Test_finished();

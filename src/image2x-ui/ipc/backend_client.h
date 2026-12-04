@@ -63,6 +63,7 @@ public:
     bool start(const QString &executablePath, const QString &applicationDirectory);
     void stop();
     void listModels();
+    void sendRequest(const QJsonObject &request) { send(request); }
     void validateRuntime();
     void requestSupporters(const QString &requestId);
     void requestRuntimeSnapshot(const QString &applicationDirectory);

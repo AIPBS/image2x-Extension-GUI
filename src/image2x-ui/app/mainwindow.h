@@ -110,7 +110,7 @@ public:
     QJsonArray queuePhases[3];
     QJsonArray queueResetStatuses;
     int queueProgressMax = 0;
-    QProcess *componentDownloadProcess = nullptr;
+    bool componentDownloadRunning = false;
     QDialog *componentDownloadDialog = nullptr;
     QLabel *componentDownloadStatus = nullptr;
     QProgressBar *componentDownloadProgress = nullptr;
@@ -118,7 +118,6 @@ public:
     bool componentDownloadStartupDialog = false;
     bool componentDownloadSucceeded = false;
     bool firstRunWaitingForRuntime = false;
-    bool componentProcessHandled = false;
     QGroupBox *proprietaryCompatibilityGroup = nullptr;
     QLabel *proprietaryCompatibilityStatus = nullptr;
     QMap<QString, QCheckBox *> proprietaryCompatibilityCheckboxes;

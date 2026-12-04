@@ -20,6 +20,22 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include <QImageReader>
+#include <memory>
+
+static QJsonObject queueSlotRequest(BackendClient *backend, const QString &action, int value = 0)
+{
+    QJsonObject request{{QStringLiteral("type"), QStringLiteral("queue_slots")},
+                        {QStringLiteral("id"), QStringLiteral("queue-slots")},
+                        {QStringLiteral("action"), action}};
+    if (action == QStringLiteral("start"))
+        request.insert(QStringLiteral("limit"), value);
+    else if (action == QStringLiteral("acquire") || action == QStringLiteral("release"))
+        request.insert(QStringLiteral("row"), value);
+    return backend->runRequestBlocking(request, 3000);
+}
+#endif
 /*
 开始处理文件的按钮
 */
@@ -92,6 +108,71 @@ void MainWindow::on_pushButton_Start_clicked()
     //======================================
     //      判断文件列表是否全部处理完成
     //======================================
+#ifdef PLATFORM_LINUX
+    QJsonArray statuses;
+    const QList<QStandardItemModel *> queueModels{Table_model_image, Table_model_gif, Table_model_video};
+    for (const QStandardItemModel *model : queueModels)
+        for (int row = 0; row < model->rowCount(); ++row)
+            statuses.append(model->index(row, 1).data().toString());
+    const QJsonObject planResponse = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_plan")},
+        {QStringLiteral("id"), QStringLiteral("queue-plan")},
+        {QStringLiteral("statuses"), statuses},
+        {QStringLiteral("phase_counts"), QJsonArray{Table_model_image->rowCount(), Table_model_gif->rowCount(), Table_model_video->rowCount()}},
+        {QStringLiteral("reprocess_finished"), ui->checkBox_ReProcFinFiles->isChecked()}
+    }, 30000);
+    const QJsonObject plan = planResponse.value(QStringLiteral("data")).toObject();
+    const QJsonArray scheduled = plan.value(QStringLiteral("scheduled")).toArray();
+    const QJsonArray resetStatuses = plan.value(QStringLiteral("statuses")).toArray();
+    const QJsonArray phases = plan.value(QStringLiteral("phases")).toArray();
+    if (!planResponse.value(QStringLiteral("ok")).toBool()
+        || scheduled.size() != statuses.size()
+        || resetStatuses.size() != statuses.size()
+        || phases.size() != 3
+        || !plan.value(QStringLiteral("initial_count")).isDouble()
+        || plan.value(QStringLiteral("progress_max")).toInt(-1) != statuses.size())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan file queue: ")
+            + plan.value(QStringLiteral("message")).toString());
+        return;
+    }
+    for (const QJsonValue &entry : scheduled)
+        if (!entry.isBool())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to plan file queue: invalid response."));
+            return;
+        }
+    for (const QJsonValue &entry : resetStatuses)
+        if (!entry.isString())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to plan file queue: invalid response."));
+            return;
+        }
+    for (int phase = 0; phase < 3; ++phase)
+    {
+        if (!phases.at(phase).isArray()
+            || phases.at(phase).toArray().size() != queueModels.at(phase)->rowCount())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to plan file queue: invalid phase."));
+            return;
+        }
+        const QJsonArray rows = phases.at(phase).toArray();
+        for (int index = 0; index < rows.size(); ++index)
+        {
+            const QJsonObject row = rows.at(index).toObject();
+            if (row.value(QStringLiteral("row")).toInt(-1) != index
+                || !row.value(QStringLiteral("run")).isBool())
+            {
+                emit Send_TextBrowser_NewMessage(tr("Unable to plan file queue: invalid row."));
+                return;
+            }
+        }
+        queuePhases[phase] = rows;
+    }
+    queueResetStatuses = resetStatuses;
+    queueProgressMax = plan.value(QStringLiteral("progress_max")).toInt();
+    const bool noEligibleFiles = plan.value(QStringLiteral("initial_count")).toInt() == 0;
+#else
     int rowCount_image = Table_model_image->rowCount();
     int rowCount_image_cache = rowCount_image;
     int rowCount_gif = Table_model_gif->rowCount();
@@ -150,7 +231,9 @@ void MainWindow::on_pushButton_Start_clicked()
         }
     }
     //判断是否剩余可处理的文件
-    if(rowCount_image_cache+rowCount_gif_cache+rowCount_video_cache==0)
+    const bool noEligibleFiles = rowCount_image_cache+rowCount_gif_cache+rowCount_video_cache==0;
+#endif
+    if(noEligibleFiles)
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Error"));
@@ -160,6 +243,29 @@ void MainWindow::on_pushButton_Start_clicked()
         MSG->show();
         return;
     }
+#ifdef PLATFORM_LINUX
+    const QJsonObject slotResponse = queueSlotRequest(backendClient, QStringLiteral("start"),
+                                               qMax(1, ui->spinBox_ThreadNum_image->value()));
+    if (!slotResponse.value(QStringLiteral("ok")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to start file queue: ")
+            + slotResponse.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        return;
+    }
+    const QJsonObject configure = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_slots")},
+        {QStringLiteral("id"), QStringLiteral("queue-configure")},
+        {QStringLiteral("action"), QStringLiteral("configure")},
+        {QStringLiteral("phases"), QJsonArray{queuePhases[0], queuePhases[1], queuePhases[2]}}
+    }, 30000);
+    if (!configure.value(QStringLiteral("ok")).toBool())
+    {
+        queueSlotRequest(backendClient, QStringLiteral("reset"));
+        emit Send_TextBrowser_NewMessage(tr("Unable to configure file queue: ")
+            + configure.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        return;
+    }
+#endif
     //正式开始处理列表内的文件
     Table_ChangeAllStatusToWaiting();//将table内没开始处理或者被打断的条目状态变为等待中
     //============== 判断是否需要隐藏ETA和剩余时间 ================
@@ -254,25 +360,160 @@ int MainWindow::Waifu2xMainThread()
     int rowCount_gif = Table_model_gif->rowCount();
     int rowCount_video = Table_model_video->rowCount();
     //=======================
+#ifdef PLATFORM_LINUX
+    Progressbar_MaxVal = queueProgressMax;
+#else
     Progressbar_MaxVal = rowCount_image + rowCount_gif + rowCount_video;
+#endif
     Progressbar_CurrentVal = 0;
     TaskNumFinished=0;
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
+#ifdef PLATFORM_LINUX
+    QList<QFuture<void>> imageWorkers;
+    const auto slotFailure = std::make_shared<std::atomic_bool>(false);
+    auto waitForSlots = [&](const QString &action, int row) {
+        while (!slotFailure->load())
+        {
+            const QJsonObject response = queueSlotRequest(backendClient, action, row);
+            if (!response.value(QStringLiteral("ok")).toBool())
+            {
+                emit Send_TextBrowser_NewMessage(tr("File queue failed: ")
+                    + response.value(QStringLiteral("data")).toObject()
+                          .value(QStringLiteral("message")).toString());
+                return false;
+            }
+            const QString key = action == QStringLiteral("acquire")
+                ? QStringLiteral("acquired") : QStringLiteral("drained");
+            const QJsonValue ready = response.value(QStringLiteral("data")).toObject().value(key);
+            if (!ready.isBool())
+            {
+                emit Send_TextBrowser_NewMessage(tr("File queue returned an invalid response."));
+                return false;
+            }
+            if (ready.toBool())
+                return true;
+            if (waifu2x_STOP && action == QStringLiteral("acquire"))
+                return false;
+            Delay_msec_sleep(250);
+        }
+        return false;
+    };
+    auto abortQueue = [&]() {
+        // Workers retain their slot until the model call has returned.
+        for (QFuture<void> &worker : imageWorkers)
+            worker.waitForFinished();
+        const QJsonObject reset = queueSlotRequest(backendClient, QStringLiteral("reset"));
+        if (!reset.value(QStringLiteral("ok")).toBool())
+            emit Send_TextBrowser_NewMessage(tr("Unable to reset file queue: ")
+                + reset.value(QStringLiteral("data")).toObject()
+                      .value(QStringLiteral("message")).toString());
+        if (waifu2x_STOP)
+            waifu2x_STOP_confirm = true;
+        else
+            QMetaObject::invokeMethod(this, [this] { Waifu2x_Finished_manual(); }, Qt::QueuedConnection);
+    };
+    auto nextRow = [&](int phase, QJsonObject *row) {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("queue_slots")},
+            {QStringLiteral("id"), QStringLiteral("queue-next")},
+            {QStringLiteral("action"), QStringLiteral("next")},
+            {QStringLiteral("phase"), phase}
+        }, 3000);
+        *row = response.value(QStringLiteral("data")).toObject();
+        if (!response.value(QStringLiteral("ok")).toBool()
+            || !row->value(QStringLiteral("done")).isBool()
+            || (!row->value(QStringLiteral("done")).toBool()
+                && (!row->value(QStringLiteral("row")).isDouble()
+                    || !row->value(QStringLiteral("run")).isBool())))
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to advance file queue: ")
+                + row->value(QStringLiteral("message")).toString());
+            return false;
+        }
+        return true;
+    };
+    auto exclusive = [&](const QString &action, int phase, int row) {
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("queue_slots")},
+            {QStringLiteral("id"), QStringLiteral("queue-exclusive")},
+            {QStringLiteral("action"), action},
+            {QStringLiteral("phase"), phase},
+            {QStringLiteral("row"), row}
+        }, 3000);
+        if (!response.value(QStringLiteral("ok")).toBool())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to update file worker: ")
+                + response.value(QStringLiteral("data")).toObject()
+                      .value(QStringLiteral("message")).toString());
+            return false;
+        }
+        return true;
+    };
+    auto autoSkip = [&](QStandardItemModel *model, int row, bool video, bool *skip) {
+        *skip = false;
+        if (!ui->checkBox_AutoSkip_CustomRes->isChecked()
+            || (video && ui->checkBox_FrameInterpolationOnly_Video->isChecked()))
+            return true;
+        const QString path = model->index(row, 2).data().toString();
+        if (!CustRes_isContained(path)) return true;
+        const QMap<QString, QString> target = CustRes_getResMap(path);
+        const QMap<QString, int> source = video ? video_get_Resolution(path) : Image_Gif_Read_Resolution(path);
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("queue_progress")},
+            {QStringLiteral("id"), QStringLiteral("auto-skip")},
+            {QStringLiteral("action"), QStringLiteral("auto_skip")},
+            {QStringLiteral("source_width"), source.value(QStringLiteral("width"))},
+            {QStringLiteral("source_height"), source.value(QStringLiteral("height"))},
+            {QStringLiteral("target_width"), target.value(QStringLiteral("width")).toInt()},
+            {QStringLiteral("target_height"), target.value(QStringLiteral("height")).toInt()}
+        }, 3000);
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (!response.value(QStringLiteral("ok")).toBool()
+            || !data.value(QStringLiteral("skip")).isBool())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to evaluate file queue: ")
+                + data.value(QStringLiteral("message")).toString());
+            return false;
+        }
+        *skip = data.value(QStringLiteral("skip")).toBool();
+        return true;
+    };
+#endif
     if(rowCount_image>0)
     {
         int ImageEngine = ui->comboBox_Engine_Image->currentIndex();
+#ifdef PLATFORM_LINUX
+        while (true)
+        {
+            QJsonObject plannedRow;
+            if (!nextRow(0, &plannedRow)) { abortQueue(); return 0; }
+            if (plannedRow.value(QStringLiteral("done")).toBool()) break;
+            const int currentRowNumber = plannedRow.value(QStringLiteral("row")).toInt();
+#else
         for ( int currentRowNumber = 0; currentRowNumber < rowCount_image; currentRowNumber++ )
         {
+#endif
             if(waifu2x_STOP)
             {
+#ifdef PLATFORM_LINUX
+                abortQueue();
+#else
                 while (ThreadNumRunning > 0)
                 {
                     Delay_msec_sleep(750);
                 }
                 waifu2x_STOP_confirm = true;
+#endif
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
+#ifdef PLATFORM_LINUX
+            if (!plannedRow.value(QStringLiteral("run")).toBool())
+            {
+                emit Send_progressbar_Add();
+                continue;
+            }
+#else
             if(ui->checkBox_ReProcFinFiles->isChecked()==false)
             {
                 if(Table_model_image->item(currentRowNumber,1)->text().toLower().contains("finished"))
@@ -286,6 +527,7 @@ int MainWindow::Waifu2xMainThread()
                 emit Send_progressbar_Add();
                 continue;
             }
+#endif
             //============== 判断权限 =====================
             if(file_isFilesFolderWritable_row_image(currentRowNumber)==false)
             {
@@ -293,25 +535,98 @@ int MainWindow::Waifu2xMainThread()
                 continue;
             }
             //============ 自动跳过高分辨率文件 ===================
+#ifdef PLATFORM_LINUX
+            bool skipImage = false;
+            if (!autoSkip(Table_model_image, currentRowNumber, false, &skipImage))
+            {
+                abortQueue();
+                return 0;
+            }
+            if (skipImage)
+#else
             if(Image_Gif_AutoSkip_CustRes(currentRowNumber,false)==true)
+#endif
             {
                 emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
+#ifdef PLATFORM_LINUX
+                emit Send_progressbar_Add();
+#endif
                 continue;
             }
             //=========== 判断是不是apng ==========
             if(APNG_isAnimatedPNG(currentRowNumber)==true)
             {
                 //等待其他线程结束
+#ifdef PLATFORM_LINUX
+                if (!waitForSlots(QStringLiteral("drain"), 0))
+                {
+                    abortQueue();
+                    return 0;
+                }
+                for (QFuture<void> &worker : imageWorkers)
+                    worker.waitForFinished();
+                imageWorkers.clear();
+                if (slotFailure->load())
+                {
+                    abortQueue();
+                    return 0;
+                }
+#else
                 while (ThreadNumRunning > 0)
                 {
                     Delay_msec_sleep(750);
                 }
+#endif
+#ifdef PLATFORM_LINUX
+                if (!exclusive(QStringLiteral("begin_exclusive"), 0, currentRowNumber))
+                { abortQueue(); return 0; }
+#endif
                 APNG_Main(currentRowNumber,true);
+#ifdef PLATFORM_LINUX
+                if (!exclusive(QStringLiteral("end_exclusive"), 0, currentRowNumber))
+                { abortQueue(); return 0; }
+#endif
                 continue;
             }
             //=========
             ThreadNumMax = qMax(1, ui->spinBox_ThreadNum_image->value());//获取image线程数量最大值
             //====================================================================================
+#ifdef PLATFORM_LINUX
+            using ImageWorker = int (MainWindow::*)(int, bool);
+            const ImageWorker workers[] = {
+                &MainWindow::Waifu2x_NCNN_Vulkan_Image, &MainWindow::Waifu2x_Converter_Image,
+                &MainWindow::SRMD_NCNN_Vulkan_Image, &MainWindow::Anime4k_Image,
+                &MainWindow::Waifu2x_Caffe_Image, &MainWindow::Realsr_NCNN_Vulkan_Image,
+                &MainWindow::SRMD_CUDA_Image, &MainWindow::RealESRGAN_NCNN_Vulkan_Image,
+                &MainWindow::RealCUGAN_NCNN_Vulkan_Image
+            };
+            if (ImageEngine < 0 || ImageEngine >= int(sizeof(workers) / sizeof(workers[0])))
+            {
+                emit Send_TextBrowser_NewMessage(tr("Unknown image engine."));
+                abortQueue();
+                return 0;
+            }
+            if (!waitForSlots(QStringLiteral("acquire"), currentRowNumber))
+            {
+                abortQueue();
+                return 0;
+            }
+            mutex_ThreadNumRunning.lock();
+            ++ThreadNumRunning;
+            mutex_ThreadNumRunning.unlock();
+            const ImageWorker worker = workers[ImageEngine];
+            imageWorkers.append(QtConcurrent::run([this, worker, currentRowNumber, slotFailure] {
+                (this->*worker)(currentRowNumber, false);
+                const QJsonObject response = queueSlotRequest(backendClient, QStringLiteral("release"), currentRowNumber);
+                if (!response.value(QStringLiteral("ok")).toBool())
+                {
+                    slotFailure->store(true);
+                    emit Send_TextBrowser_NewMessage(tr("Unable to release file queue slot: ")
+                        + response.value(QStringLiteral("data")).toObject()
+                              .value(QStringLiteral("message")).toString());
+                }
+            }));
+#else
             switch(ImageEngine)
             {
                 case 0:
@@ -392,12 +707,28 @@ int MainWindow::Waifu2xMainThread()
             {
                 Delay_msec_sleep(750);
             }
+#endif
         }
     }
+#ifdef PLATFORM_LINUX
+    if (!waitForSlots(QStringLiteral("drain"), 0))
+    {
+        abortQueue();
+        return 0;
+    }
+    for (QFuture<void> &worker : imageWorkers)
+        worker.waitForFinished();
+    if (slotFailure->load())
+    {
+        abortQueue();
+        return 0;
+    }
+#else
     while (ThreadNumRunning>0)
     {
         Delay_msec_sleep(750);
     }
+#endif
     mutex_ThreadNumRunning.lock();
     ThreadNumRunning=0;//线程数量统计+1
     mutex_ThreadNumRunning.unlock();
@@ -411,14 +742,30 @@ int MainWindow::Waifu2xMainThread()
         bool isDoubleGifScaleRatio = (ScaleRatio_Gif != (int)ScaleRatio_Gif);
         //=====
         int GIFEngine = ui->comboBox_Engine_GIF->currentIndex();
+#ifdef PLATFORM_LINUX
+        while (true)
+        {
+            QJsonObject plannedRow;
+            if (!nextRow(1, &plannedRow)) { abortQueue(); return 0; }
+            if (plannedRow.value(QStringLiteral("done")).toBool()) break;
+            const int currentRowNumber = plannedRow.value(QStringLiteral("row")).toInt();
+#else
         for ( int currentRowNumber = 0; currentRowNumber < rowCount_gif; currentRowNumber++ )
         {
+#endif
             if(waifu2x_STOP)
             {
                 waifu2x_STOP_confirm = true;
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
+#ifdef PLATFORM_LINUX
+            if (!plannedRow.value(QStringLiteral("run")).toBool())
+            {
+                emit Send_progressbar_Add();
+                continue;
+            }
+#else
             if(ui->checkBox_ReProcFinFiles->isChecked()==false)
             {
                 if(Table_model_gif->item(currentRowNumber,1)->text().toLower().contains("finished"))
@@ -432,6 +779,7 @@ int MainWindow::Waifu2xMainThread()
                 emit Send_progressbar_Add();
                 continue;
             }
+#endif
             //============== 判断权限 =====================
             if(file_isFilesFolderWritable_row_gif(currentRowNumber)==false)
             {
@@ -439,9 +787,22 @@ int MainWindow::Waifu2xMainThread()
                 continue;
             }
             //============ 自动跳过高分辨率文件 ===================
+#ifdef PLATFORM_LINUX
+            bool skipGif = false;
+            if (!autoSkip(Table_model_gif, currentRowNumber, false, &skipGif))
+            {
+                abortQueue();
+                return 0;
+            }
+            if(skipGif)
+#else
             if(Image_Gif_AutoSkip_CustRes(currentRowNumber,true))
+#endif
             {
                 emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
+#ifdef PLATFORM_LINUX
+                emit Send_progressbar_Add();
+#endif
                 continue;
             }
             //======================= 判断是不是apng =====================
@@ -449,6 +810,10 @@ int MainWindow::Waifu2xMainThread()
             QFileInfo fileinfo_sourceFileFullPath(sourceFileFullPath);
             if(fileinfo_sourceFileFullPath.suffix().toLower() == "apng")
             {
+#ifdef PLATFORM_LINUX
+                if (!exclusive(QStringLiteral("begin_exclusive"), 1, currentRowNumber))
+                { abortQueue(); return 0; }
+#endif
                 mutex_ThreadNumRunning.lock();
                 ThreadNumRunning=1;//线程数量统计+1
                 mutex_ThreadNumRunning.unlock();
@@ -458,16 +823,28 @@ int MainWindow::Waifu2xMainThread()
                 mutex_ThreadNumRunning.lock();
                 ThreadNumRunning=0;//线程数量统计+1
                 mutex_ThreadNumRunning.unlock();
+#ifdef PLATFORM_LINUX
+                if (!exclusive(QStringLiteral("end_exclusive"), 1, currentRowNumber))
+                { abortQueue(); return 0; }
+#endif
                 //=======
                 continue;
             }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
             bool isNeedRemoveFromCustResList = false;
-            if(isDoubleGifScaleRatio)
+            if(isDoubleGifScaleRatio
+#ifdef PLATFORM_LINUX
+                && GIFEngine != 8
+#endif
+                )
             {
                 isNeedRemoveFromCustResList = Gif_DoubleScaleRatioPrep(currentRowNumber);
             }
             //=========
+#ifdef PLATFORM_LINUX
+            if (!exclusive(QStringLiteral("begin_exclusive"), 1, currentRowNumber))
+            { abortQueue(); return 0; }
+#endif
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
@@ -510,6 +887,11 @@ int MainWindow::Waifu2xMainThread()
                         SRMD_CUDA_GIF(currentRowNumber);
                         break;
                     }
+#ifdef PLATFORM_LINUX
+                case 8:
+                    RealCUGAN_NCNN_Vulkan_GIF(currentRowNumber);
+                    break;
+#endif
             }
             //========
             if(isNeedRemoveFromCustResList == true)Gif_RemoveFromCustResList(currentRowNumber);
@@ -517,6 +899,10 @@ int MainWindow::Waifu2xMainThread()
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
+#ifdef PLATFORM_LINUX
+            if (!exclusive(QStringLiteral("end_exclusive"), 1, currentRowNumber))
+            { abortQueue(); return 0; }
+#endif
         }
     }
     //=========================================================
@@ -538,14 +924,30 @@ int MainWindow::Waifu2xMainThread()
             VideoEngine = ui->comboBox_Engine_Video->currentIndex();
         }
         //=======
+#ifdef PLATFORM_LINUX
+        while (true)
+        {
+            QJsonObject plannedRow;
+            if (!nextRow(2, &plannedRow)) { abortQueue(); return 0; }
+            if (plannedRow.value(QStringLiteral("done")).toBool()) break;
+            const int currentRowNumber = plannedRow.value(QStringLiteral("row")).toInt();
+#else
         for ( int currentRowNumber = 0; currentRowNumber<rowCount_video; currentRowNumber++ )
         {
+#endif
             if(waifu2x_STOP)
             {
                 waifu2x_STOP_confirm = true;
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
+#ifdef PLATFORM_LINUX
+            if (!plannedRow.value(QStringLiteral("run")).toBool())
+            {
+                emit Send_progressbar_Add();
+                continue;
+            }
+#else
             if(ui->checkBox_ReProcFinFiles->isChecked()==false)
             {
                 if(Table_model_video->item(currentRowNumber,1)->text().toLower().contains("finished"))
@@ -559,6 +961,7 @@ int MainWindow::Waifu2xMainThread()
                 emit Send_progressbar_Add();
                 continue;
             }
+#endif
             //============== 判断权限 =====================
             if(file_isFilesFolderWritable_row_video(currentRowNumber)==false)
             {
@@ -566,9 +969,22 @@ int MainWindow::Waifu2xMainThread()
                 continue;
             }
             //============ 自动跳过高分辨率文件 ===================
+#ifdef PLATFORM_LINUX
+            bool skipVideo = false;
+            if (!autoSkip(Table_model_video, currentRowNumber, true, &skipVideo))
+            {
+                abortQueue();
+                return 0;
+            }
+            if (skipVideo)
+#else
             if(Video_AutoSkip_CustRes(currentRowNumber))
+#endif
             {
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
+#ifdef PLATFORM_LINUX
+                emit Send_progressbar_Add();
+#endif
                 continue;
             }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
@@ -578,6 +994,10 @@ int MainWindow::Waifu2xMainThread()
                 isNeedRemoveFromCustResList = video_DoubleScaleRatioPrep(currentRowNumber);
             }
             //============= 获取时长, 判断是否需要分段处理 =================
+#ifdef PLATFORM_LINUX
+            if (!exclusive(QStringLiteral("begin_exclusive"), 2, currentRowNumber))
+            { abortQueue(); return 0; }
+#endif
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
@@ -686,10 +1106,33 @@ int MainWindow::Waifu2xMainThread()
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
+#ifdef PLATFORM_LINUX
+            if (!exclusive(QStringLiteral("end_exclusive"), 2, currentRowNumber))
+            { abortQueue(); return 0; }
+#endif
         }
     }
     isForceRetryEnabled=true;
+#ifdef PLATFORM_LINUX
+    const QJsonObject completion = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_slots")},
+        {QStringLiteral("id"), QStringLiteral("queue-finish")},
+        {QStringLiteral("action"), QStringLiteral("finish")},
+        {QStringLiteral("stopped"), waifu2x_STOP}
+    }, 3000);
+    const QJsonObject completionData = completion.value(QStringLiteral("data")).toObject();
+    if (!completion.value(QStringLiteral("ok")).toBool()
+        || !completionData.value(QStringLiteral("completed")).isBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to complete file queue: ")
+            + completionData.value(QStringLiteral("message")).toString());
+        abortQueue();
+        return 0;
+    }
+    if (!completionData.value(QStringLiteral("completed")).toBool())
+#else
     if(waifu2x_STOP)
+#endif
     {
         waifu2x_STOP_confirm = true;
         return 0;//如果启用stop位,则直接return
@@ -715,7 +1158,8 @@ void MainWindow::Waifu2x_Finished()
         {
             emit Send_Settings_Save();
         }
-        QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown);
+        const int finishAction = ui->comboBox_FinishAction->currentIndex();
+        QtConcurrent::run(this, &MainWindow::SystemShutDown_Countdown, finishAction);
     }
     //==================== 进度条 =================================
     progressbar_SetToMax(Progressbar_MaxVal);
@@ -809,6 +1253,24 @@ void MainWindow::Waifu2x_Finished_manual()
 */
 void MainWindow::MoveFileToOutputPath(QString Orginal,QString SourceFilePath)
 {
+#ifdef PLATFORM_LINUX
+    // Serialize output naming and publication until the core confirms completion.
+    QMutexLocker locker(&MoveFile_QMutex);
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("file_movement")},
+        {QStringLiteral("id"), QStringLiteral("move-output")},
+        {QStringLiteral("action"), QStringLiteral("output")},
+        {QStringLiteral("output"), Orginal},
+        {QStringLiteral("source"), SourceFilePath},
+        {QStringLiteral("directory"), OutPutFolder_main},
+        {QStringLiteral("keep_name"), ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
+        {QStringLiteral("keep_parent"), ui->checkBox_KeepParentFolder->isChecked()},
+        {QStringLiteral("overwrite"), ui->checkBox_OutPath_Overwrite->isChecked()}
+    }, 3600000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        emit Send_TextBrowser_NewMessage(tr("Unable to move output file: ")
+            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+#else
     MoveFile_QMutex.lock();
     if(QFile::exists(Orginal)==false)
     {
@@ -880,6 +1342,7 @@ void MainWindow::MoveFileToOutputPath(QString Orginal,QString SourceFilePath)
         emit Send_TextBrowser_NewMessage(tr("Error! Failed to move [")+Orginal+tr("] to [")+Target_fullpPath+"]");
     }
     MoveFile_QMutex.unlock();
+#endif
 }
 /*
 块大小调节 NCNN-Vulkan & Converter
@@ -1110,6 +1573,20 @@ QStringList MainWindow::WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath)
 */
 void MainWindow::Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QStringList GPU_SplitFramesFolderPath_List)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("file_movement")},
+        {QStringLiteral("id"), QStringLiteral("restore-frames")},
+        {QStringLiteral("action"), QStringLiteral("merge_frames")},
+        {QStringLiteral("sources"), QJsonArray::fromStringList(GPU_SplitFramesFolderPath_List)},
+        {QStringLiteral("destination"), SplitFramesFolderPath},
+        {QStringLiteral("strip_extra_extensions"), false},
+        {QStringLiteral("remove_sources"), true}
+    }, 3600000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        emit Send_TextBrowser_NewMessage(tr("Unable to restore frame files: ")
+            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+#else
     if(file_isDirExist(SplitFramesFolderPath)==false)return;
     for(int x = 0; x < GPU_SplitFramesFolderPath_List.size(); x++)
     {
@@ -1124,12 +1601,27 @@ void MainWindow::Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QS
         }
         file_DelDir(GPUfolder);
     }
+#endif
 }
 /*
 复制一个文件夹的内容到另一个文件夹 Ncnn Vulkan
 */
 void MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("file_movement")},
+        {QStringLiteral("id"), QStringLiteral("move-frames")},
+        {QStringLiteral("action"), QStringLiteral("merge_frames")},
+        {QStringLiteral("sources"), QJsonArray{Old_folder}},
+        {QStringLiteral("destination"), New_folder},
+        {QStringLiteral("strip_extra_extensions"), true},
+        {QStringLiteral("remove_sources"), Delete_}
+    }, 3600000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        emit Send_TextBrowser_NewMessage(tr("Unable to move frame files: ")
+            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+#else
     if(file_isDirExist(Old_folder)==false || file_isDirExist(New_folder)==false)return;
     QStringList file_waitformove = file_getFileNames_in_Folder_nofilter(Old_folder);
     QString NewName="";
@@ -1153,6 +1645,7 @@ void MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folde
         QFile::rename(Old_folder+"/"+FileName,New_folder+"/"+FileName);
     }
     if(Delete_)file_DelDir(Old_folder);
+#endif
 }
 /*
 //杀死进程,可选管理员
@@ -1235,6 +1728,64 @@ bool MainWindow::KILL_TASK_QStringList(QStringList TaskNameList,bool RequestAdmi
 */
 void MainWindow::ShowFileProcessSummary()
 {
+#ifdef PLATFORM_LINUX
+    QJsonArray statuses;
+    QStringList paths;
+    const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
+    for (const QStandardItemModel *model : models)
+        for (int row = 0; row < model->rowCount(); ++row)
+        {
+            statuses.append(model->index(row, 1).data().toString());
+            paths.append(model->index(row, 2).data().toString());
+        }
+    const bool popup = ui->checkBox_SummaryPopup->isChecked();
+    const bool includeSkipped = ui->checkBox_AutoSkip_CustomRes->isChecked();
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_summary")},
+        {QStringLiteral("id"), QStringLiteral("queue-summary")},
+        {QStringLiteral("statuses"), statuses},
+        {QStringLiteral("include_skipped"), includeSkipped},
+        {QStringLiteral("popup"), popup}
+    }, 30000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || !data.value(QStringLiteral("failed")).isArray()
+        || !data.value(QStringLiteral("finished")).isDouble()
+        || !data.value(QStringLiteral("skipped")).isDouble()
+        || data.value(QStringLiteral("total")).toInt(-1) != paths.size())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to summarize file queue: ")
+            + data.value(QStringLiteral("message")).toString());
+        return;
+    }
+    const QJsonArray failed = data.value(QStringLiteral("failed")).toArray();
+    QString failedList = QStringLiteral("\n");
+    for (const QJsonValue &entry : failed)
+    {
+        const int index = entry.toInt(-1);
+        if (index < 0 || index >= paths.size())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Invalid file queue summary."));
+            return;
+        }
+        failedList.append(tr("Failed: [") + paths.at(index) + QStringLiteral("]\n"));
+    }
+    if (!failed.isEmpty()) emit Send_TextBrowser_NewMessage(failedList);
+    if (!popup) return;
+    QString summary = tr("Total: ") + QString::number(paths.size())
+        + QStringLiteral("\n\n") + tr("Finished: ") + QString::number(data.value(QStringLiteral("finished")).toInt())
+        + QStringLiteral("\n\n") + tr("Failed: ") + QString::number(failed.size());
+    if (includeSkipped)
+        summary += QStringLiteral("\n\n") + tr("Skipped: ") + QString::number(data.value(QStringLiteral("skipped")).toInt());
+    if (!failed.isEmpty())
+        summary += QStringLiteral("\n\n") + tr("Info of failed files will be listed in the text browser at the bottom of the GUI.");
+    QMessageBox *message = new QMessageBox();
+    message->setWindowTitle(tr("Summary"));
+    message->setText(summary);
+    message->setIcon(QMessageBox::Information);
+    message->setModal(true);
+    message->show();
+#else
     if(ui->checkBox_SummaryPopup->isChecked()==false)
     {
         int rowCount_image = Table_model_image->rowCount();
@@ -1375,4 +1926,5 @@ void MainWindow::ShowFileProcessSummary()
     MSG_Summary->show();
     //===
     return;
+#endif
 }

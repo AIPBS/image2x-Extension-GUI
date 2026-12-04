@@ -71,11 +71,23 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
     //=======
     emit Send_TextBrowser_NewMessage(tr("Starting to interpolate frames (IFRNet) in:[")+SourcePath+"]");
     //==== 检测是否启用了自动调整线程数量,若启用则强制设定重试次数大于6 ====
+#ifdef PLATFORM_LINUX
+    int retryCount = 0;
+    QString retryError;
+    if (!backendClient || !FrameRequest::retryCount(backendClient, ui->spinBox_retry->value(),
+            ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked(),
+            ui->checkBox_MultiThread_VFI->isChecked(), &retryCount, &retryError))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan frame retries: ") + retryError);
+        return false;
+    }
+#else
     int retry_add = 0;
     if(ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()==true && ui->spinBox_retry->value()<6 && ui->checkBox_MultiThread_VFI->isChecked())
     {
         retry_add = 6-ui->spinBox_retry->value();
     }
+#endif
     //==== 检查是否需要启用uhd模式 (IFRNet不直接支持UHD参数，但检查大分辨率输入) ====
     bool isUhdInput=false;
     if(ui->checkBox_UHD_VFI->isChecked()==false)
@@ -163,7 +175,6 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
             arguments.append(QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)));
             // The backend owns retries and runtime/model resolution. One bounded
             // request per FPS round leaves Qt responsible for progress and decoding.
-            const int retryCount = qMax(0, ui->spinBox_retry->value() + retry_add - 1);
             const QString requestId = FrameRequest::newId();
             std::atomic_bool stopRequested{false};
             std::future<BackendProcessResult> future = std::async(std::launch::async,
@@ -485,7 +496,7 @@ int MainWindow::IFRNet_DetectGPU()
         const BackendProcessResult result = backendClient->runCommandBlocking(
             program, arguments, QFileInfo(program).absolutePath(), OutputPath, 60000);
         const bool valid = result.succeeded() && QFileInfo(OutputPath).size() > 0
-            && !QImage(OutputPath).isNull()
+            && Image_Gif_Read_Resolution(OutputPath).value("width") > 0
             && !result.standardError.toLower().contains("failed")
             && !result.standardOutput.toLower().contains("failed");
         if (valid)

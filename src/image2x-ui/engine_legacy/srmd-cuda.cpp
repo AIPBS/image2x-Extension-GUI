@@ -18,6 +18,9 @@
 */
 
 #include "mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "image_request.h"
+#endif
 #include "ui_mainwindow.h"
 
 int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
@@ -198,7 +201,10 @@ int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
             New_height = res_map_OriginalFile["height"]*ScaleRatio;
             New_width = res_map_OriginalFile["width"]*ScaleRatio;
         }
-        QImage qimage_adj(OutputPath_tmp);
+        #ifdef PLATFORM_LINUX
+        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutputPath_tmp, OutPut_Path, New_width, New_height, CustRes_AspectRatioMode);
+#else
+QImage qimage_adj(OutputPath_tmp);
         //读取放大后的图片并调整大小
         QImage qimage_adj_scaled = qimage_adj.scaled(New_width,New_height,CustRes_AspectRatioMode,Qt::SmoothTransformation);
         QImageWriter qimageW_adj;
@@ -208,8 +214,10 @@ int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {
             qimageW_adj.write(qimage_adj_scaled);
         }
-        QFile::remove(OutputPath_tmp);
-        if(!QFile::exists(OutPut_Path))
+        const bool imageResizeSucceeded = QFile::exists(OutPut_Path);
+#endif
+        if (imageResizeSucceeded && OutputPath_tmp != OutPut_Path) QFile::remove(OutputPath_tmp);
+        if(!imageResizeSucceeded || !QFile::exists(OutPut_Path))
         {
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to resize the scaled picture to the target size]"));
             emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -224,8 +232,21 @@ int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     if(CustRes_isEnabled)
     {
         QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
+#ifdef PLATFORM_LINUX
+        if (!ImageRequest::publish(backendClient, OutPut_Path, OutPut_Path_CustRes, SourceFile_fullPath_Original))
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to save the resized image."));
+            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            mutex_ThreadNumRunning.lock();
+            ThreadNumRunning--;
+            mutex_ThreadNumRunning.unlock();
+            return 0;
+        }
+#else
         QFile::remove(OutPut_Path_CustRes);
         QFile::rename(OutPut_Path,OutPut_Path_CustRes);
+#endif
         OutPutPath_Final = OutPut_Path_CustRes;
     }
     //=========================== 另存为JPG&压缩JPG ===========================================
@@ -233,9 +254,13 @@ int MainWindow::SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     //================== 检查是否丢失了透明通道 =====================
     if(ReProcess_MissingAlphaChannel==false)
     {
-        QImage QImage_source(SourceFile_fullPath_Original);
+        #ifdef PLATFORM_LINUX
+        if (ImageRequest::alpha(backendClient, SourceFile_fullPath_Original) && !ImageRequest::alpha(backendClient, OutPutPath_Final) && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+#else
+QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);
         if(QImage_source.hasAlphaChannel()==true && QImage_Final.hasAlphaChannel()==false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+#endif
         {
             QFile::remove(OutPutPath_Final);
             emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
@@ -470,8 +495,8 @@ int MainWindow::SRMD_CUDA_GIF(int rowNum)
     {
         ResGIFPath = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height,10)+"_"+QString::number(DenoiseLevel, 10)+"n.gif";
     }
-    Gif_assembleGif(ResGIFPath,ScaledFramesFolderPath,GIF_Duration,CustRes_isEnabled,CustRes_height,CustRes_width,isOverScaled,SourceFile_fullPath);
-    if(!QFile::exists(ResGIFPath))
+    const bool assembled = Gif_assembleGif(ResGIFPath,ScaledFramesFolderPath,GIF_Duration,CustRes_isEnabled,CustRes_height,CustRes_width,isOverScaled,SourceFile_fullPath);
+    if(!assembled || !QFile::exists(ResGIFPath))
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to assemble gif.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -749,9 +774,13 @@ int MainWindow::SRMD_CUDA_Video(int rowNum)
             QFileInfo finfo(Full_Path_File);
             if(finfo.suffix()=="png")break;
         }
+#ifdef PLATFORM_LINUX
+        int Frame_height = Image_Gif_Read_Resolution(Full_Path_File).value("height");
+#else
         QImage qimage_original;
         qimage_original.load(Full_Path_File);
         int Frame_height = qimage_original.height();
+#endif
         QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
         int Video_height = res_map["height"];
         if(Frame_height>0 && Video_height>0 && Frame_height>=Video_height)//判断是否读取失败
@@ -1128,6 +1157,15 @@ int MainWindow::SRMD_CUDA_Video_BySegment(int rowNum)
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
     int LastVideoClipNo = -1;
+#ifdef PLATFORM_LINUX
+    QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+    if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+    StartTime = segmentState.value("start_time").toInt();
+    isSplitComplete = segmentState.value("split_complete").toBool();
+    isScaleComplete = segmentState.value("scale_complete").toBool();
+    OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
+    LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+#else
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -1139,6 +1177,7 @@ int MainWindow::SRMD_CUDA_Video_BySegment(int rowNum)
         OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
         LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
     }
+#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -1169,12 +1208,29 @@ int MainWindow::SRMD_CUDA_Video_BySegment(int rowNum)
     ============================================
     */
     int SegmentDuration_tmp=0;
+#ifndef PLATFORM_LINUX
     int TimeLeft_tmp=0;
+#endif
+#ifdef PLATFORM_LINUX
+    while(true)
+#else
     while(VideoDuration>StartTime)
+#endif
     {
         /*==========================
                 计算视频片段时间
         ==========================*/
+#ifdef PLATFORM_LINUX
+        segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+        if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+        if (segmentState.value("stage").toString() == "finished") break;
+        StartTime = segmentState.value("start_time").toInt();
+        SegmentDuration_tmp = segmentState.value("duration").toInt();
+        isSplitComplete = segmentState.value("split_complete").toBool();
+        isScaleComplete = segmentState.value("scale_complete").toBool();
+        LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+        read_OLD_SegmentDuration = false;
+#else
         TimeLeft_tmp = VideoDuration-StartTime;
         if((TimeLeft_tmp)>=SegmentDuration)
         {
@@ -1189,6 +1245,7 @@ int MainWindow::SRMD_CUDA_Video_BySegment(int rowNum)
             SegmentDuration_tmp = OLD_SegmentDuration;
             read_OLD_SegmentDuration=false;
         }
+#endif
         /*==========================
                  拆分视频片段
         ==========================*/
@@ -1274,9 +1331,13 @@ int MainWindow::SRMD_CUDA_Video_BySegment(int rowNum)
                     QFileInfo finfo(Full_Path_File);
                     if(finfo.suffix()=="png")break;
                 }
+#ifdef PLATFORM_LINUX
+                int Frame_height = Image_Gif_Read_Resolution(Full_Path_File).value("height");
+#else
                 QImage qimage_original;
                 qimage_original.load(Full_Path_File);
                 int Frame_height = qimage_original.height();
+#endif
                 QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
                 int Video_height = res_map["height"];
                 if(Frame_height>0 && Video_height>0 && Frame_height>=Video_height)//判断是否读取失败
@@ -1432,11 +1493,18 @@ int MainWindow::SRMD_CUDA_Video_BySegment(int rowNum)
         {
             emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
         }
+#ifdef PLATFORM_LINUX
+        StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
+        if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+#else
         StartTime+=SegmentDuration_tmp;
+#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo=VideoClipNo;
+#ifndef PLATFORM_LINUX
         emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
+#endif
     }
     emit Send_CurrentFileProgress_Stop();
     //======================================================
@@ -1617,6 +1685,5 @@ bool MainWindow::APNG_SrmdCUDA(QString splitFramesFolder,QString scaledFramesFol
     }
     //============================================================
     //组装apng
-    APNG_Frames2APNG(sourceFileFullPath, scaledFramesFolder, resultFileFullPath, isOverScaled);
-    return true;
+    return APNG_Frames2APNG(sourceFileFullPath, scaledFramesFolder, resultFileFullPath, isOverScaled);
 }

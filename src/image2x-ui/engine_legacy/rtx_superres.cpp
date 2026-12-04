@@ -60,6 +60,9 @@
 */
 
 #include "mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "image_request.h"
+#endif
 #include "ui_mainwindow.h"
 #include "platform_compat.h"
 
@@ -168,11 +171,15 @@ int MainWindow::RTXSuperRes_Image(int rowNum, bool ReProcess_MissingAlphaChannel
     // ========== Check alpha channel ==========
     if (ReProcess_MissingAlphaChannel == false)
     {
-        QImage QImage_source(SourceFile_fullPath_Original);
+        #ifdef PLATFORM_LINUX
+        if (ImageRequest::alpha(backendClient, SourceFile_fullPath_Original) && !ImageRequest::alpha(backendClient, OutPutPath_Final) && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+#else
+QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);
         if (QImage_source.hasAlphaChannel() == true
             && QImage_Final.hasAlphaChannel() == false
             && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+#endif
         {
             QFile::remove(OutPutPath_Final);
             emit Send_TextBrowser_NewMessage(
@@ -315,10 +322,10 @@ int MainWindow::RTXSuperRes_GIF(int rowNum)
     }
 
     // ========== Assemble GIF ==========
-    Gif_assembleGif(ResGIFPath, ScaledFramesFolderPath, GIF_Duration,
+    const bool assembled = Gif_assembleGif(ResGIFPath, ScaledFramesFolderPath, GIF_Duration,
                     false, 0, 0, false, SourceFile_fullPath);
 
-    if (!QFile::exists(ResGIFPath))
+    if (!assembled || !QFile::exists(ResGIFPath))
     {
         emit Send_TextBrowser_NewMessage(
             tr("Error occured when processing [") + SourceFile_fullPath

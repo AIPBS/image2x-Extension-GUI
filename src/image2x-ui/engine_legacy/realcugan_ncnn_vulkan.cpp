@@ -41,7 +41,18 @@
 */
 
 #include "mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "image_request.h"
+#endif
 #include "ui_mainwindow.h"
+#include <QJsonArray>
+#include <QJsonObject>
+#ifdef PLATFORM_LINUX
+#include <QImageReader>
+#include <QUuid>
+#include <chrono>
+#include <future>
+#endif
 
 int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
@@ -126,20 +137,66 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     QString file_path = file_getFolderPath(fileinfo);
     QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
     //============================== 放大 =======================================
+    int ScaleRatio_tmp = 0;
+    int Initial_ScaleRatio = 0;
+    QList<BackendImageStage> stages;
+    QString planningError;
+#ifdef PLATFORM_LINUX
+    const QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("plan_realcugan_image")},
+        {QStringLiteral("id"), QStringLiteral("realcugan-image-plan")},
+        {QStringLiteral("input_path"), SourceFile_fullPath},
+        {QStringLiteral("directory"), file_path},
+        {QStringLiteral("base_name"), file_name},
+        {QStringLiteral("extension"), file_ext},
+        {QStringLiteral("scale"), ScaleRatio},
+        {QStringLiteral("denoise"), DenoiseLevel},
+        {QStringLiteral("always_use_2x"), ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
+    };
+    const QJsonObject response = backendClient->runRequestBlocking(request, 5000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("realcugan_image_plan"))
+    {
+        planningError = data.value(QStringLiteral("message")).toString();
+        if (planningError.isEmpty())
+            planningError = QStringLiteral("Rust backend did not provide a Real-CUGAN image plan.");
+    }
+    else
+    {
+        ScaleRatio_tmp = data.value(QStringLiteral("scale")).toInt();
+        Initial_ScaleRatio = data.value(QStringLiteral("initial_scale")).toInt();
+        for (const QJsonValue &value : data.value(QStringLiteral("stages")).toArray())
+        {
+            const QJsonObject stage = value.toObject();
+            const QString input = stage.value(QStringLiteral("input_path")).toString();
+            const QString output = stage.value(QStringLiteral("output_path")).toString();
+            const QJsonValue argsValue = stage.value(QStringLiteral("args"));
+            QStringList arguments;
+            bool valid = !input.isEmpty() && !output.isEmpty() && argsValue.isArray();
+            for (const QJsonValue &argument : argsValue.toArray())
+            {
+                if (!argument.isString())
+                    valid = false;
+                arguments.append(argument.toString());
+            }
+            if (!valid)
+            {
+                planningError = QStringLiteral("Rust backend returned an invalid Real-CUGAN image plan.");
+                break;
+            }
+            arguments.append(QProcess::splitCommand(RealCUGAN_NCNN_Vulkan_ReadSettings()));
+            stages.append(BackendImageStage{input, output, arguments});
+        }
+        if (stages.isEmpty() || ScaleRatio_tmp < 2 || Initial_ScaleRatio < 2)
+            planningError = QStringLiteral("Rust backend returned an invalid Real-CUGAN image plan.");
+    }
+#else
     QString program = backendClient->runtimeExecutable(
         QStringLiteral("realcugan-ncnn-vulkan"));
-    const QString workingDirectory = backendClient->runtimeDirectory(
-        QStringLiteral("realcugan-ncnn-vulkan"));
-    //==========
     QMap<QString,int> result_map = Calculate_ScaleRatio_RealCUGAN_NCNNVulkan(ScaleRatio);
-    int ScaleRatio_tmp=result_map["ScaleRatio_tmp"];
-    int Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
-    const QString modelRecord = QStringLiteral("realcugan-%1-up%2x-%3")
-        .arg(ui->comboBox_ModelVariant_RealCUGAN->currentText().mid(7))
-        .arg(Initial_ScaleRatio)
-        .arg(ui->comboBox_Denoise_RealCUGAN->currentText());
-    //======
-    QList<BackendImageStage> stages;
+    ScaleRatio_tmp=result_map["ScaleRatio_tmp"];
+    Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
     QString inputPath = SourceFile_fullPath;
     int denoiseLevel = DenoiseLevel;
     for(int i=Initial_ScaleRatio; i<=ScaleRatio_tmp; i*=Initial_ScaleRatio)
@@ -157,32 +214,24 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         inputPath = outputPath;
         denoiseLevel = -1;
     }
-    const BackendProcessResult result = backendClient->runImageStagesBlocking(
-        QStringLiteral("realcugan-ncnn-vulkan"), modelRecord, stages, 120000,
-        ui->spinBox_retry->value() + ForceRetryCount - 1);
+#endif
+    const QString modelRecord = QStringLiteral("realcugan-%1-up%2x-%3")
+        .arg(ui->comboBox_ModelVariant_RealCUGAN->currentText().mid(7))
+        .arg(Initial_ScaleRatio)
+        .arg(ui->comboBox_Denoise_RealCUGAN->currentText());
+    //======
+    BackendProcessResult result;
+    if (planningError.isEmpty())
+        result = backendClient->runImageStagesBlocking(
+            QStringLiteral("realcugan-ncnn-vulkan"), modelRecord, stages, 120000,
+            ui->spinBox_retry->value() + ForceRetryCount - 1);
+    else
+        result.diagnostic = planningError;
     QString OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
-    if (!result.succeeded())
+    if (!result.succeeded() || !QFile::exists(OutputPath_tmp))
     {
         qWarning().noquote() << "[image2x] realcugan-ncnn-vulkan failed:"
                              << result.diagnostic;
-        for (const BackendImageStage &stage : stages)
-        {
-            QFile::remove(stage.outputPath);
-        }
-    }
-    else
-    {
-        for (int stageIndex = 0; stageIndex + 1 < stages.size(); ++stageIndex)
-        {
-            QFile::remove(stages.at(stageIndex).outputPath);
-        }
-    }
-    if(!QFile::exists(OutputPath_tmp))
-    {
-        if(SourceFile_fullPath_Original!=SourceFile_fullPath)
-        {
-            QFile::remove(SourceFile_fullPath);
-        }
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original+tr("]. Error: [Unable to scale the picture.]"));
         emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
@@ -208,7 +257,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
             New_height = res_map_OriginalFile["height"]*ScaleRatio;
             New_width = res_map_OriginalFile["width"]*ScaleRatio;
         }
-        QImage qimage_adj(OutputPath_tmp);
+        #ifdef PLATFORM_LINUX
+        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutputPath_tmp, OutPut_Path, New_width, New_height, CustRes_AspectRatioMode);
+#else
+QImage qimage_adj(OutputPath_tmp);
         //读取放大后的图片并调整大小
         QImage qimage_adj_scaled = qimage_adj.scaled(New_width,New_height,CustRes_AspectRatioMode,Qt::SmoothTransformation);
         QImageWriter qimageW_adj;
@@ -218,8 +270,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {
             qimageW_adj.write(qimage_adj_scaled);
         }
-        QFile::remove(OutputPath_tmp);
-        if(!QFile::exists(OutPut_Path))
+        const bool imageResizeSucceeded = QFile::exists(OutPut_Path);
+#endif
+        if (imageResizeSucceeded && OutputPath_tmp != OutPut_Path) QFile::remove(OutputPath_tmp);
+        if(!imageResizeSucceeded || !QFile::exists(OutPut_Path))
         {
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to resize the scaled picture to the target size]"));
             emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -234,8 +288,21 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     if(CustRes_isEnabled)
     {
         QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
+#ifdef PLATFORM_LINUX
+        if (!ImageRequest::publish(backendClient, OutPut_Path, OutPut_Path_CustRes, SourceFile_fullPath_Original))
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to save the resized image."));
+            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            mutex_ThreadNumRunning.lock();
+            ThreadNumRunning--;
+            mutex_ThreadNumRunning.unlock();
+            return 0;
+        }
+#else
         QFile::remove(OutPut_Path_CustRes);
         QFile::rename(OutPut_Path,OutPut_Path_CustRes);
+#endif
         OutPutPath_Final = OutPut_Path_CustRes;
     }
     //=========================== 另存为JPG&压缩JPG ===========================================
@@ -243,9 +310,13 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     //================== 检查是否丢失了透明通道 =====================
     if(ReProcess_MissingAlphaChannel==false)
     {
-        QImage QImage_source(SourceFile_fullPath_Original);
+        #ifdef PLATFORM_LINUX
+        if (ImageRequest::alpha(backendClient, SourceFile_fullPath_Original) && !ImageRequest::alpha(backendClient, OutPutPath_Final) && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+#else
+QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);
         if(QImage_source.hasAlphaChannel()==true && QImage_Final.hasAlphaChannel()==false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+#endif
         {
             QFile::remove(OutPutPath_Final);
             emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
@@ -303,6 +374,172 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
 
 int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
 {
+#ifdef PLATFORM_LINUX
+    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    const QString source = Table_model_gif->item(rowNum, 2)->text();
+    const QMap<QString,int> sourceSize = Image_Gif_Read_Resolution(source);
+    const QSize original(sourceSize.value("width"), sourceSize.value("height"));
+    if (!backendClient || !original.isValid() || original.width() <= 0 || original.height() <= 0)
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to read GIF or access the Rust backend: ") + source);
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    const double requestedScale = ui->doubleSpinBox_ScaleRatio_gif->value();
+    int width = 0;
+    int height = 0;
+    const bool custom = CustRes_isContained(source);
+    if (custom)
+    {
+        const QMap<QString, QString> resolution = CustRes_getResMap(source);
+        width = resolution.value("width").toInt();
+        height = resolution.value("height").toInt();
+    }
+    else if (requestedScale != int(requestedScale))
+    {
+        width = qRound(original.width() * requestedScale);
+        height = qRound(original.height() * requestedScale);
+    }
+    const bool resize = custom || requestedScale != int(requestedScale);
+    if (resize && (width <= 0 || height <= 0))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Invalid GIF output dimensions: ") + source);
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    const int scale = resize
+        ? qMax(1, qMax((width + original.width() - 1) / original.width(),
+                       (height + original.height() - 1) / original.height()))
+        : int(requestedScale);
+    const int denoise = ui->comboBox_Denoise_RealCUGAN->currentIndex();
+    const QStringList variants{QStringLiteral("models-se"), QStringLiteral("models-pro"),
+                               QStringLiteral("models-nose")};
+    const int variant = ui->comboBox_ModelVariant_RealCUGAN->currentIndex();
+    if (variant < 0 || variant >= variants.size())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Invalid Real-CUGAN model."));
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    QStringList options = QProcess::splitCommand(
+        RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value()));
+    const int modelIndex = options.indexOf(QStringLiteral("-m"));
+    if (modelIndex >= 0 && modelIndex + 1 < options.size())
+    {
+        options.removeAt(modelIndex + 1);
+        options.removeAt(modelIndex);
+    }
+    const QFileInfo sourceInfo(source);
+    const QString dimensions = resize
+        ? QStringLiteral("%1x%2").arg(width).arg(height)
+        : QStringLiteral("%1x").arg(int(requestedScale));
+    const QString output = sourceInfo.absolutePath() + QLatin1Char('/')
+        + file_getBaseName(source) + QStringLiteral("_waifu2x_") + dimensions
+        + QStringLiteral("_%1n.gif").arg(denoise);
+    QString resizeMode = QStringLiteral("none");
+    if (resize)
+        resizeMode = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("exact")
+            : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit")
+            : QStringLiteral("expand");
+    const QString id = QStringLiteral("gif-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const int timeoutMs = 3600000;
+    const QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("process_gif")},
+        {QStringLiteral("id"), id},
+        {QStringLiteral("input_path"), source},
+        {QStringLiteral("output_path"), output},
+        {QStringLiteral("scale"), scale},
+        {QStringLiteral("always_use_2x"), ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
+        {QStringLiteral("denoise"), denoise},
+        {QStringLiteral("model"), variants.at(variant)},
+        {QStringLiteral("options"), QJsonArray::fromStringList(options)},
+        {QStringLiteral("resize_mode"), resizeMode},
+        {QStringLiteral("width"), width},
+        {QStringLiteral("height"), height},
+        {QStringLiteral("disable_resize"), ui->checkBox_DisableResize_gif->isChecked()},
+        {QStringLiteral("optimize"), ui->checkBox_OptGIF->isChecked()},
+        {QStringLiteral("retry_count"), qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
+        {QStringLiteral("timeout_ms"), timeoutMs},
+    };
+    std::future<QJsonObject> future = std::async(std::launch::async, [this, request, timeoutMs] {
+        return backendClient->runRequestBlocking(request, timeoutMs + 5000);
+    });
+    bool cancelled = false;
+    bool cancellationAccepted = false;
+    while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)
+    {
+        if (waifu2x_STOP || QProcess_stop)
+        {
+            cancelled = true;
+            if (!cancellationAccepted)
+                cancellationAccepted = backendClient->cancelFramesBlocking(id);
+        }
+    }
+    const QJsonObject response = future.get();
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("gif_result")
+        || data.value(QStringLiteral("output_path")).toString() != output
+        || !QFileInfo(output).isFile())
+    {
+        emit Send_TextBrowser_NewMessage(data.value(QStringLiteral("message")).toString(
+            tr("GIF processing failed.")));
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, cancelled ? "Interrupted" : "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    if (cancelled)
+    {
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    QString finalOutput = output;
+    bool originalRemoved = false;
+    if (ui->checkBox_ReplaceOriginalFile->isChecked())
+    {
+        const QString backup = source + QStringLiteral(".image2x-")
+            + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (!QFile::rename(source, backup))
+        {
+            emit Send_TextBrowser_NewMessage(tr("Could not replace the original GIF; output was retained."));
+        }
+        else if (!QFile::rename(finalOutput, source))
+        {
+            if (!QFile::rename(backup, source))
+                emit Send_TextBrowser_NewMessage(tr("Could not restore the original GIF; it remains at: ") + backup);
+            emit Send_TextBrowser_NewMessage(tr("Could not replace the original GIF; output was retained."));
+        }
+        else
+        {
+            finalOutput = source;
+            if (QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())
+                file_MoveToTrash(backup);
+            else if (!QFile::remove(backup))
+                emit Send_TextBrowser_NewMessage(tr("Could not remove original GIF backup: ") + backup);
+            originalRemoved = true;
+        }
+    }
+    else if (ui->checkBox_DelOriginal->isChecked())
+    {
+        if (QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
+            file_MoveToTrash(source);
+        else if (!QFile::remove(source))
+            emit Send_TextBrowser_NewMessage(tr("Could not delete the original GIF: ") + source);
+        originalRemoved = !QFile::exists(source);
+    }
+    if (originalRemoved)
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+    else
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished");
+    if (ui->checkBox_OutPath_isEnabled->isChecked())
+        MoveFileToOutputPath(finalOutput, source);
+    emit Send_progressbar_Add();
+    return 0;
+#else
     //============================= 读取设置 ================================
     int ScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
     int DenoiseLevel = ui->comboBox_Denoise_RealCUGAN->currentIndex();
@@ -494,8 +731,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     {
         ResGIFPath = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height,10)+"_"+QString::number(DenoiseLevel, 10)+"n.gif";
     }
-    Gif_assembleGif(ResGIFPath,ScaledFramesFolderPath,GIF_Duration,CustRes_isEnabled,CustRes_height,CustRes_width,isOverScaled,SourceFile_fullPath);
-    if(!QFile::exists(ResGIFPath))
+    const bool assembled = Gif_assembleGif(ResGIFPath,ScaledFramesFolderPath,GIF_Duration,CustRes_isEnabled,CustRes_height,CustRes_width,isOverScaled,SourceFile_fullPath);
+    if(!assembled || !QFile::exists(ResGIFPath))
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to assemble gif.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -549,6 +786,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     emit Send_progressbar_Add();
     //===========================  ==============================
     return 0;
+#endif
 }
 
 /*
@@ -776,9 +1014,13 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
             QFileInfo finfo(Full_Path_File);
             if(finfo.suffix()=="png")break;
         }
+#ifdef PLATFORM_LINUX
+        int Frame_height = Image_Gif_Read_Resolution(Full_Path_File).value("height");
+#else
         QImage qimage_original;
         qimage_original.load(Full_Path_File);
         int Frame_height = qimage_original.height();
+#endif
         QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
         int Video_height = res_map["height"];
         if(Frame_height>0 && Video_height>0 && Frame_height>=Video_height)//判断是否读取失败
@@ -1150,6 +1392,15 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
     int LastVideoClipNo = -1;
+#ifdef PLATFORM_LINUX
+    QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+    if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+    StartTime = segmentState.value("start_time").toInt();
+    isSplitComplete = segmentState.value("split_complete").toBool();
+    isScaleComplete = segmentState.value("scale_complete").toBool();
+    OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
+    LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+#else
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -1161,6 +1412,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
         LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
     }
+#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -1191,7 +1443,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     ============================================
     */
     int SegmentDuration_tmp=0;
+#ifndef PLATFORM_LINUX
     int TimeLeft_tmp=0;
+#endif
     //==========开始放大前计算放大倍数===========
     int ScaleRatio_Original = 2;
     if(CustRes_isEnabled == true)
@@ -1207,11 +1461,26 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     int Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
     bool isOverScaled = (ScaleRatio_Max!=ScaleRatio_Original);
     //===========
+#ifdef PLATFORM_LINUX
+    while(true)
+#else
     while(VideoDuration>StartTime)
+#endif
     {
         /*==========================
                 计算视频片段时间
         ==========================*/
+#ifdef PLATFORM_LINUX
+        segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+        if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+        if (segmentState.value("stage").toString() == "finished") break;
+        StartTime = segmentState.value("start_time").toInt();
+        SegmentDuration_tmp = segmentState.value("duration").toInt();
+        isSplitComplete = segmentState.value("split_complete").toBool();
+        isScaleComplete = segmentState.value("scale_complete").toBool();
+        LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+        read_OLD_SegmentDuration = false;
+#else
         TimeLeft_tmp = VideoDuration-StartTime;
         if((TimeLeft_tmp)>=SegmentDuration)
         {
@@ -1226,6 +1495,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
             SegmentDuration_tmp = OLD_SegmentDuration;
             read_OLD_SegmentDuration=false;
         }
+#endif
         /*==========================
                  拆分视频片段
         ==========================*/
@@ -1417,11 +1687,18 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         {
             emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
         }
+#ifdef PLATFORM_LINUX
+        StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
+        if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+#else
         StartTime+=SegmentDuration_tmp;
+#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo=VideoClipNo;
+#ifndef PLATFORM_LINUX
         emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
+#endif
     }
     emit Send_CurrentFileProgress_Stop();
     //======================================================
@@ -2199,8 +2476,7 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+sourceFileFullPath+tr("]. Error: [Failed to scale frames.]"));
         return false;
     }
-    APNG_Frames2APNG(sourceFileFullPath, scaledFramesFolder, resultFileFullPath, isOverScaled);
-    return true;
+    return APNG_Frames2APNG(sourceFileFullPath, scaledFramesFolder, resultFileFullPath, isOverScaled);
 }
 
 void MainWindow::on_checkBox_TTA_RealCUGAN_clicked()

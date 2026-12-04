@@ -751,6 +751,15 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
     int OLD_SegmentDuration = -1;
     bool read_OLD_SegmentDuration = false;
     int LastVideoClipNo = -1;
+#ifdef PLATFORM_LINUX
+    QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+    if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+    StartTime = segmentState.value("start_time").toInt();
+    isSplitComplete = segmentState.value("split_complete").toBool();
+    isScaleComplete = segmentState.value("scale_complete").toBool();
+    OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
+    LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+#else
     if (QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -761,6 +770,7 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
         OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
         LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
     }
+#endif
     if (OLD_SegmentDuration > 0)
         read_OLD_SegmentDuration = true;
 
@@ -780,10 +790,27 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
 
     // ========== Main segment loop ==========
     int SegmentDuration_tmp = 0;
+#ifndef PLATFORM_LINUX
     int TimeLeft_tmp = 0;
+#endif
+#ifdef PLATFORM_LINUX
+    while (true)
+#else
     while (VideoDuration > StartTime)
+#endif
     {
         // Calculate segment time
+#ifdef PLATFORM_LINUX
+        segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+        if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+        if (segmentState.value("stage").toString() == "finished") break;
+        StartTime = segmentState.value("start_time").toInt();
+        SegmentDuration_tmp = segmentState.value("duration").toInt();
+        isSplitComplete = segmentState.value("split_complete").toBool();
+        isScaleComplete = segmentState.value("scale_complete").toBool();
+        LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+        read_OLD_SegmentDuration = false;
+#else
         TimeLeft_tmp = VideoDuration - StartTime;
         if ((TimeLeft_tmp) >= SegmentDuration)
             SegmentDuration_tmp = SegmentDuration;
@@ -795,6 +822,7 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
             SegmentDuration_tmp = OLD_SegmentDuration;
             read_OLD_SegmentDuration = false;
         }
+#endif
 
         // Split video segment
         if (isSplitComplete == false)
@@ -865,12 +893,19 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
         if (ui->checkBox_ShowInterPro->isChecked())
             emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
 
+#ifdef PLATFORM_LINUX
+        StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
+        if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+#else
         StartTime += SegmentDuration_tmp;
+#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo = VideoClipNo;
+#ifndef PLATFORM_LINUX
         emit Send_video_write_Progress_ProcessBySegment(
             VideoConfiguration_fullPath, StartTime, false, false, -1, VideoClipNo);
+#endif
     }
 
     emit Send_CurrentFileProgress_Stop();

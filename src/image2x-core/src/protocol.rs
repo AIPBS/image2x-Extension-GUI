@@ -334,6 +334,11 @@ pub enum Request {
         #[serde(flatten)]
         selection: crate::resolution::Selection,
     },
+    ResolutionProbeKind {
+        id: String,
+        path: String,
+        image_extensions: String,
+    },
     ScaleResolution {
         id: String,
         original_height: i32,

@@ -213,7 +213,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {
@@ -453,6 +453,15 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(data) => Response::ok(id, "resolution_selection", data),
             Err(message) => Response::error(id, message.to_owned()),
         },
+        Request::ResolutionProbeKind {
+            id,
+            path,
+            image_extensions,
+        } => Response::ok(
+            id,
+            "resolution_probe_kind",
+            serde_json::json!({"kind":file_discovery::dimension_probe(&path, &image_extensions)}),
+        ),
         Request::ScaleResolution {
             id,
             original_height,

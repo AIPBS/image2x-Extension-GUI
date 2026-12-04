@@ -48,6 +48,7 @@
 - Stop video assembly when required frame inspection fails.
 - Report video assembly errors instead of treating an old output as successful.
 - Keep apply-to-all resolution changes consistent when the file list changes.
+- Recognize uppercase image extensions when calculating custom resolutions.
 - Show untested compatibility fallbacks as not tested.
 - Avoid creating a shutdown recovery marker before the backend receives the request.
 - Keep component installation recoverable after unrelated backend errors.

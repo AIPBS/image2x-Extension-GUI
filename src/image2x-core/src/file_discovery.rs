@@ -48,6 +48,24 @@ fn extensions(value: &str) -> HashSet<String> {
     value.split(':').map(str::to_lowercase).collect()
 }
 
+fn image_extension(extension: &str, images: &HashSet<String>) -> bool {
+    extension == "gif" || extension == "apng" || images.contains(extension)
+}
+
+/// Choose the dimension probe using the same extension rules as discovery.
+pub(crate) fn dimension_probe(path: &str, image_extensions: &str) -> &'static str {
+    let extension = Path::new(path)
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    if image_extension(&extension, &extensions(image_extensions)) {
+        "image"
+    } else {
+        "video"
+    }
+}
+
 /// Lists visible writable entries after the directory contents stop changing.
 pub fn list_directory(path: &str) -> io::Result<Vec<String>> {
     let path = if path.is_empty() { "." } else { path };
@@ -109,7 +127,7 @@ fn visit(
             .to_lowercase();
         let kind = if ext == "gif" || ext == "apng" {
             "gif"
-        } else if extensions.0.contains(&ext) {
+        } else if image_extension(&ext, extensions.0) {
             "image"
         } else if extensions.1.contains(&ext) {
             "video"

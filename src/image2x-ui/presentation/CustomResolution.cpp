@@ -24,6 +24,32 @@
 #include <QPersistentModelIndex>
 #include <QSet>
 #include <QTimer>
+#include <optional>
+
+static std::optional<bool> dimensionProbeIsVideo(
+    BackendClient *backend, const QString &path, const QString &imageExtensions, QString *error)
+{
+    if (!backend) {
+        *error = MainWindow::tr("Rust backend is unavailable.");
+        return std::nullopt;
+    }
+    const QJsonObject response = backend->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("resolution_probe_kind")},
+        {QStringLiteral("id"), QStringLiteral("resolution-probe-kind")},
+        {QStringLiteral("path"), path},
+        {QStringLiteral("image_extensions"), imageExtensions}
+    }, 3000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    const QString kind = data.value(QStringLiteral("kind")).toString();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("resolution_probe_kind")
+        || (kind != QStringLiteral("image") && kind != QStringLiteral("video"))) {
+        *error = data.value(QStringLiteral("message")).toString();
+        if (error->isEmpty()) *error = MainWindow::tr("Invalid response from Rust backend.");
+        return std::nullopt;
+    }
+    return kind == QStringLiteral("video");
+}
 
 static QHash<QString, QMap<QString, QString>> resolutionSnapshot(
     const QList<QMap<QString, QString>> &entries)
@@ -257,13 +283,13 @@ int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int wid
 {
     int original_height = 0;
     int original_width = 0;
-    //===================== 判断文件类型,获取分辨率 =============================
-    //判断是否为图片或gif
-    QFileInfo fileinfo(fullpath);
-    QString file_ext_lower = fileinfo.suffix();
-    QString Ext_image_str = ui->Ext_image->text();
-    QStringList nameFilters_image = Ext_image_str.split(":");
-    if (nameFilters_image.contains(file_ext_lower) || file_ext_lower=="gif" || file_ext_lower=="apng")
+    QString probeError;
+    const auto isVideo = dimensionProbeIsVideo(backendClient, fullpath, ui->Ext_image->text(), &probeError);
+    if (!isVideo) {
+        emit Send_TextBrowser_NewMessage(probeError);
+        return 0;
+    }
+    if (!*isVideo)
     {
         //是图片或动态图
         const auto res_map = Image_Gif_Read_Resolution(fullpath);
@@ -307,13 +333,13 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
     int original_height = 0;
     int original_width = 0;
     //===================== 判断文件类型,获取分辨率 =============================
-    bool isVideo=false;
-    //判断是否为图片或gif
-    QFileInfo fileinfo(fullpath);
-    QString file_ext_lower = fileinfo.suffix();
-    QString Ext_image_str = ui->Ext_image->text();
-    QStringList nameFilters_image = Ext_image_str.split(":");
-    if (nameFilters_image.contains(file_ext_lower) || file_ext_lower=="gif" || file_ext_lower=="apng")
+    QString probeError;
+    const auto isVideo = dimensionProbeIsVideo(backendClient, fullpath, ui->Ext_image->text(), &probeError);
+    if (!isVideo) {
+        emit Send_TextBrowser_NewMessage(probeError);
+        return {};
+    }
+    if (!*isVideo)
     {
         //是图片或动态图
         const auto res_map = Image_Gif_Read_Resolution(fullpath);
@@ -323,7 +349,6 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
     }
     else//不是图片&动态图就是视频了
     {
-        isVideo=true;
         QMap<QString,int> res_map = video_get_Resolution(fullpath);
         original_height = res_map["height"];
         original_width = res_map["width"];
@@ -341,7 +366,7 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
     }
     const QJsonObject request{{"type", "scale_resolution"}, {"id", "scale-resolution"},
         {"original_height", original_height}, {"original_width", original_width},
-        {"scale", ScaleRatio_double}, {"video", isVideo}};
+        {"scale", ScaleRatio_double}, {"video", *isVideo}};
     const QJsonObject response = backendClient->runRequestBlocking(request, 3000);
     const QJsonObject data = response.value("data").toObject();
     if (!response.value("ok").toBool() || response.value("event").toString() != "scale_resolution"

@@ -25,6 +25,7 @@
 */
 void MainWindow::CurrentFileProgress_Start(QString FileName,int FrameNum)
 {
+    currentFileGeneration++;
     ui->groupBox_CurrentFile->setTitle(tr("Current File:")+" "+FileName);
     //=================================
     ui->progressBar_CurrentFile->setRange(0,FrameNum);
@@ -51,6 +52,7 @@ void MainWindow::CurrentFileProgress_Start(QString FileName,int FrameNum)
 */
 void MainWindow::CurrentFileProgress_Stop()
 {
+    currentFileGeneration++;
     ui->groupBox_CurrentFile->setVisible(0);
     isStart_CurrentFile = false;
     return;

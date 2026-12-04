@@ -101,7 +101,7 @@ void MainWindow::dropEvent(QDropEvent *event)
 void MainWindow::Read_urls(QList<QUrl> urls)
 {
     Progressbar_MaxVal = urls.size();
-    Progressbar_CurrentVal = 0;
+
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
     if(ui->checkBox_ScanSubFolders->isChecked())
     {
@@ -141,7 +141,7 @@ void MainWindow::Read_urls_finfished()
     emit Send_TextBrowser_NewMessage(tr("Add file complete."));
     //===================================================
     Progressbar_MaxVal = 0;
-    Progressbar_CurrentVal = 0;
+
     progressbar_clear();
     //======================
     //如果没有增加任何文件

@@ -285,11 +285,11 @@ void MainWindow::on_pushButton_Start_clicked()
     ThreadNumMax = 0;
     ThreadNumRunning = 0;
     Progressbar_MaxVal = 0;
-    Progressbar_CurrentVal = 0;
-    TaskNumTotal=0;
-    TaskNumFinished=0;
-    NewTaskFinished=false;
-    ETA=0;
+
+
+
+
+
     isForceRetryClicked=false;
     ForceRetryCount=1;
     isForceRetryEnabled=true;
@@ -365,8 +365,8 @@ int MainWindow::Waifu2xMainThread()
 #else
     Progressbar_MaxVal = rowCount_image + rowCount_gif + rowCount_video;
 #endif
-    Progressbar_CurrentVal = 0;
-    TaskNumFinished=0;
+
+
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
 #ifdef PLATFORM_LINUX
     QList<QFuture<void>> imageWorkers;
@@ -1225,11 +1225,11 @@ void MainWindow::Waifu2x_Finished_manual()
     ThreadNumMax = 0;
     ThreadNumRunning = 0;
     Progressbar_MaxVal = 0;
-    Progressbar_CurrentVal = 0;
-    TaskNumTotal=0;
-    TaskNumFinished=0;
-    NewTaskFinished=false;
-    ETA=0;
+
+
+
+
+
     TimeCost=0;
     ForceRetryCount=1;
     isForceRetryEnabled=true;

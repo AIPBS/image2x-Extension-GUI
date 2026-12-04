@@ -483,7 +483,6 @@ public:
     int Get_NumOfGPU_W2xCaffe();
     //================================ progressbar ===================================
     int Progressbar_MaxVal = 0;//进度条最大值
-    int Progressbar_CurrentVal = 0;//进度条当前值
     void progressbar_clear();//清空进度条
     void progressbar_SetToMax(int maxval);//将进度条设定到最大值
     //=============================== textbrowser===============================
@@ -603,10 +602,7 @@ public:
     QTimer *TimeCostTimer;//计算耗时的timer
     long unsigned int TimeCost = 0;//已消耗时间
     QString Seconds2hms(long unsigned int seconds);//秒 转 时:分:秒
-    long unsigned int TaskNumTotal=0;//总任务数量(需要处理的文件)
-    long unsigned int TaskNumFinished=0;//处理完的文件数量
-    bool NewTaskFinished=false;//新任务被完成之标记
-    long unsigned int ETA=0;//ETA时间(s)
+    quint64 currentFileGeneration = 0;
 
     int CheckUpadte_Auto();//自动检查更新
 
@@ -620,7 +616,6 @@ public:
     bool isConnectivityTest_RawGithubusercontentCom_Running=false;
     QMutex QMutex_ConnectivityTest_RawGithubusercontentCom;
 
-    bool DownloadTo(QString OnlineLink,QString LocalPath);
     //=========== 关闭窗口时执行的代码 ===============
     void closeEvent(QCloseEvent* event);//关闭事件
     //void Close_self();//包含所有关闭时执行的代码

@@ -118,10 +118,7 @@ void MainWindow::on_activatedSysTrayIcon(QSystemTrayIcon::ActivationReason reaso
 */
 void MainWindow::EnableBackgroundMode_SystemTray()
 {
-    ui->spinBox_ThreadNum_image->setValue(1);
-    ui->spinBox_ThreadNum_gif_internal->setValue(1);
-    ui->spinBox_ThreadNum_video_internal->setValue(1);
-    ui->spinBox_NumOfThreads_VFI->setValue(1);
+    backendClient->queueUiProgress({{QStringLiteral("action"), QStringLiteral("background")}});
     pContextMenu->hide();
 }
 /*

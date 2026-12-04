@@ -25,7 +25,8 @@
 void MainWindow::progressbar_setRange_min_max(int min, int max)
 {
     ui->progressBar->setRange(min, max);
-    TaskNumTotal=max;
+    backendClient->queueUiProgress({{QStringLiteral("action"), QStringLiteral("reset")},
+                                   {QStringLiteral("total"), max}});
     ui->label_progressBar_filenum->setText("0/"+QString::number(max,10));
 }
 /*
@@ -35,38 +36,15 @@ void MainWindow::progressbar_SetToMax(int maxval)
 {
     ui->progressBar->setValue(maxval);
     ui->label_progressBar_filenum->setText(QString::number(maxval,10)+"/"+QString::number(maxval,10));
+    backendClient->queueUiProgress({{QStringLiteral("action"), QStringLiteral("complete")},
+                                   {QStringLiteral("total"), maxval}});
 }
 /*
 进度条 进度+1
 */
 void MainWindow::progressbar_Add()
 {
-#ifdef PLATFORM_LINUX
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("queue_progress")},
-        {QStringLiteral("id"), QStringLiteral("progress-advance")},
-        {QStringLiteral("action"), QStringLiteral("advance")},
-        {QStringLiteral("current"), Progressbar_CurrentVal},
-        {QStringLiteral("finished"), double(TaskNumFinished)}
-    }, 3000);
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || !data.value(QStringLiteral("current")).isDouble()
-        || !data.value(QStringLiteral("finished")).isDouble())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to update progress: ")
-            + data.value(QStringLiteral("message")).toString());
-        return;
-    }
-    Progressbar_CurrentVal = data.value(QStringLiteral("current")).toInt();
-    TaskNumFinished = static_cast<unsigned long>(data.value(QStringLiteral("finished")).toDouble());
-#else
-    Progressbar_CurrentVal++;
-    TaskNumFinished++;
-#endif
-    NewTaskFinished=true;
-    ui->progressBar->setValue(Progressbar_CurrentVal);
-    ui->label_progressBar_filenum->setText(QString::number(Progressbar_CurrentVal,10)+"/"+QString::number(Progressbar_MaxVal,10));
+    backendClient->queueUiProgress({{QStringLiteral("action"), QStringLiteral("advance")}});
 }
 /*
 清空进度条
@@ -76,4 +54,6 @@ void MainWindow::progressbar_clear()
     ui->progressBar->setRange(0, 1);
     ui->progressBar->setValue(0);
     ui->label_progressBar_filenum->setText("0/0");
+    backendClient->queueUiProgress({{QStringLiteral("action"), QStringLiteral("reset")},
+                                   {QStringLiteral("total"), 0}});
 }

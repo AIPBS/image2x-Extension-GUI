@@ -21,9 +21,6 @@
 #define TOPSUPPORTERSLIST_H
 
 #include <QWidget>
-#include <QSettings>
-#include <QFile>
-#include <QTextCodec>
 #include <QDesktopServices>
 
 namespace Ui
@@ -38,6 +35,7 @@ class TopSupportersList : public QWidget
 public:
     explicit TopSupportersList(QWidget *parent = nullptr);
     ~TopSupportersList();
+    void setSupporters(const QString &text);
 
 private slots:
     void on_pushButton_BecomePatron_clicked();

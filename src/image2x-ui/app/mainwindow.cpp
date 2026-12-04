@@ -66,8 +66,39 @@ MainWindow::MainWindow(QWidget *parent)
     ui->gridLayout_32->setRowStretch(1, 0);
     ui->gridLayout_32->setRowStretch(2, 0);
     backendClient = new BackendClient(this);
+    connect(backendClient, &BackendClient::uiProgress, this, [this](const QJsonObject &data) {
+        const QString action = data.value("action").toString();
+        if (action == "reset" || action == "advance" || action == "complete") {
+            const int current = data.value("current").toInt();
+            const int total = data.value("total").toInt();
+            ui->progressBar->setValue(current);
+            ui->label_progressBar_filenum->setText(QString::number(current) + "/" + QString::number(total));
+        } else if (action == "estimate" && data.value("available").toBool()) {
+            const unsigned long eta = static_cast<unsigned long>(data.value("eta").toDouble());
+            ui->label_TimeRemain->setText(tr("Time remaining:[") + Seconds2hms(eta) + "]");
+            ui->label_ETA->setText("ETA:[" + QDateTime::currentDateTime().addSecs(eta).toString("hh:mm:ss") + "]");
+        } else if (action == "background") {
+            ui->spinBox_ThreadNum_image->setValue(data.value("image").toInt());
+            ui->spinBox_ThreadNum_gif_internal->setValue(data.value("gif").toInt());
+            ui->spinBox_ThreadNum_video_internal->setValue(data.value("video").toInt());
+            ui->spinBox_NumOfThreads_VFI->setValue(data.value("interpolation").toInt());
+        }
+    });
+    connect(backendClient, &BackendClient::fileEstimate, this, [this](const QJsonObject &data) {
+        if (!isStart_CurrentFile || data.value("generation").toDouble() != double(currentFileGeneration)
+            || !data.value("available").toBool()) return;
+        ETA_CurrentFile = static_cast<unsigned long>(data.value("eta").toDouble());
+        ui->label_TimeRemain_CurrentFile->setText(tr("Time remaining:[") + Seconds2hms(ETA_CurrentFile) + "]");
+        ui->label_ETA_CurrentFile->setText("ETA:[" + QDateTime::currentDateTime().addSecs(ETA_CurrentFile).toString("hh:mm:ss") + "]");
+    });
     connect(backendClient, &BackendClient::unavailable, this, [](const QString &message) {
         qWarning().noquote() << "[core]" << message;
+    });
+    connect(backendClient, &BackendClient::unavailable, this, [this](const QString &message) {
+        if (isStart_CurrentFile)
+            NewTaskFinished_CurrentFile = true;
+        if (message.startsWith(QStringLiteral("Progress ")))
+            emit Send_TextBrowser_NewMessage(message);
     });
     connect(backendClient, &BackendClient::ready, this, [this] {
         backendClient->listModels();
@@ -90,12 +121,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     InitializeCompatibilityCpuCheckboxes();
     InitializeProprietaryCompatibilityModels();
-    const RuntimeDependencies runtimeDependencies(Current_Path);
-#ifdef PLATFORM_LINUX
-    qputenv("IMAGE2X_RUNTIME_DIRECTORY", runtimeDependencies.runtimeDirectory().toUtf8());
-    qputenv("IMAGE2X_PROPRIETARY_MODEL_ROOT",
-            runtimeDependencies.proprietaryModelDirectory().toUtf8());
-#else
+#ifndef PLATFORM_LINUX
     ui->pushButton_InstallLinuxRuntime->setVisible(false);
     ui->pushButton_DownloadProprietaryModels->setVisible(false);
 #endif
@@ -106,6 +132,20 @@ MainWindow::MainWindow(QWidget *parent)
                              .filePath(QStringLiteral("image2x-core")),
 #endif
                          QCoreApplication::applicationDirPath());
+#ifdef PLATFORM_LINUX
+    const RuntimeDependencies runtimeDependencies(Current_Path, backendClient);
+    const QString runtimeDirectory = runtimeDependencies.runtimeDirectory();
+    const QString proprietaryDirectory = runtimeDependencies.proprietaryModelDirectory();
+    if (!runtimeDirectory.isEmpty() && !proprietaryDirectory.isEmpty())
+    {
+        qputenv("IMAGE2X_RUNTIME_DIRECTORY", runtimeDirectory.toUtf8());
+        qputenv("IMAGE2X_PROPRIETARY_MODEL_ROOT", proprietaryDirectory.toUtf8());
+    }
+    else
+    {
+        qWarning() << "Unable to initialize runtime directories.";
+    }
+#endif
     refreshComponentDownloadButtons();
     connect(ui->pushButton_TileSize_Add_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked);
     connect(ui->pushButton_TileSize_Minus_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Minus_TileSize_RealESRGAN_clicked);
@@ -364,115 +404,22 @@ void MainWindow::changeEvent(QEvent *e)
 */
 void MainWindow::TimeSlot()
 {
-#ifdef PLATFORM_LINUX
-    auto estimate = [this](unsigned long elapsed, unsigned long finished,
-                           unsigned long total, unsigned long previous, bool changed,
-                           unsigned long *result) {
-        const QJsonObject response = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("queue_progress")},
-            {QStringLiteral("id"), QStringLiteral("progress-estimate")},
-            {QStringLiteral("action"), QStringLiteral("estimate")},
-            {QStringLiteral("elapsed"), double(elapsed)},
-            {QStringLiteral("finished"), double(finished)},
-            {QStringLiteral("total"), double(total)},
-            {QStringLiteral("previous"), double(previous)},
-            {QStringLiteral("changed"), changed}
-        }, 3000);
-        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-        if (!response.value(QStringLiteral("ok")).toBool()
-            || !data.value(QStringLiteral("available")).toBool()
-            || !data.value(QStringLiteral("eta")).isDouble())
-        {
-            qWarning() << "Unable to estimate progress:" << data.value(QStringLiteral("message")).toString();
-            return false;
-        }
-        *result = static_cast<unsigned long>(data.value(QStringLiteral("eta")).toDouble());
-        return true;
-    };
-#endif
     TimeCost++;
-    //====================总进度==================
-    QString TimeCostStr = tr("Time taken:[")+Seconds2hms(TimeCost)+"]";
-    ui->label_TimeCost->setText(TimeCostStr);
-    if(ui->label_TimeRemain->isVisible())
-    {
-        long unsigned int TaskNumFinished_tmp = TaskNumFinished;
-        long unsigned int TimeCost_tmp = TimeCost;
-        long unsigned int TaskNumTotal_tmp = TaskNumTotal;
-        if(TaskNumFinished_tmp>0&&TimeCost_tmp>0&&TaskNumTotal_tmp>0)
-        {
-#ifdef PLATFORM_LINUX
-            if (!estimate(TimeCost_tmp, TaskNumFinished_tmp, TaskNumTotal_tmp,
-                          ETA, NewTaskFinished, &ETA))
-                return;
-            NewTaskFinished = false;
-#else
-            if(NewTaskFinished)
-            {
-                NewTaskFinished=false;
-                double avgTimeCost = (double)TimeCost_tmp/(double)TaskNumFinished_tmp;
-                ETA = avgTimeCost*((double)TaskNumTotal_tmp-(double)TaskNumFinished_tmp);
-            }
-            else
-            {
-                if(ETA>1)
-                {
-                    ETA--;
-                }
-            }
-#endif
-            QString TimeRemainingStr = tr("Time remaining:[")+Seconds2hms(ETA)+"]";
-            ui->label_TimeRemain->setText(TimeRemainingStr);
-            QDateTime time = QDateTime::currentDateTime();
-            long unsigned int Time_t = time.toTime_t();
-            Time_t+=ETA;
-            time = QDateTime::fromTime_t(Time_t);
-            QString Current_Time = time.toString("hh:mm:ss");
-            QString ETA_str = "ETA:["+Current_Time+"]";
-            ui->label_ETA->setText(ETA_str);
-        }
-    }
-    //====================当前文件=================
-    if(isStart_CurrentFile)
+    ui->label_TimeCost->setText(tr("Time taken:[") + Seconds2hms(TimeCost) + "]");
+    if (ui->label_TimeRemain->isVisible())
+        backendClient->requestUiEstimate(TimeCost);
+    if (isStart_CurrentFile)
     {
         TimeCost_CurrentFile++;
-        QString TimeCostStr_CurrentFile = tr("Time taken:[")+Seconds2hms(TimeCost_CurrentFile)+"]";
-        ui->label_TimeCost_CurrentFile->setText(TimeCostStr_CurrentFile);
-        long unsigned int TaskNumFinished_tmp_CurrentFile = TaskNumFinished_CurrentFile;
-        long unsigned int TimeCost_tmp_CurrentFile = TimeCost_CurrentFile;
-        long unsigned int TaskNumTotal_tmp_CurrentFile = TaskNumTotal_CurrentFile;
-        if(TaskNumFinished_tmp_CurrentFile>0&&TimeCost_tmp_CurrentFile>0&&TaskNumTotal_tmp_CurrentFile>0)
+        ui->label_TimeCost_CurrentFile->setText(tr("Time taken:[") + Seconds2hms(TimeCost_CurrentFile) + "]");
+        if (TaskNumFinished_CurrentFile > 0 && TaskNumTotal_CurrentFile > 0)
         {
-#ifdef PLATFORM_LINUX
-            if (!estimate(TimeCost_tmp_CurrentFile, TaskNumFinished_tmp_CurrentFile,
-                          TaskNumTotal_tmp_CurrentFile, ETA_CurrentFile,
-                          NewTaskFinished_CurrentFile, &ETA_CurrentFile))
-                return;
-            NewTaskFinished_CurrentFile = false;
-#else
-            if(NewTaskFinished_CurrentFile)
-            {
-                NewTaskFinished_CurrentFile=false;
-                double avgTimeCost_CurrentFile = (double)TimeCost_tmp_CurrentFile/(double)TaskNumFinished_tmp_CurrentFile;
-                ETA_CurrentFile = avgTimeCost_CurrentFile*((double)TaskNumTotal_tmp_CurrentFile-(double)TaskNumFinished_tmp_CurrentFile);
-            }
-            else
-            {
-                if(ETA_CurrentFile>1)
-                {
-                    ETA_CurrentFile--;
-                }
-            }
-#endif
-            QString TimeRemainingStr_CurrentFile = tr("Time remaining:[")+Seconds2hms(ETA_CurrentFile)+"]";
-            ui->label_TimeRemain_CurrentFile->setText(TimeRemainingStr_CurrentFile);
-            QDateTime time_CurrentFile = QDateTime::currentDateTime();
-            long unsigned int Time_t_CurrentFile = time_CurrentFile.toTime_t();
-            Time_t_CurrentFile+=ETA_CurrentFile;
-            time_CurrentFile = QDateTime::fromTime_t(Time_t_CurrentFile);
-            QString Current_Time_CurrentFile = time_CurrentFile.toString("hh:mm:ss");
-            QString ETA_str_CurrentFile = "ETA:["+Current_Time_CurrentFile+"]";
-            ui->label_ETA_CurrentFile->setText(ETA_str_CurrentFile);
+            const bool sent = backendClient->requestFileEstimate({
+                {"action", "estimate"}, {"elapsed", double(TimeCost_CurrentFile)},
+                {"finished", double(TaskNumFinished_CurrentFile)}, {"total", double(TaskNumTotal_CurrentFile)},
+                {"previous", double(ETA_CurrentFile)}, {"changed", NewTaskFinished_CurrentFile},
+                {"generation", double(currentFileGeneration)}});
+            if (sent) NewTaskFinished_CurrentFile = false;
         }
     }
 }
@@ -1237,7 +1184,7 @@ void MainWindow::on_pushButton_BrowseOutputPath_clicked()
 void MainWindow::Read_Input_paths_BrowserFile(QStringList Input_path_List)
 {
     Progressbar_MaxVal = Input_path_List.size();
-    Progressbar_CurrentVal = 0;
+
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
     foreach(QString Input_path, Input_path_List)
     {
@@ -1809,7 +1756,7 @@ void MainWindow::on_checkBox_ProcessVideoBySegment_stateChanged(int)
 void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int index)
 {
 #ifdef PLATFORM_LINUX
-    RuntimeDependencies dependencies(Current_Path);
+    RuntimeDependencies dependencies(Current_Path, backendClient);
     Waifu2x_ncnn_vulkan_FolderPath = dependencies.engineDirectory(RuntimeEngine::Waifu2xNcnnVulkan);
     Waifu2x_ncnn_vulkan_ProgramPath = dependencies.executable(RuntimeEngine::Waifu2xNcnnVulkan);
     ui->checkBox_TTA_vulkan->setEnabled(true);
@@ -1988,7 +1935,7 @@ bool MainWindow::ValidateRuntimeDependencies()
         const QStringList missing = backendClient->runtimeMissing(backendEngineName);
         if (runtimeEngine == RuntimeEngine::Waifu2xNcnnVulkan)
         {
-            const RuntimeDependencies dependencies(Current_Path);
+            const RuntimeDependencies dependencies(Current_Path, backendClient);
             message = tr(
                 "The Linux waifu2x runtime is not installed. Run:\n%1\n\nMissing:\n%2")
                 .arg(dependencies.installCommand(runtimeEngine),

@@ -729,7 +729,7 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
 #else
     Progressbar_MaxVal = rowCount_image + rowCount_gif + rowCount_video;
 #endif
-    Progressbar_CurrentVal = 0;
+
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
 #ifdef PLATFORM_LINUX
     for (const QJsonValue &value : rows)
@@ -889,7 +889,7 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
 int MainWindow::Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_ini)
 {
     Progressbar_MaxVal = 0;
-    Progressbar_CurrentVal = 0;
+
     progressbar_clear();
     //====
     ui_tableViews_setUpdatesEnabled(true);
@@ -958,7 +958,7 @@ int MainWindow::Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_
     //====
     progressbar_SetToMax(Progressbar_MaxVal);
     Progressbar_MaxVal = 0;
-    Progressbar_CurrentVal = 0;
+
     //====
     if(rowCount_image<=0&&rowCount_video<=0&&rowCount_gif<=0)
     {

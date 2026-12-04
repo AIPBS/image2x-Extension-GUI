@@ -30,19 +30,11 @@ TopSupportersList::TopSupportersList(QWidget *parent) :
     this->setWindowFlags(Qt::CustomizeWindowHint | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
     ui->textBrowser_SupportersNameList->setText(tr("Failed to update \"Top Supporters List\", following list might be out dated.\n\n")+
             "DiabloTVHD | Teh Pron | PorcelainShrine");
-    //=================
-    QString Current_Path = qApp->applicationDirPath();//当前路径
-    QString TopSupportersList_ini_path = Current_Path+"/TopSupportersList_W2xEX.ini";
-    if(QFile::exists(TopSupportersList_ini_path) == true)
-    {
-        QSettings *configIniRead = new QSettings(TopSupportersList_ini_path, QSettings::IniFormat);
-        configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
-        QString Change_log = configIniRead->value("/TopSupportersList/List").toString();
-        if(configIniRead->value("/TopSupportersList/List") != QVariant() && Change_log.trimmed()!="")
-        {
-            ui->textBrowser_SupportersNameList->setText(Change_log);
-        }
-    }
+}
+
+void TopSupportersList::setSupporters(const QString &text)
+{
+    ui->textBrowser_SupportersNameList->setText(text);
 }
 
 TopSupportersList::~TopSupportersList()

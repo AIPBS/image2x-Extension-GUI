@@ -326,16 +326,7 @@ bool MainWindow::file_isDirExist(QString SourceFile_fullPath)
 */
 void MainWindow::file_mkDir(QString SourceFile_fullPath)
 {
-    if (backendClient && backendClient->isConnected())
-    {
-        fileOperation(backendClient, QStringLiteral("make_directory"), SourceFile_fullPath);
-        return;
-    }
-    QDir dir(SourceFile_fullPath);
-    if(dir.exists() == false)
-    {
-        dir.mkdir(SourceFile_fullPath);
-    }
+    fileOperation(backendClient, QStringLiteral("make_directory"), SourceFile_fullPath);
 }
 /*
 文件夹是为空
@@ -507,21 +498,5 @@ bool MainWindow::file_OpenFile(QString FilePath)
 
 bool MainWindow::file_generateMarkFile(QString FileFullPath,QString Msg)
 {
-    if (backendClient && backendClient->isConnected())
-        return fileOperation(backendClient, QStringLiteral("write_marker"), FileFullPath, Msg);
-    QFile file(FileFullPath);
-    file.remove();
-    if (file.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&file);
-        if(Msg.trimmed() == "")
-        {
-            stream << "Waifu2x-Extension-GUI\nDo NOT delete this file!!";
-        }
-        else
-        {
-            stream << Msg;
-        }
-    }
-    return file.exists();
+    return fileOperation(backendClient, QStringLiteral("write_marker"), FileFullPath, Msg);
 }

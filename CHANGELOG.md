@@ -45,6 +45,7 @@
 - Report video assembly errors instead of treating an old output as successful.
 - Keep apply-to-all resolution changes consistent when the file list changes.
 - Show untested compatibility fallbacks as not tested.
+- Avoid creating a shutdown recovery marker before the backend receives the request.
 
 ## v1.6.1 (2026-10-14)
 

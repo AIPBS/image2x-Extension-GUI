@@ -297,16 +297,12 @@ MainWindow::MainWindow(QWidget *parent)
     TimeCostTimer = new QTimer();
     connect(TimeCostTimer, SIGNAL(timeout()), this, SLOT(TimeSlot()));
     //==================================================
-#ifdef PLATFORM_LINUX
     if (Settings_Read_Apply() != 0)
     {
         settingsLoadFailed = true;
         QMessageBox::critical(this, tr("Error"),
             tr("Unable to load settings. Settings will not be saved during this session."));
     }
-#else
-    Settings_Read_Apply();//读取与应用设置
-#endif
     //=====================================
     Set_Font_fixed();//固定字体
     //=====================================

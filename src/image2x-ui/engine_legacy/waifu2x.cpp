@@ -169,7 +169,6 @@ void MainWindow::on_pushButton_Start_clicked()
         }
         queuePhases[phase] = rows;
     }
-    queueResetStatuses = resetStatuses;
     queueProgressMax = plan.value(QStringLiteral("progress_max")).toInt();
     const bool noEligibleFiles = plan.value(QStringLiteral("initial_count")).toInt() == 0;
 #else
@@ -267,7 +266,13 @@ void MainWindow::on_pushButton_Start_clicked()
     }
 #endif
     //正式开始处理列表内的文件
-    Table_ChangeAllStatusToWaiting();//将table内没开始处理或者被打断的条目状态变为等待中
+    if (!Table_ChangeAllStatusToWaiting())
+    {
+#ifdef PLATFORM_LINUX
+        queueSlotRequest(backendClient, QStringLiteral("reset"));
+#endif
+        return;
+    }
     //============== 判断是否需要隐藏ETA和剩余时间 ================
     if(Table_model_gif->rowCount()!=0||Table_model_video->rowCount()!=0)
     {

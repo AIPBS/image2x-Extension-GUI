@@ -44,6 +44,13 @@ pub fn execute(
         thread::sleep(Duration::from_secs(60));
         return Ok(json!({"action": action, "save_queue": action == 1 || action == 4}));
     }
+    if let Some(path) = marker.as_deref() {
+        if path.is_empty() || (action != 1 && action != 4) {
+            return Err("invalid shutdown marker".into());
+        }
+        crate::file_service::persist_bytes(Path::new(path), b"Don't delete this file!!")
+            .map_err(|error| format!("unable to write shutdown marker: {error}"))?;
+    }
     let outcome = run_action(id, action, application_directory);
     if let (Err(message), Some(marker)) = (outcome.as_ref(), marker) {
         if let Err(error) = std::fs::remove_file(marker) {
@@ -77,7 +84,22 @@ fn run_action(id: &str, action: u8, application_directory: &Path) -> Result<Valu
             vec![if action == 2 { "standby" } else { "hibernate" }.to_owned()],
         ),
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let (program, args) = (
+        Path::new("/usr/bin/osascript").to_path_buf(),
+        vec![
+            "-e".to_owned(),
+            match action {
+                1 => "tell application \"System Events\" to shut down",
+                2 => "tell application \"System Events\" to sleep",
+                4 => "tell application \"System Events\" to restart",
+                3 => return Err("hibernate is not supported on macOS".into()),
+                _ => return Err("unknown finish action".into()),
+            }
+            .to_owned(),
+        ],
+    );
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let (program, args) = (
         Path::new("systemctl").to_path_buf(),
         vec![match action {

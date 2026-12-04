@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum FileOperation {
     MakeDirectory { path: String },
+    SettingsPath { directory: String, fallback: String },
     RemoveDirectory { path: String },
     WriteMarker { path: String, message: String },
     DirectoryWritable { path: String },
@@ -35,6 +36,18 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
                 Err(error) => return Err(error),
             }
+        }
+        FileOperation::SettingsPath {
+            directory,
+            fallback,
+        } => {
+            let fallback = checked_path(fallback)?;
+            let selected = if !directory.is_empty() && fs::create_dir_all(directory).is_ok() {
+                Path::new(directory).join("settings.ini")
+            } else {
+                fallback.to_path_buf()
+            };
+            return Ok(json!({"path": selected.to_string_lossy()}));
         }
         FileOperation::RemoveDirectory { path } => {
             let path = checked_path(path)?;
@@ -114,7 +127,20 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
             }
             #[cfg(windows)]
             crate::file_trash_windows::trash(path)?;
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                // The script is fixed; the path is a separate argv item, not script text.
+                // The request waits for Finder to finish before reporting success.
+                let status = Command::new("/usr/bin/osascript")
+                    .arg("-e")
+                    .arg("on run argv\n set targetFile to POSIX file (item 1 of argv) as alias\n tell application \"Finder\" to delete targetFile\nend run")
+                    .arg(std::path::absolute(path)?)
+                    .status()?;
+                if !status.success() {
+                    return Err(io::Error::other(format!("Finder trash failed: {status}")));
+                }
+            }
+            #[cfg(all(not(windows), not(target_os = "macos")))]
             {
                 // Wait for gio to finish before reporting that the file was trashed.
                 let status = Command::new("gio")

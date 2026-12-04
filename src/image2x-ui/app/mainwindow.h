@@ -108,7 +108,6 @@ public:
     QTranslator * translator;
     BackendClient *backendClient = nullptr;
     QJsonArray queuePhases[3];
-    QJsonArray queueResetStatuses;
     int queueProgressMax = 0;
     bool componentDownloadRunning = false;
     QDialog *componentDownloadDialog = nullptr;
@@ -171,7 +170,7 @@ public:
     void Table_image_CustRes_Cancel_rowNumInt(int rowNum);
     void Table_gif_CustRes_Cancel_rowNumInt(int rowNum);
     void Table_video_CustRes_Cancel_rowNumInt(int rowNum);
-    void Table_ChangeAllStatusToWaiting();//将所有row的状态改为waiting
+    bool Table_ChangeAllStatusToWaiting();//将所有row的状态改为waiting
     QMutex QMutex_Table_ChangeAllStatusToWaiting;
     void Table_Clear();//清空tableview
     //获取下一个row值(用于插入新数据
@@ -568,10 +567,8 @@ public:
     bool Settings_isReseted = false;//是否重置设置标记
     QVariant Settings_Read_value(QString Key);
     bool isReadOldSettings = false;
-#ifdef PLATFORM_LINUX
     QVariantMap loadedSettings;
     bool settingsLoadFailed = false;
-#endif
     //================================ Other =======================================
     bool isCustomVideoSettingsClicked=true;
 

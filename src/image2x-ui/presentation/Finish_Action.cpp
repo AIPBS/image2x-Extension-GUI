@@ -69,9 +69,6 @@ bool MainWindow::SystemShutDown(int action)
     }
     //================
     QString AutoShutDown = Current_Path+"/AutoShutDown_W2xEX";
-    if (!file_generateMarkFile(AutoShutDown, "Don't delete this file!!"))
-        return false;
-    //================
     // The core owns the helper until it exits; Qt remains responsive.
     QtConcurrent::run([this, action, AutoShutDown] {
         const QJsonObject response = backendClient->runRequestBlocking({

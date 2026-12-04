@@ -75,6 +75,7 @@ SOURCES += \
     presentation/Current_File_Progress.cpp \
     presentation/Finish_Action.cpp \
     presentation/files.cpp \
+    presentation/file_listing.cpp \
     presentation/Right-click_Menu.cpp \
     presentation/settings.cpp \
     presentation/table.cpp \

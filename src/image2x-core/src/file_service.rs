@@ -21,7 +21,9 @@ pub enum FileOperation {
     WriteMarker { path: String, message: String },
     DirectoryWritable { path: String },
     DirectoryEmpty { path: String },
+    DirectoryExists { path: String },
     ProgressFileCount { path: String },
+    ListDirectory { path: String },
     Trash { path: String },
     Persist { path: String, source: String },
     FinishAction { program: String, action: String },
@@ -80,6 +82,23 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
             };
             return Ok(json!({"empty": empty}));
         }
+        FileOperation::DirectoryExists { path } => {
+            let path = path.trim();
+            let path = if path.is_empty() { "." } else { path };
+            let exists = match fs::metadata(path) {
+                Ok(metadata) => metadata.is_dir(),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    false
+                }
+                Err(error) => return Err(error),
+            };
+            return Ok(json!({"exists": exists}));
+        }
         FileOperation::ProgressFileCount { path } => {
             let path = checked_path(path)?;
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -119,6 +138,9 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                 // The request owns this scan until it settles or the deadline expires.
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+        FileOperation::ListDirectory { path } => {
+            return Ok(json!({"names": crate::file_discovery::list_directory(path)?}));
         }
         FileOperation::Trash { path } => {
             let path = checked_path(path)?;

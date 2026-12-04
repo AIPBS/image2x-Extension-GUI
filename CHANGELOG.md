@@ -33,6 +33,7 @@
   coordination into the Rust backend.
 - Move resolution selection and progress counting into the Rust backend.
 - Move platform file handling and finish-action policy into the Rust backend.
+- Move directory enumeration and file monitoring into the Rust backend.
 
 ### Fixed
 - Keep progress updates and remaining-time estimates consistent across runs.

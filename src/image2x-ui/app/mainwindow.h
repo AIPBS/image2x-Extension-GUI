@@ -138,7 +138,6 @@ public:
     bool AddNew_video=false;//判断是否有新增文件-视频
     void Add_File_Folder(QString Full_Path);//添加文件or文件夹(判断一个路径是文件还是文件夹,然后处理判断类型添加到table和file list)
     void Add_File_Folder_IncludeSubFolder(QString Full_Path);//添加文件文件夹(扫描子文件夹
-    QStringList getFileNames_IncludeSubFolder(QString path);//读取文件列表, 包括文件夹
     int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool duplicate = false);//直接向file list和tableview添加文件
     bool file_isDirExist(QString SourceFile_fullPath);//判断文件夹是否存在
     void file_mkDir(QString SourceFile_fullPath);//创建文件夹
@@ -177,8 +176,6 @@ public:
     int Table_image_get_rowNum();
     int Table_gif_get_rowNum();
     int Table_video_get_rowNum();
-    //根据输入的table,返回成对的[完整路径]和[状态]:[fullpath]=status;
-    QMap<QString, QString> Table_Read_status_fullpath(QStandardItemModel *Table_model);
     //当前选中的rowNum
     int curRow_image = -1;
     int curRow_gif = -1;
@@ -187,8 +184,6 @@ public:
     int Table_Save_Current_Table_Filelist(QString Table_FileList_ini);//保存当前文件列表(包括table
 
     int Table_Read_Saved_Table_Filelist(QString Table_FileList_ini);//读取保存的文件列表
-
-    int Table_Save_Current_Table_Filelist_Watchdog(QString Table_FileList_ini);//保存文件列表的看门狗线程,确保文件成功保存
 
     bool Table_insert_finished=false;
     QMutex mutex_Table_insert_finished;//监管是否完成表格插入的bool值的mutex
@@ -1302,7 +1297,6 @@ signals:
     void Send_Table_video_CustRes_rowNumInt_HeightQString_WidthQString(int rowNum, QString height, QString width);
 
     void Send_Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_ini);
-    void Send_Table_Save_Current_Table_Filelist_Finished();
 
     void Send_SystemShutDown(int action);
 

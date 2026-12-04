@@ -361,28 +361,6 @@ int MainWindow::Table_video_get_rowNum()
     int rowNum = Table_model_video->rowCount();
     return rowNum;
 }
-/*
-从table读取状态和完整路径
-[fullpath]=status;
-*/
-QMap<QString, QString> MainWindow::Table_Read_status_fullpath(QStandardItemModel *Table_model)
-{
-    int rowNum = Table_model->rowCount();
-    QMap<QString, QString> Map_fullPath_status;
-    for (int i = 0; i < rowNum; i++)
-    {
-        QAbstractItemModel *modessl = Table_model;
-        QModelIndex indextemp_status = modessl->index(i, 1);
-        QVariant datatemp_status = modessl->data(indextemp_status);
-        QString status = datatemp_status.toString();
-        QModelIndex indextemp_fullpath = modessl->index(i, 2);
-        QVariant datatemp_fullpath = modessl->data(indextemp_fullpath);
-        QString fullpath = datatemp_fullpath.toString();
-        Map_fullPath_status[fullpath]=status;
-    }
-    return Map_fullPath_status;
-}
-
 //保存当前文件列表
 int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
 {
@@ -491,15 +469,6 @@ void MainWindow::on_pushButton_SaveFileList_clicked()
         ui->pushButton_SaveFileList->setEnabled(true);
         QMessageBox::warning(this, tr("Error"), tr("Unable to save the file list."));
     }
-}
-int MainWindow::Table_Save_Current_Table_Filelist_Watchdog(QString Table_FileList_ini)
-{
-    while(!QFile::exists(Table_FileList_ini))
-    {
-        Delay_msec_sleep(100);
-    }
-    emit Send_Table_Save_Current_Table_Filelist_Finished();
-    return 0;
 }
 int MainWindow::Table_Save_Current_Table_Filelist_Finished()
 {

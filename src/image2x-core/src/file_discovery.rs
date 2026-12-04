@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +46,46 @@ pub fn discover(request: &DiscoveryRequest) -> io::Result<Vec<DiscoveredFile>> {
 
 fn extensions(value: &str) -> HashSet<String> {
     value.split(':').map(str::to_lowercase).collect()
+}
+
+/// Lists visible writable entries after the directory contents stop changing.
+pub fn list_directory(path: &str) -> io::Result<Vec<String>> {
+    let path = if path.is_empty() { "." } else { path };
+    let mut previous = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(110);
+    loop {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "file name is not valid Unicode")
+            })?;
+            let metadata = match fs::metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if name.starts_with('.') || is_hidden(&metadata) {
+                continue;
+            }
+            if metadata.is_file() && !metadata.permissions().readonly() {
+                names.push(name);
+            }
+        }
+        names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        if names == previous {
+            return Ok(names);
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "directory contents did not settle",
+            ));
+        }
+        previous = names;
+        // This request owns the scan until it settles or its deadline expires.
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn visit(

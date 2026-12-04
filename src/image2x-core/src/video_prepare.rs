@@ -127,17 +127,20 @@ fn run_inner(
     if let Some(settings) = request.settings.as_ref().filter(|_| reuse_cache) {
         match fs::read(Path::new(config)) {
             Ok(bytes) => {
-                let map = qt_ini::parse(&bytes, true)
-                    .map_err(|error| format!("video configuration: {error}"))?;
-                if matches_config(&map, settings, segment) {
-                    cache = "matching_legacy_configuration";
-                    if segment {
-                        checkpoint = crate::video_orchestration::next(&SegmentRequest {
-                            path: config.into(), duration, segment_duration: request.segment_duration,
-                        })?;
+                match qt_ini::parse(&bytes, true) {
+                    Ok(map) if matches_config(&map, settings, segment) => {
+                        cache = "matching_legacy_configuration";
+                        if segment {
+                            match crate::video_orchestration::next(&SegmentRequest {
+                                path: config.into(), duration, segment_duration: request.segment_duration,
+                            }) {
+                                Ok(value) => checkpoint = value,
+                                Err(error) if error.starts_with("video checkpoint read:") => return Err(error),
+                                Err(_) => cache = "configuration_changed",
+                            }
+                        }
                     }
-                } else {
-                    cache = "configuration_changed";
+                    _ => cache = "configuration_changed",
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => cache = "missing",

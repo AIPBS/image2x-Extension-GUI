@@ -25,6 +25,40 @@ pub(super) fn copy_new(source: &Path, output: &Path) -> Result<(), String> {
 }
 
 impl Adapter<'_> {
+    pub(super) fn final_options(&self, clips: &[PathBuf]) -> Result<Vec<String>, String> {
+        let bitrate = if self.job.bitrate_kbps > 0 {
+            Some(format!("{}k", self.job.bitrate_kbps))
+        } else {
+            let first = clips.first().ok_or("no video clips to assemble")?;
+            let metadata = crate::video_media::probe(&path(first)?, self.deadline, self.cancel)?;
+            match metadata["video_bitrate"].as_str().filter(|value|
+                value.parse::<u64>().is_ok_and(|number| number > 0)) {
+                Some(value) => Some(value.to_owned()),
+                None => {
+                    let width = metadata["width"].as_i64().and_then(|value| i32::try_from(value).ok())
+                        .ok_or("video clip width unavailable")?;
+                    let height = metadata["height"].as_i64().and_then(|value| i32::try_from(value).ok())
+                        .ok_or("video clip height unavailable")?;
+                    let fps = metadata["avg_frame_rate"].as_str().unwrap_or("0.0").to_owned();
+                    let plan = crate::video_policy::run(&crate::video_policy::VideoPolicy::Bitrate {
+                        width, height, fps, interpolation_multiple: None,
+                    })?;
+                    plan["bitrate_kbps"].as_i64().filter(|value| *value > 0)
+                        .map(|value| format!("{value}k"))
+                }
+            }
+        };
+        let mut options = Vec::new();
+        if let Some(bitrate) = bitrate {
+            options.extend(["-b:v".to_owned(), bitrate]);
+        }
+        if self.audio.is_some() {
+            options.extend(self.job.audio_output_options.iter().cloned());
+        }
+        options.extend(self.job.output_options.iter().cloned());
+        Ok(options)
+    }
+
     pub(super) fn record_warning(&mut self, prepared: &Value) {
         if let Some(warning) = prepared["prepared"]["audio_warning"].as_str().filter(|value| !value.is_empty()) {
             if !self.audio_warning.is_empty() { self.audio_warning.push('\n'); }

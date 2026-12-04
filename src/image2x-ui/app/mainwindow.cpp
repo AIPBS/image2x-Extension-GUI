@@ -2138,8 +2138,9 @@ bool MainWindow::ValidateRuntimeDependencies()
             QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
             return false;
         }
-        if (!backendClient->hasCapability(QStringLiteral("video_upscale"))
-            || !backendClient->hasCapability(QStringLiteral("process_video_real"))
+        const QString capability = selected == 0 || selected == 3
+            ? QStringLiteral("video_upscale") : QStringLiteral("process_video_real");
+        if (!backendClient->hasCapability(capability)
             || !backendClient->runtimeAvailable(engine)
             || (selected != 8 && (!backendClient->hasModelRecords()
                                   || !backendClient->modelAvailable(model))))

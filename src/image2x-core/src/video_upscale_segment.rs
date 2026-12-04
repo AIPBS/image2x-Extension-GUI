@@ -134,6 +134,11 @@ impl Stages for Adapter<'_> {
         Ok(())
     }
 
+    fn retained_cache(&mut self, retained: &Path) -> Result<(), String> {
+        self.retained.push(path(retained)?);
+        Ok(())
+    }
+
     fn extract(&mut self, segment: &Segment, output: &Path) -> Result<(), String> {
         let prepared = self.prepare(segment)?;
         self.record_warning(&prepared);
@@ -236,7 +241,7 @@ impl Stages for Adapter<'_> {
             source: self.job.source.clone(), source_snapshot: Some(path(self.snapshot)?), dimensions: label, denoise: Some(self.job.denoise),
             input: crate::video_assembly::Input::Clips { clips: clips.iter().map(|p| path(p)).collect::<Result<_, _>>()? },
             audio_path: self.audio.clone(), denoise_level: self.job.denoise_level,
-            options: self.job.output_options.clone(), timeout_ms: self.job.timeout_ms,
+            options: self.final_options(clips)?, timeout_ms: self.job.timeout_ms,
             keep_cache: self.job.keep_cache, delete_original: self.job.delete_original,
             replace_original: self.job.replace_original, trash_original: self.job.trash_original,
             trash_replaced: self.job.trash_replaced, output_directory: self.job.output_directory.clone(),

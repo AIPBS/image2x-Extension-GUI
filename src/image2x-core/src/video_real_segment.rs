@@ -9,6 +9,8 @@ use crate::video_media::VideoMediaRequest;
 use crate::video_real_job::Request;
 use crate::video_real_copy::copy_frames;
 use crate::video_segment_scale::{RecoveryEvidence, Segment, Stages};
+mod files;
+use self::files::{names, text};
 pub(crate) struct Job<'a> {
     pub application: &'a Path,
     pub id: &'a str,
@@ -25,31 +27,6 @@ pub(crate) struct Job<'a> {
     pub deadline: Instant, pub prepared: &'a Value,
     pub width: u32, pub height: u32,
     pub fps: &'a str, pub requested_scale: u32, pub target: Option<(u32, u32)>,
-}
-fn text(path: &Path) -> Result<String, String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| "video path is not UTF-8".into())
-}
-fn names(folder: &Path) -> Result<Vec<OsString>, String> {
-    if !fs::symlink_metadata(folder).map_err(|e| format!("video frame folder: {e}"))?.file_type().is_dir() {
-        return Err("video frame folder is not an owned directory".into());
-    }
-    let mut result = Vec::new();
-    for entry in fs::read_dir(folder).map_err(|e| format!("video frame folder: {e}"))? {
-        let entry = entry.map_err(|e| format!("video frame folder: {e}"))?;
-        if entry.file_type().map_err(|e| e.to_string())?.is_file()
-            && entry.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
-        {
-            result.push(entry.file_name());
-        }
-    }
-    result.sort();
-    Ok(result)
-}
-fn ini_value<'a>(map: &'a crate::qt_ini::IniMap, key: &str) -> Result<&'a str, String> {
-    match map.get(key) {
-        Some(crate::qt_ini::IniValue::String(value)) => Ok(value),
-        _ => Err(format!("missing video checkpoint field: {key}")),
-    }
 }
 struct VideoStages<'a> {
     job: Job<'a>,
@@ -101,8 +78,20 @@ impl Stages for VideoStages<'_> {
         crate::video_real_identity::cache_identity(&self.job)
     }
     fn independent_cache(&mut self, original: &Path, checkpoint: &Path) -> Result<(), String> {
-        self.recovery_notice = Some(format!("Existing video cache retained at {}; new checkpoint at {}",
-            original.display(), checkpoint.display()));
+        let notice = format!("Existing video cache retained at {}; new checkpoint at {}",
+            original.display(), checkpoint.display());
+        self.recovery_notice = Some(match self.recovery_notice.take() {
+            Some(previous) => format!("{previous}\n{notice}"),
+            None => notice,
+        });
+        Ok(())
+    }
+    fn retained_cache(&mut self, retained: &Path) -> Result<(), String> {
+        let notice = format!("Incompatible video cache retained at {}", retained.display());
+        self.recovery_notice = Some(match self.recovery_notice.take() {
+            Some(previous) => format!("{previous}\n{notice}"),
+            None => notice,
+        });
         Ok(())
     }
     fn extract(&mut self, segment: &Segment, output: &Path) -> Result<(), String> {
@@ -243,10 +232,32 @@ impl Stages for VideoStages<'_> {
 }
 /// Copy compatible legacy state into an owned workspace before advancing it.
 pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
-    let duration = plan["duration_seconds"].as_i64().and_then(|n| i32::try_from(n).ok())
-        .filter(|n| *n > 0).ok_or("video duration is unavailable for segmentation")?;
+    let mut retained = Vec::new();
+    run_inner(job, plan, &mut retained).map_err(|error| {
+        let paths = retained.iter().map(|path| path.display().to_string())
+            .filter(|path| !error.contains(path.as_str())).collect::<Vec<_>>();
+        if paths.is_empty() { error } else {
+            format!("{error}; video caches retained at {}", paths.join(", "))
+        }
+    })
+}
+
+fn run_inner(job: Job<'_>, plan: &Value, retained: &mut Vec<PathBuf>) -> Result<Value, String> {
     let artifacts = &job.prepared["prepared"];
     let input = artifacts["input_path"].as_str().ok_or("prepared video is unavailable")?.to_owned();
+    let metadata = crate::video_media::run_scoped(&VideoMediaRequest::Probe {
+        input_path: input.clone(), timeout_ms: job.request.timeout_ms,
+    }, job.deadline, job.cancellation)?;
+    let frames = metadata["frame_count"].as_str().and_then(|value| value.parse::<u128>().ok())
+        .filter(|count| *count > 0).ok_or("prepared video frame count is unavailable")?;
+    let (numerator, denominator) = job.fps.split_once('/').ok_or("invalid video frame rate")?;
+    let numerator = numerator.parse::<u128>().map_err(|_| "invalid video frame rate")?;
+    let denominator = denominator.parse::<u128>().map_err(|_| "invalid video frame rate")?;
+    if numerator == 0 || denominator == 0 { return Err("invalid video frame rate".into()); }
+    let duration = frames.checked_mul(denominator).ok_or("video duration overflow")?
+        .div_ceil(numerator);
+    let duration = i32::try_from(duration).map_err(|_| "video duration is too large")?;
+    if duration <= 0 { return Err("video duration is unavailable for segmentation".into()); }
     let digits = artifacts["digits"].as_u64().and_then(|n| u32::try_from(n).ok())
         .ok_or("video frame digits are unavailable")?;
     let audio = artifacts["audio_path"].as_str().map(str::to_owned);
@@ -264,7 +275,8 @@ pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
         split_frames: PathBuf::from(plan["names"]["split"].as_str().ok_or("legacy video frames missing")?),
         scaled_frames: PathBuf::from(plan["names"]["scaled"].as_str().ok_or("legacy scaled frames missing")?),
     };
-    let segment_request = crate::video_alternate_cache::select(&original, &crate::video_real_identity::cache_identity(&job)?)?;
+    let segment_request = crate::video_alternate_cache::select(
+        &original, &crate::video_real_identity::cache_identity(&job)?, retained)?;
     let config = PathBuf::from(&segment_request.config.path);
     let mut reservation = crate::video_real_reserve::Lease::acquire(&config)?;
     let split = segment_request.split_frames.clone();
@@ -281,8 +293,9 @@ pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
     let cache_proven = plan["cache"].as_str() == Some("matching_legacy_configuration")
         && fs::symlink_metadata(old_config).ok().is_some_and(|m|
             m.file_type().is_file() && m.modified().is_ok_and(|time| time >= source_time))
-        && plan["checkpoint"]["last_clip"].as_i64().and_then(|n| i32::try_from(n).ok())
-            .is_some_and(|last| crate::video_real_legacy::clips_reusable(old_config, job.source, source_time, last));
+        // Legacy checkpoints do not record model or encoding options, so
+        // completed clips cannot establish the currently selected settings.
+        && plan["checkpoint"]["last_clip"].as_i64() == Some(-1);
     let mut legacy_unproven = None;
     if cache_proven && !existing {
         let checkpoint = &plan["checkpoint"];
@@ -292,6 +305,9 @@ pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
         let old_split = Path::new(plan["names"]["split"].as_str().ok_or("legacy video frames missing")?);
         let old_scaled = Path::new(plan["names"]["scaled"].as_str().ok_or("legacy scaled frames missing")?);
         if stage == "scale" || stage == "assemble" {
+            if stage == "assemble" {
+                legacy_unproven = Some("legacy scaled frames have no model identity".into());
+            }
             let originals = if old_split.exists() {
                 match names(old_split) {
                     Ok(names) => names,
@@ -302,6 +318,9 @@ pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
                 if fs::metadata(old_split.join(name)).and_then(|m| m.modified()).map_err(|e| e.to_string())? < source_time {
                     legacy_unproven = Some("legacy video frame predates the source".to_owned());
                 }
+                if crate::video_real_legacy::frame_scale(&old_split.join(name), job.width, job.height)? != Some(1) {
+                    legacy_unproven = Some("legacy intermediate frames have no model identity".into());
+                }
             }
             copy_frames(old_split, &split, &originals, job.cancellation, job.deadline)?;
             if old_scaled.is_dir() {
@@ -309,26 +328,15 @@ pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
                     Ok(names) => names,
                     Err(error) => { legacy_unproven = Some(format!("legacy scaled folder is unproven: {error}")); Vec::new() }
                 };
+                if !scaled_names.is_empty() {
+                    legacy_unproven = Some("legacy scaled frames have no model identity".into());
+                }
                 for name in &scaled_names {
                     if fs::metadata(old_scaled.join(name)).and_then(|m| m.modified()).map_err(|e| e.to_string())? < source_time {
                         legacy_unproven = Some("legacy scaled frame predates the source".to_owned());
                     }
                 }
                 copy_frames(old_scaled, &scaled, &scaled_names, job.cancellation, job.deadline)?;
-            }
-        }
-        if last >= 0 {
-            let map = crate::qt_ini::parse(&fs::read(old_config).map_err(|e| e.to_string())?, true)
-                .map_err(|e| format!("legacy video configuration: {e}"))?;
-            let old_clips = fs::canonicalize(ini_value(&map, "VideoConfiguration/VideoClipsFolderPath")?)
-                .map_err(|e| format!("legacy video clips: {e}"))?;
-            let source_parent = job.source.parent().ok_or("video source directory missing")?;
-            if old_clips.parent() != Some(source_parent) {
-                return Err("legacy video clip ownership is unconfirmed; cache retained".into());
-            }
-            for number in 0..=last {
-                let name = OsString::from(format!("{number}.mp4"));
-                copy_frames(&old_clips, &clips, std::slice::from_ref(&name), job.cancellation, job.deadline)?;
             }
         }
         let progress = crate::video_progress::Progress {
@@ -350,7 +358,12 @@ pub(crate) fn run(job: Job<'_>, plan: &Value) -> Result<Value, String> {
         legacy_unproven, retain_recovery: false, recovery_notice: old_config.exists().then(|| format!(
             "Legacy video cache retained at {}", old_config.display())),
     };
+    for path in retained.iter() { stages.retained_cache(path)?; }
     if let Err(error) = crate::video_segment_scale::run(application, &segment_request, deadline, cancellation, &mut stages) {
+        let error = match &stages.recovery_notice {
+            Some(notice) => format!("{error}; {notice}"),
+            None => error,
+        };
         return Err(crate::video_real_identity::retain_failed(error, &config, old_config,
             stages.job.source, stages.job.source_stamp, stages.job.source_digest.is_some(), &mut reservation));
     }

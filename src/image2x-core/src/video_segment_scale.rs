@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::frame_cancel::Cancellation;
-use crate::qt_ini::{self, IniMap, IniValue};
+use crate::qt_ini::{self, IniMap};
 use crate::video_orchestration::{self, SegmentRequest};
 use crate::video_progress::{self, Progress, SegmentAdvance, VideoConfig};
 use crate::video_scale::{self, Device, EngineRequest, EngineResult};
@@ -63,6 +63,8 @@ pub(crate) trait Stages {
     fn independent_identity(&mut self) -> Result<String, String>;
     /// Report the retained legacy cache and the independently owned checkpoint.
     fn independent_cache(&mut self, original: &Path, checkpoint: &Path) -> Result<(), String>;
+    /// Report an incompatible independent cache without changing it.
+    fn retained_cache(&mut self, path: &Path) -> Result<(), String>;
     fn extract(&mut self, segment: &Segment, output: &Path) -> Result<(), String>;
     /// Stage all named frames in an owned workspace. On resume, scaled_cache is
     /// also supplied: recover partially moved frames without modifying either
@@ -86,22 +88,6 @@ pub(crate) trait Stages {
     fn assemble_clip(&mut self, segment: &Segment, frames: &Path, clip: &Path) -> Result<(), String>;
     fn assemble_final(&mut self, clips: &[PathBuf]) -> Result<(), String>;
 }
-fn value<'a>(map: &'a IniMap, key: &str) -> Result<&'a str, String> {
-    match map.get(key) {
-        Some(IniValue::String(value)) => Ok(value),
-        _ => Err(format!("missing or invalid video configuration: {key}")),
-    }
-}
-fn integer(map: &IniMap, key: &str) -> Result<i32, String> {
-    value(map, key)?.parse().map_err(|_| format!("invalid video configuration: {key}"))
-}
-fn boolean(map: &IniMap, key: &str) -> Result<bool, String> {
-    match value(map, key)? {
-        "true" | "1" => Ok(true),
-        "false" | "0" | "" => Ok(false),
-        _ => Err(format!("invalid video configuration: {key}")),
-    }
-}
 fn configuration(request: &Request, stages: &mut dyn Stages) -> Result<Option<PathBuf>, String> {
     let path = Path::new(&request.config.path);
     match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -118,24 +104,18 @@ fn configuration(request: &Request, stages: &mut dyn Stages) -> Result<Option<Pa
         Err(e) => return Err(format!("reserve video checkpoint: {e}")),
     }
     let bytes = fs::read(path).map_err(|e| format!("video checkpoint: {e}"))?;
-    let map = qt_ini::parse(&bytes, true).map_err(|e| format!("video checkpoint: {e}"))?;
-    let config = &request.config;
-    let custom = boolean(&map, "VideoConfiguration/CustRes_isEnabled")?;
-    if value(&map, "VideoConfiguration/EngineName")? != config.engine
-        || !boolean(&map, "VideoConfiguration/isProcessBySegment")?
-        || custom != config.custom_enabled
-        || integer(&map, "VideoConfiguration/DenoiseLevel")? != config.denoise_level
-        || (!custom && integer(&map, "VideoConfiguration/ScaleRatio")? != config.scale_ratio)
-        || (custom && (integer(&map, "VideoConfiguration/CustRes_height")? != config.custom_height
-            || integer(&map, "VideoConfiguration/CustRes_width")? != config.custom_width))
-        || boolean(&map, "VideoConfiguration/isVideoFrameInterpolationEnabled")? != config.interpolation
-        || (config.interpolation && integer(&map, "VideoConfiguration/MultipleOfFPS")? != config.fps_multiple)
-    {
+    let map = match qt_ini::parse(&bytes, true) {
+        Ok(map) => map,
+        Err(_) => return Ok(None),
+    };
+    if !crate::video_segment_config::matches(&map, &request.config).unwrap_or(false) {
         return Ok(None);
     }
     if !stages.validate_resume(&map)? { return Ok(None); }
-    let clips = value(&map, "VideoConfiguration/VideoClipsFolderPath")?;
-    if clips.is_empty() { return Err("video checkpoint clip directory is empty".into()); }
+    let clips = match crate::video_segment_config::clips(&map) {
+        Ok(clips) => clips,
+        Err(_) => return Ok(None),
+    };
     Ok(Some(PathBuf::from(clips)))
 }
 fn frames(directory: &Path, nested_scaled: Option<&Path>, allow_empty: bool) -> Result<Vec<OsString>, String> {
@@ -243,7 +223,16 @@ pub(crate) fn run(
     let lease = CheckpointLease::acquire(Path::new(&request.config.path))?;
     let original_clips = configuration(request, stages)?;
     let alternate = if original_clips.is_none() {
-        Some(crate::video_alternate_cache::select(request, &stages.independent_identity()?)?)
+        let mut retained = Vec::new();
+        let selected = crate::video_alternate_cache::select(request, &stages.independent_identity()?, &mut retained)
+            .map_err(|error| {
+                if retained.is_empty() { error } else {
+                    format!("{error}; video caches retained at {}",
+                        retained.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "))
+                }
+            })?;
+        for path in retained { stages.retained_cache(&path)?; }
+        Some(selected)
     } else {
         None
     };

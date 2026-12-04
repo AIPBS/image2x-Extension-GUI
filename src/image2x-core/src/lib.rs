@@ -120,6 +120,7 @@ mod video_upscale_segment;
 mod video_recovery;
 mod video_scale;
 mod video_segment_scale;
+mod video_segment_config;
 mod video_workflow;
 mod waifu2x_plan;
 mod waifu2x_image;

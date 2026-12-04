@@ -174,12 +174,32 @@ int MainWindow::Video_RealNCNN(int row)
         emit Send_TextBrowser_NewMessage(tr("Video recovery data retained at: ") + recoveryWorkspace);
     const QString recoveryNotice = data.value("recovery_notice").toString();
     if (!recoveryNotice.isEmpty()) emit Send_TextBrowser_NewMessage(recoveryNotice);
+    const QString recovery = data.value("recovery").toString();
+    if (!recovery.isEmpty()) emit Send_TextBrowser_NewMessage(tr("Video recovery path reported: ") + recovery);
+    for (const QJsonValue &value : data.value("previous_outputs").toArray()) {
+        if (value.isString() && !value.toString().isEmpty())
+            emit Send_TextBrowser_NewMessage(tr("Previous output path reported: ") + value.toString());
+    }
     const QString status = data.value("status").toString();
     const QString output = data.value("output_path").toString();
-    if (!response.value("ok").toBool() || response.value("event").toString() != "video_real_result"
+    QString diagnostic = data.value("message").toString();
+    if (diagnostic.isEmpty()) diagnostic = data.value("diagnostic").toString();
+    if (response.value("id").toString() != id) {
+        if (diagnostic.isEmpty()) diagnostic = tr("The backend did not return a terminal result.");
+        fail(tr("Video outcome and cleanup could not be confirmed: ") + diagnostic);
+        return 0;
+    }
+    if (!response.value("ok").toBool()) {
+        if (diagnostic.isEmpty()) diagnostic = tr("Video processing failed.");
+        if (accepted)
+            emit Send_TextBrowser_NewMessage(tr("Stop was accepted; see the diagnostic for cleanup and retained data."));
+        fail(diagnostic, stopped && accepted);
+        return 0;
+    }
+    if (response.value("event").toString() != "video_real_result"
         || accepted || (status != "Finished" && status != "Finished, original file deleted")
         || output.isEmpty() || !QFileInfo(output).isFile()) {
-        fail(data.value("message").toString(tr("Video processing failed.")), stopped && accepted);
+        fail(tr("The video outcome could not be confirmed; inspect the output before retrying."));
         return 0;
     }
     emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(row, status);

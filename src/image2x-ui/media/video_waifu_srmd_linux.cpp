@@ -73,6 +73,13 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"video_bitrate_kbps", ui->spinBox_bitrate_vid_2mp4->value()},
         {"audio_bitrate_kbps", ui->spinBox_bitrate_audio_2mp4->value()},
         {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_ExCommand_2mp4->text().trimmed()))}};
+    QStringList audioOptions;
+    if (ui->groupBox_video_settings->isChecked()) {
+        const QString codec = ui->lineEdit_encoder_audio->text().trimmed();
+        if (!codec.isEmpty()) audioOptions.append(QProcess::splitCommand(QStringLiteral("-c:a ") + codec));
+        if (ui->spinBox_bitrate_audio->value() > 0)
+            audioOptions << QStringLiteral("-b:a") << QStringLiteral("%1k").arg(ui->spinBox_bitrate_audio->value());
+    }
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
     const QJsonObject request{
@@ -88,7 +95,8 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"retry_count", qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)}, {"timeout_ms", timeout},
         {"bitrate_kbps", ui->groupBox_video_settings->isChecked() ? ui->spinBox_bitrate_vid->value() : 0},
         {"aspect", aspect}, {"conversion", conversion},
-        {"output_options", QJsonArray::fromStringList(QProcess::splitCommand(video_ReadSettings_OutputVid(source)))},
+        {"output_options", QJsonArray::fromStringList(QProcess::splitCommand(video_ReadSettings_OutputVid(QString())))},
+        {"audio_output_options", QJsonArray::fromStringList(audioOptions)},
         {"denoise_level", ui->checkBox_AudioDenoise->isChecked()
             ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
         {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},

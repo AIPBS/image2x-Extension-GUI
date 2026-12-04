@@ -37,6 +37,8 @@ pub struct Request {
     pub aspect: String,
     pub conversion: crate::video_prepare_media::Conversion,
     pub output_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_output_options: Vec<String>,
     pub denoise_level: Option<f64>,
     pub keep_cache: bool,
     pub delete_original: bool,
@@ -305,6 +307,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
         let mut options: Vec<String> = policy["options"].as_array().ok_or("video output options unavailable")?
             .iter().map(|v| v.as_str().map(str::to_owned).ok_or("invalid video output option"))
             .collect::<Result<_, _>>()?;
+        if audio.is_some() { options.extend(job.audio_output_options.iter().cloned()); }
         options.extend(job.output_options.iter().cloned());
         let label = custom.map(|(w, h)| format!("{w}x{h}"))
             .unwrap_or_else(|| format!("{}x", job.scale));

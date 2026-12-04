@@ -1,29 +1,7 @@
-//! Non-destructive checks before adopting completed legacy video clips.
+//! Non-destructive checks for legacy video frames.
 
 use std::path::Path;
-use std::time::SystemTime;
 use std::io::Read;
-
-pub(crate) fn clips_reusable(config: &Path, source: &Path, source_time: SystemTime, last: i32) -> bool {
-    if last < 0 { return true; }
-    let Some(parent) = source.parent() else { return false; };
-    let Ok(bytes) = std::fs::read(config) else { return false; };
-    let Ok(map) = crate::qt_ini::parse(&bytes, true) else { return false; };
-    let Some(crate::qt_ini::IniValue::String(path)) = map.get("VideoConfiguration/VideoClipsFolderPath") else {
-        return false;
-    };
-    let path = Path::new(path);
-    if !std::fs::symlink_metadata(path).ok().is_some_and(|m| m.file_type().is_dir()) {
-        return false;
-    }
-    let Ok(path) = std::fs::canonicalize(path) else { return false; };
-    if path.parent() != Some(parent) { return false; }
-    (0..=last).all(|number| {
-        std::fs::symlink_metadata(path.join(format!("{number}.mp4"))).ok().is_some_and(|metadata|
-            metadata.file_type().is_file() && metadata.len() > 0
-                && metadata.modified().is_ok_and(|time| time >= source_time))
-    })
-}
 
 pub(crate) fn frame_scale(path: &Path, width: u32, height: u32) -> Result<Option<u32>, String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("video recovery frame: {e}"))?;

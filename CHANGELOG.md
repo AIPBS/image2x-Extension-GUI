@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Preserve segmented video timing and report retained recovery caches.
 - Move Linux video upscaling workflows into the Rust backend.
 - Move Linux GIF and APNG processing workflows into the Rust backend.
 - Route still-image Force Retry through the Rust processing jobs.

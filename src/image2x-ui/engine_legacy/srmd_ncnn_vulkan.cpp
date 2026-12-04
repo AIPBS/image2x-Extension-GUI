@@ -23,6 +23,10 @@
 #endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QUuid>
 
 int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
@@ -53,6 +57,87 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
+#ifdef PLATFORM_LINUX
+    QTemporaryDir staging(QFileInfo(SourceFile_fullPath_Original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
+    if (!staging.isValid()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
+        return 0;
+    }
+    const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
+        : QJsonValue(QJsonValue::Null);
+    const QString scaleLabel = resolution.status == ResolutionLookup::Status::Found
+        ? resolution.record.value("width") + "x" + resolution.record.value("height")
+        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const bool multiGpu = ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
+    const QString gpu = ui->comboBox_GPUID_srmd->currentText();
+    const QString format = ui->comboBox_ImageSaveFormat->currentText();
+    QJsonValue sourceAlpha(QJsonValue::Null);
+    if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
+        const QImage image(SourceFile_fullPath_Original);
+        if (!image.isNull()) sourceAlpha = image.hasAlphaChannel();
+    }
+    const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject request{
+        {"type", "srmd_image"}, {"id", requestId},
+        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
+        {"denoise", DenoiseLevel}, {"tta", ui->checkBox_TTA_srmd->isChecked()},
+        {"multi_gpu", multiGpu},
+        {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"tile", ui->spinBox_TileSize_srmd->value()}, {"timeout_ms", 120000},
+        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
+        {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_label", scaleLabel},
+        {"source_has_alpha", sourceAlpha}
+    };
+    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
+        [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
+            if (!multiGpu) return;
+            const QJsonObject polled = backendClient->runRequestBlocking({
+                {"type", "srmd_gpu_poll"}, {"id", "srmd-gpu-poll"}, {"target_id", jobId}
+            }, 1000);
+            if (!polled.value("ok").toBool() || polled.value("event").toString() != "srmd_gpu_poll") return;
+            const QJsonObject data = polled.value("data").toObject();
+            const QJsonValue stageValue = data.value("stage");
+            const QJsonValue generationValue = data.value("generation");
+            const int stage = stageValue.toInt(-1);
+            const double generation = generationValue.toDouble(-1);
+            if (!stageValue.isDouble() || stage < 0 || double(stage) != stageValue.toDouble()
+                || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
+                || double(qint64(generation)) != generation) return;
+            const qint64 key = qint64(generation);
+            if (!allocations.contains(key)) allocations.insert(key, SrmdNcnnVulkan_MultiGPU());
+            const auto selected = allocations.value(key);
+            backendClient->runRequestBlocking({
+                {"type", "srmd_gpu_supply"}, {"id", "srmd-gpu-supply"}, {"target_id", jobId},
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
+                {"tile", selected.value("TileSize")}
+            }, 1000);
+        });
+    const QJsonObject data = response.value("data").toObject();
+    if (response.value("id").toString() != requestId || !data.value("cleanup_confirmed").toBool()) {
+        staging.setAutoRemove(false);
+        qWarning().noquote() << "[image2x] unconfirmed image cleanup; staging retained:" << staging.path();
+    }
+    if (response.value("id").toString() != requestId || !response.value("ok").toBool()
+        || response.value("event").toString() != "srmd_image_result" || !data.value("succeeded").toBool()) {
+        QString diagnostic = data.value("diagnostic").toString();
+        if (diagnostic.isEmpty()) diagnostic = data.value("message").toString();
+        Image_ProcessingFailed(rowNum, tr("Unable to scale the picture: ") + diagnostic);
+        return 0;
+    }
+    if (data.value("alpha_reprocessed").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+    OutPutPath_Final = data.value("output_path").toString();
+    if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
+        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
+        return 0;
+    }
+#else
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
     if (SourceFile_fullPath.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
@@ -117,16 +202,68 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     QString file_path = file_getFolderPath(fileinfo);
     QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
     //============================== 放大 =======================================
-    QString Waifu2x_folder_path = backendClient->runtimeDirectory(
-        QStringLiteral("srmd-ncnn-vulkan"));
-    QString program = backendClient->runtimeExecutable(
-        QStringLiteral("srmd-ncnn-vulkan"));
-    //==========
-    QMap<QString,int> result_map = Calculate_ScaleRatio_SrmdNcnnVulkan(ScaleRatio);
-    int ScaleRatio_tmp=result_map["ScaleRatio_tmp"];
-    int Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
-    //======
     QList<BackendImageStage> stages;
+    int ScaleRatio_tmp = 0;
+    QString planningError;
+#ifdef PLATFORM_LINUX
+    const bool multiGpu = ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
+    const QString selectedGpu = ui->comboBox_GPUID_srmd->currentText();
+    QJsonArray devices{QJsonObject{
+        {QStringLiteral("gpu"), selectedGpu == QStringLiteral("auto") ? QJsonValue() : QJsonValue(selectedGpu)},
+        {QStringLiteral("tile"), ui->spinBox_TileSize_srmd->value()}
+    }};
+    QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("plan_srmd_image")},
+        {QStringLiteral("id"), QStringLiteral("srmd-image-plan")},
+        {QStringLiteral("input_path"), SourceFile_fullPath},
+        {QStringLiteral("directory"), file_path},
+        {QStringLiteral("base_name"), file_name},
+        {QStringLiteral("extension"), file_ext},
+        {QStringLiteral("scale"), ScaleRatio},
+        {QStringLiteral("denoise"), DenoiseLevel},
+        {QStringLiteral("model_path"), resolveEngineDirectory(Current_Path, "srmd-ncnn-vulkan") + "/models-srmd"},
+        {QStringLiteral("tta"), ui->checkBox_TTA_srmd->isChecked()},
+        {QStringLiteral("devices"), devices}
+    };
+    auto getPlan = [&]() {
+        const QJsonObject response = backendClient->runRequestBlocking(request, 5000);
+        if (!response.value(QStringLiteral("ok")).toBool()
+            || response.value(QStringLiteral("event")).toString() != QStringLiteral("srmd_image_plan")) {
+            planningError = response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
+            if (planningError.isEmpty())
+                planningError = QStringLiteral("Rust backend did not provide an SRMD image plan.");
+            return QJsonObject();
+        }
+        return response.value(QStringLiteral("data")).toObject();
+    };
+    QJsonObject plan = getPlan();
+    if (planningError.isEmpty()) {
+        ScaleRatio_tmp = plan.value(QStringLiteral("scale")).toInt();
+        for (const QJsonValue &value : plan.value(QStringLiteral("stages")).toArray()) {
+            const QJsonObject stage = value.toObject();
+            const QString input = stage.value(QStringLiteral("input_path")).toString();
+            const QString output = stage.value(QStringLiteral("output_path")).toString();
+            const QJsonValue args = stage.value(QStringLiteral("args"));
+            QStringList arguments;
+            bool valid = !input.isEmpty() && !output.isEmpty() && args.isArray();
+            for (const QJsonValue &argument : args.toArray()) {
+                if (!argument.isString()) valid = false;
+                arguments.append(argument.toString());
+            }
+            if (!valid) {
+                planningError = QStringLiteral("Rust backend returned an invalid SRMD image plan.");
+                break;
+            }
+            stages.append(BackendImageStage{input, output, arguments});
+        }
+        if (stages.isEmpty() || ScaleRatio_tmp < 2)
+            planningError = QStringLiteral("Rust backend returned an invalid SRMD image plan.");
+    }
+#else
+    QString program = backendClient->runtimeExecutable(QStringLiteral("srmd-ncnn-vulkan"));
+    QMap<QString,int> result_map = Calculate_ScaleRatio_SrmdNcnnVulkan(ScaleRatio);
+    ScaleRatio_tmp = result_map["ScaleRatio_tmp"];
+    int Initial_ScaleRatio = result_map["Initial_ScaleRatio"];
     QString inputPath = SourceFile_fullPath;
     int denoiseLevel = DenoiseLevel;
     for(int i=Initial_ScaleRatio; i<=ScaleRatio_tmp; i*=Initial_ScaleRatio)
@@ -143,9 +280,19 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
         inputPath = outputPath;
         denoiseLevel = -1;
     }
-    const BackendProcessResult result = backendClient->runImageStagesBlocking(
-        QStringLiteral("srmd-ncnn-vulkan"), modelRecord, stages, 120000,
-        ui->spinBox_retry->value() + ForceRetryCount - 1);
+#endif
+    BackendProcessResult result;
+    if (planningError.isEmpty())
+        result = backendClient->runImageStagesBlocking(
+            QStringLiteral("srmd-ncnn-vulkan"), modelRecord, stages, 120000,
+            ui->spinBox_retry->value() + ForceRetryCount - 1
+#ifdef PLATFORM_LINUX
+            , QJsonObject(), 0, multiGpu ? std::function<QMap<QString, QString>()>(
+                [this] { return SrmdNcnnVulkan_MultiGPU(); }) : std::function<QMap<QString, QString>()>()
+#endif
+            );
+    else
+        result.diagnostic = planningError;
     QString OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
     if (!result.succeeded() || !QFile::exists(OutputPath_tmp))
     {
@@ -161,6 +308,25 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     }
     OutPutPath_Final = OutputPath_tmp;
     //============================ 调整大小 ====================================================
+#ifdef PLATFORM_LINUX
+    const QJsonObject resizeResponse = ImageRequest::run(backendClient, {
+        {"action", "still_resize_plan"}, {"input_path", SourceFile_fullPath},
+        {"requested_scale", ScaleRatio}, {"actual_scale", ScaleRatio_tmp},
+        {"custom", CustRes_isEnabled}, {"width", CustRes_width}, {"height", CustRes_height}
+    }, [this] { return waifu2x_STOP || QProcess_stop; });
+    const QJsonObject resizePlan = resizeResponse.value("data").toObject();
+    if (!resizeResponse.value("ok").toBool()
+        || resizeResponse.value("event").toString() != QStringLiteral("image_media_result")
+        || !resizePlan.value("resize").isBool()
+        || !resizePlan.value("width").isDouble() || !resizePlan.value("height").isDouble()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to plan image resize: ") + resizePlan.value("message").toString());
+        return 0;
+    }
+    if (resizePlan.value("resize").toBool())
+    {
+        const int New_height = resizePlan.value("height").toInt();
+        const int New_width = resizePlan.value("width").toInt();
+#else
     if(ScaleRatio_tmp != ScaleRatio||CustRes_isEnabled)
     {
         int New_height=0;
@@ -174,21 +340,18 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
         {
             const auto dimensions = Image_Gif_Read_Resolution(SourceFile_fullPath);
             if (!dimensions) {
-#ifdef PLATFORM_LINUX
-                Image_ProcessingFailed(rowNum, tr("Unable to read image dimensions."));
-#else
                 emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                 emit Send_progressbar_Add();
                 mutex_ThreadNumRunning.lock();
                 ThreadNumRunning--;
                 mutex_ThreadNumRunning.unlock();
-#endif
                 return 0;
             }
             const auto &res_map_OriginalFile = *dimensions;
             New_height = res_map_OriginalFile.value("height")*ScaleRatio;
             New_width = res_map_OriginalFile.value("width")*ScaleRatio;
         }
+#endif
         #ifdef PLATFORM_LINUX
         const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutputPath_tmp, OutPut_Path, New_width, New_height, Image_AspectMode());
 #else
@@ -244,28 +407,42 @@ QImage qimage_adj(OutputPath_tmp);
         return 0;
     }
     //================== 检查是否丢失了透明通道 =====================
-    if(ReProcess_MissingAlphaChannel==false)
+#ifdef PLATFORM_LINUX
+    const QJsonObject retryResponse = ImageRequest::run(backendClient, {
+        {"action", "still_alpha_retry"}, {"original_path", SourceFile_fullPath_Original},
+        {"output_path", OutPutPath_Final}, {"enabled", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"reprocessing", ReProcess_MissingAlphaChannel}
+    }, [this] { return waifu2x_STOP || QProcess_stop; });
+    const QJsonObject retryPlan = retryResponse.value("data").toObject();
+    if (!retryResponse.value("ok").toBool()
+        || retryResponse.value("event").toString() != QStringLiteral("image_media_result")
+        || !retryPlan.value("retry").isBool()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency: ") + retryPlan.value("message").toString());
+        return 0;
+    }
+    if (retryPlan.value("retry").toBool())
     {
-        #ifdef PLATFORM_LINUX
-        const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
-            ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
-            : std::optional<bool>(false);
-        if (!alphaLost) {
-            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+        if (!QFile::remove(OutPutPath_Final)) {
+            Image_ProcessingFailed(rowNum, tr("Unable to remove the image before retrying."));
             return 0;
         }
-        if (*alphaLost && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+        return SRMD_NCNN_Vulkan_Image(rowNum,true);
+    }
 #else
+    if(ReProcess_MissingAlphaChannel==false)
+    {
 QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);
         if(QImage_source.hasAlphaChannel()==true && QImage_Final.hasAlphaChannel()==false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#endif
         {
             QFile::remove(OutPutPath_Final);
             emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
             return SRMD_NCNN_Vulkan_Image(rowNum,true);
         }
     }
+#endif
+#endif
     //============================= 删除原文件 &  & 更新table status ============================
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {

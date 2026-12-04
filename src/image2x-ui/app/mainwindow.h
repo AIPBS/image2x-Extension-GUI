@@ -138,13 +138,13 @@ public:
     //=================================  File 文件 =================================
     void dragEnterEvent(QDragEnterEvent *event);//拖放文件event
     void dropEvent(QDropEvent *event);
-    void Read_urls(QList<QUrl> urls);
     void Read_Input_paths_BrowserFile(QStringList Input_path_List);
+    void startInputDiscovery(const QStringList &paths, bool recursive);
+    QFuture<QJsonObject> inputDiscoveryFuture;
+    std::atomic_bool inputDiscoveryStop{false};
     bool AddNew_gif=false;//判断是否有新增文件-gif
     bool AddNew_image=false;//判断是否有新增文件-图片
     bool AddNew_video=false;//判断是否有新增文件-视频
-    bool Add_File_Folder(QString Full_Path);//添加文件or文件夹(判断一个路径是文件还是文件夹,然后处理判断类型添加到table和file list)
-    bool Add_File_Folder_IncludeSubFolder(QString Full_Path);//添加文件文件夹(扫描子文件夹
     int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool duplicate = false);//直接向file list和tableview添加文件
     bool file_isDirExist(QString SourceFile_fullPath);//判断文件夹是否存在
     void file_mkDir(QString SourceFile_fullPath);//创建文件夹

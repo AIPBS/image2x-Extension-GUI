@@ -56,9 +56,12 @@ int main(int argc, char *argv[])
     if (qEnvironmentVariableIsSet("IMAGE2X_AUTORUN_STILL_IMAGE"))
     {
         const auto runStillImage = [w] {
+            QObject::connect(w, &MainWindow::Send_Read_urls_finfished, w, [w, done = false](bool success) mutable {
+                if (!done && success)
+                    QMetaObject::invokeMethod(w, "on_pushButton_Start_clicked", Qt::QueuedConnection);
+                done = true;
+            });
             w->Read_Input_paths_BrowserFile({QStringLiteral("/tmp/manual-input.png")});
-            QMetaObject::invokeMethod(
-                w, "on_pushButton_Start_clicked", Qt::QueuedConnection);
         };
         if (w->backendClient->hasRuntimeRecords() && w->backendClient->hasModelRecords())
         {

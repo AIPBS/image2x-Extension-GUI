@@ -323,6 +323,9 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    inputDiscoveryStop.store(true);
+    // The discovery worker retains the backend until its bounded request completes.
+    inputDiscoveryFuture.waitForFinished();
     // The worker uses the backend until its bounded request returns.
     for (QFuture<int> &load : queueRestoreFutures) load.waitForFinished();
     finishStopRequested = true;
@@ -373,6 +376,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->ignore();
         return;
     }
+    inputDiscoveryStop.store(true);
     finishStopRequested = true;
     if (finishCountdownFuture.isRunning())
     {
@@ -1240,7 +1244,7 @@ void MainWindow::on_pushButton_BrowserFile_clicked()
     ui->label_DropFile->setText(tr("Adding files, please wait."));
     emit Send_TextBrowser_NewMessage(tr("Adding files, please wait."));
     //===================================================
-    QtConcurrent::run(this, &MainWindow::Read_Input_paths_BrowserFile, Input_path_List);
+    startInputDiscovery(Input_path_List, false);
 }
 
 void MainWindow::on_pushButton_BrowseOutputPath_clicked()
@@ -1263,22 +1267,7 @@ void MainWindow::on_pushButton_BrowseOutputPath_clicked()
 */
 void MainWindow::Read_Input_paths_BrowserFile(QStringList Input_path_List)
 {
-    Progressbar_MaxVal = Input_path_List.size();
-
-    emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-    bool success = true;
-    foreach(QString Input_path, Input_path_List)
-    {
-        Input_path=Input_path.trimmed();
-        if(QFile::exists(Input_path)==false)continue;
-        if (!Add_File_Folder(Input_path))
-        {
-            success = false;
-            break;
-        }
-        emit Send_progressbar_Add();
-    }
-    emit Send_Read_urls_finfished(success);
+    startInputDiscovery(Input_path_List, false);
 }
 /*
 打开wiki

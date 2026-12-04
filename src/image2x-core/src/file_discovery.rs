@@ -6,11 +6,15 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::frame_cancel::Cancellation;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 pub struct DiscoveryRequest {
+    #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
     pub recursive: bool,
     pub image_extensions: String,
     pub video_extensions: String,
@@ -26,22 +30,42 @@ pub struct DiscoveredFile {
     pub duplicate: bool,
 }
 
-pub fn discover(request: &DiscoveryRequest) -> io::Result<Vec<DiscoveredFile>> {
+#[derive(Debug, Serialize)]
+pub struct DiscoveryResult {
+    pub files: Vec<DiscoveredFile>,
+    pub skipped_non_utf8: usize,
+}
+
+pub(crate) fn discover(
+    request: &DiscoveryRequest,
+    cancellation: &Cancellation,
+) -> io::Result<DiscoveryResult> {
     let images = extensions(&request.image_extensions);
     let videos = extensions(&request.video_extensions);
     let mut files = Vec::new();
     let mut ancestors = HashSet::new();
     let mut seen: HashSet<String> = request.existing_paths.iter().cloned().collect();
-    visit(
-        Path::new(&request.path),
-        request.recursive,
-        (&images, &videos),
-        &mut ancestors,
-        &mut files,
-        &mut seen,
-        true,
-    )?;
-    Ok(files)
+    let mut skipped = 0;
+    let paths = if request.paths.is_empty() {
+        std::slice::from_ref(&request.path)
+    } else {
+        &request.paths
+    };
+    for path in paths {
+        visit(
+            Path::new(path),
+            request.recursive,
+            (&images, &videos),
+            &mut ancestors,
+            (&mut files, &mut seen),
+            (&mut skipped, cancellation),
+            true,
+        )?;
+    }
+    Ok(DiscoveryResult {
+        files,
+        skipped_non_utf8: skipped,
+    })
 }
 
 fn extensions(value: &str) -> HashSet<String> {
@@ -57,7 +81,8 @@ pub(crate) fn dimension_probe(path: &str, image_extensions: &str) -> &'static st
     let extension = Path::new(path)
         .extension()
         .unwrap_or_default()
-        .to_string_lossy()
+        .to_str()
+        .unwrap_or_default()
         .to_lowercase();
     if image_extension(&extension, &extensions(image_extensions)) {
         "image"
@@ -111,10 +136,16 @@ fn visit(
     recursive: bool,
     extensions: (&HashSet<String>, &HashSet<String>),
     ancestors: &mut HashSet<std::path::PathBuf>,
-    files: &mut Vec<DiscoveredFile>,
-    seen: &mut HashSet<String>,
+    tracking: (&mut Vec<DiscoveredFile>, &mut HashSet<String>),
+    state: (&mut usize, &Cancellation),
     root: bool,
 ) -> io::Result<()> {
+    if state.1.is_cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "file discovery cancelled",
+        ));
+    }
     let metadata = fs::metadata(path)?;
     if metadata.is_file() {
         if !root && metadata.permissions().readonly() {
@@ -123,7 +154,8 @@ fn visit(
         let ext = path
             .extension()
             .unwrap_or_default()
-            .to_string_lossy()
+            .to_str()
+            .unwrap_or_default()
             .to_lowercase();
         let kind = if ext == "gif" || ext == "apng" {
             "gif"
@@ -134,16 +166,21 @@ fn visit(
         } else {
             return Ok(());
         };
+        let Some(text) = path.to_str() else {
+            *state.0 += 1;
+            return Ok(());
+        };
         let name = path
             .file_name()
             .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let path = path.to_string_lossy().into_owned();
+            .to_str()
+            .unwrap_or_default()
+            .to_owned();
+        let path = text.to_owned();
         #[cfg(windows)]
         let path = if root { path } else { path.replace('\\', "/") };
-        let duplicate = !seen.insert(path.clone());
-        files.push(DiscoveredFile {
+        let duplicate = !tracking.1.insert(path.clone());
+        tracking.0.push(DiscoveredFile {
             name,
             path,
             kind,
@@ -154,16 +191,35 @@ fn visit(
         if !ancestors.insert(canonical.clone()) {
             return Ok(());
         }
-        let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(path)? {
+            if state.1.is_cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "file discovery cancelled",
+                ));
+            }
+            entries.push(entry?);
+        }
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
+            if state.1.is_cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "file discovery cancelled",
+                ));
+            }
+            let entry_name = entry.file_name();
+            if entry_name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
             let entry_path = entry.path();
             let entry_metadata = match fs::metadata(&entry_path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            if entry.file_name().to_string_lossy().starts_with('.') || is_hidden(&entry_metadata) {
+            if is_hidden(&entry_metadata) {
                 continue;
             }
             if entry_metadata.is_file() && entry_metadata.permissions().readonly() {
@@ -179,8 +235,8 @@ fn visit(
                     recursive,
                     extensions,
                     ancestors,
-                    files,
-                    seen,
+                    (&mut *tracking.0, &mut *tracking.1),
+                    (&mut *state.0, state.1),
                     false,
                 )?;
             }

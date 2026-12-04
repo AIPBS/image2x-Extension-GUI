@@ -1,82 +1,130 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
+#include <QTimer>
+#include <QUuid>
+#include <chrono>
+#include <future>
 
-static QJsonObject discoverFiles(BackendClient *backend, const QString &path, bool recursive,
-                                 const QString &images, const QString &videos,
-                                 const QList<QStandardItemModel *> &models)
+void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
 {
-    if (!backend)
-        return {};
+    for (const QString &path : paths) {
+        if (path.isEmpty()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to scan files: the path is not a local file."));
+            emit Send_Read_urls_finfished(false);
+            return;
+        }
+    }
     QJsonArray existing;
-    for (const QStandardItemModel *model : models)
+    for (const QStandardItemModel *model : {Table_model_image, Table_model_gif, Table_model_video})
         for (int row = 0; row < model->rowCount(); ++row)
             existing.append(model->index(row, 2).data().toString());
-    return backend->runRequestBlocking({
+    const QJsonObject request {
         {QStringLiteral("type"), QStringLiteral("discover_files")},
-        {QStringLiteral("id"), QStringLiteral("discover-files")},
-        {QStringLiteral("path"), path},
+        {QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {QStringLiteral("paths"), QJsonArray::fromStringList(paths)},
         {QStringLiteral("recursive"), recursive},
-        {QStringLiteral("image_extensions"), images},
-        {QStringLiteral("video_extensions"), videos},
+        {QStringLiteral("image_extensions"), ui->Ext_image->text()},
+        {QStringLiteral("video_extensions"), ui->Ext_video->text()},
         {QStringLiteral("existing_paths"), existing}
-    }, 120000);
-}
-
-/*
-添加文件&文件夹
-*/
-bool MainWindow::Add_File_Folder(QString Full_Path)
-{
-    const QJsonObject response = discoverFiles(backendClient, Full_Path, false,
-                                                ui->Ext_image->text(), ui->Ext_video->text(),
-                                                {Table_model_image, Table_model_gif, Table_model_video});
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
-                                        + response.value(QStringLiteral("data")).toObject()
-                                              .value(QStringLiteral("message")).toString());
-        return false;
-    }
-    for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
-                                      .value(QStringLiteral("files")).toArray())
-    {
-        const QJsonObject file = value.toObject();
-        if (FileList_Add(file.value(QStringLiteral("name")).toString(),
-                     file.value(QStringLiteral("path")).toString(),
-                     file.value(QStringLiteral("kind")).toString(),
-                     file.value(QStringLiteral("duplicate")).toBool()) != 0)
-            return false;
-    }
-    return true;
-}
-/*
-添加文件&文件夹
-扫描子文件夹
-*/
-bool MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
-{
-    const QJsonObject response = discoverFiles(backendClient, Full_Path, true,
-                                                ui->Ext_image->text(), ui->Ext_video->text(),
-                                                {Table_model_image, Table_model_gif, Table_model_video});
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
-                                        + response.value(QStringLiteral("data")).toObject()
-                                              .value(QStringLiteral("message")).toString());
-        return false;
-    }
-    for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
-                                      .value(QStringLiteral("files")).toArray())
-    {
-        const QJsonObject file = value.toObject();
-        if (FileList_Add(file.value(QStringLiteral("name")).toString(),
-                     file.value(QStringLiteral("path")).toString(),
-                     file.value(QStringLiteral("kind")).toString(),
-                     file.value(QStringLiteral("duplicate")).toBool()) != 0)
-            return false;
-    }
-    return true;
+    };
+    Progressbar_MaxVal = paths.size();
+    inputDiscoveryStop.store(false);
+    emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
+    auto *watcher = new QFutureWatcher<QJsonObject>(this);
+    connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [this, watcher] {
+        const QJsonObject response = watcher->result();
+        watcher->deleteLater();
+        if (inputDiscoveryStop.load()) return;
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        bool success = response.value(QStringLiteral("ok")).toBool()
+            && response.value(QStringLiteral("event")).toString() == QStringLiteral("discover_files")
+            && data.value(QStringLiteral("files")).isArray();
+        if (!success) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
+                + data.value(QStringLiteral("message")).toString());
+            emit Send_Read_urls_finfished(false);
+            return;
+        }
+        const int skipped = data.value(QStringLiteral("skipped_non_utf8")).toInt();
+        if (skipped > 0)
+            emit Send_TextBrowser_NewMessage(tr("Skipped %1 items with filenames that are not valid UTF-8.").arg(skipped));
+        auto *timer = new QTimer(this);
+        const QJsonArray files = data.value(QStringLiteral("files")).toArray();
+        connect(timer, &QTimer::timeout, this, [this, timer, files, index = 0]() mutable {
+            if (inputDiscoveryStop.load()) {
+                timer->stop();
+                timer->deleteLater();
+                return;
+            }
+            const int end = qMin(index + 128, files.size());
+            while (index < end) {
+                const QJsonValue value = files.at(index++);
+                const QJsonObject file = value.toObject();
+                if (!file.value("name").isString() || !file.value("path").isString()
+                    || !file.value("kind").isString() || !file.value("duplicate").isBool()
+                    || FileList_Add(file.value("name").toString(), file.value("path").toString(),
+                                    file.value("kind").toString(), file.value("duplicate").toBool()) != 0) {
+                    timer->stop();
+                    timer->deleteLater();
+                    emit Send_TextBrowser_NewMessage(tr("Unable to add discovered files."));
+                    emit Send_Read_urls_finfished(false);
+                    return;
+                }
+            }
+            if (index == files.size()) {
+                timer->stop();
+                timer->deleteLater();
+                emit Send_Read_urls_finfished(true);
+            }
+        });
+        timer->start(0);
+    });
+    BackendClient *const backend = backendClient;
+    std::atomic_bool *const stop = &inputDiscoveryStop;
+    inputDiscoveryFuture = QtConcurrent::run([backend, request, stop] {
+        // The outer worker owns both sockets and joins the request before the backend is destroyed.
+        auto pending = std::async(std::launch::async, [backend, request, stop] {
+            return backend->runRequestBlocking(request, 120000, stop);
+        });
+        bool cancellationSent = false;
+        bool cancellationAccepted = false;
+        const auto cancel = [&] {
+            cancellationSent = true;
+            const QJsonObject reply = backend->runRequestBlocking({
+                {"type", "cancel_discovery"}, {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"target_id", request.value("id")}
+            }, 2000);
+            cancellationAccepted = reply.value("ok").toBool()
+                && reply.value("event").toString() == QStringLiteral("cancel_discovery");
+            if (!cancellationAccepted)
+                qWarning() << "Unable to request discovery cancellation:"
+                           << reply.value("data").toObject().value("message").toString();
+        };
+        while (pending.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+            if (stop->load()) {
+                cancel();
+                break;
+            }
+        }
+        QJsonObject response = pending.get();
+        const QJsonObject data = response.value("data").toObject();
+        const bool complete = response.value("ok").toBool()
+            && response.value("event").toString() == QStringLiteral("discover_files")
+            && data.value("files").isArray();
+        if ((!complete || stop->load()) && !cancellationSent)
+            cancel();
+        if (!complete) {
+            QJsonObject error = data;
+            const QString message = error.value("message").toString();
+            error.insert("message", message + (cancellationAccepted
+                ? QStringLiteral(" Cancellation was requested; the scan may still be stopping.")
+                : QStringLiteral(" Unable to request cancellation; the scan may still be running.")));
+            response.insert("data", error);
+        }
+        return response;
+    });
+    watcher->setFuture(inputDiscoveryFuture);
 }
 /*
 扫描文件夹下文件名列表(无过滤

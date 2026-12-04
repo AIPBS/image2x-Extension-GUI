@@ -188,6 +188,10 @@ pub enum Request {
         #[serde(flatten)]
         request: crate::file_discovery::DiscoveryRequest,
     },
+    CancelDiscovery {
+        id: String,
+        target_id: String,
+    },
     FileOperation {
         id: String,
         #[serde(flatten)]

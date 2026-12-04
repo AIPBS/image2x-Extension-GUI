@@ -70,43 +70,10 @@ void MainWindow::dropEvent(QDropEvent *event)
     ui->label_DropFile->setText(tr("Adding files, please wait."));
     emit Send_TextBrowser_NewMessage(tr("Adding files, please wait."));
     //===================================================
-    QtConcurrent::run(this, &MainWindow::Read_urls, urls);
-}
-/*
-读取urls
-*/
-void MainWindow::Read_urls(QList<QUrl> urls)
-{
-    Progressbar_MaxVal = urls.size();
-
-    emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-    bool success = true;
-    if(ui->checkBox_ScanSubFolders->isChecked())
-    {
-        foreach(QUrl url, urls)
-        {
-            if (!Add_File_Folder_IncludeSubFolder(url.toLocalFile()))
-            {
-                success = false;
-                break;
-            }
-            emit Send_progressbar_Add();
-        }
-    }
-    else
-    {
-        foreach(QUrl url, urls)
-        {
-            if (!Add_File_Folder(url.toLocalFile()))
-            {
-                success = false;
-                break;
-            }
-            emit Send_progressbar_Add();
-        }
-    }
-    emit Send_Read_urls_finfished(success);
-    return;
+    QStringList paths;
+    for (const QUrl &url : urls)
+        paths.append(url.toLocalFile());
+    startInputDiscovery(paths, ui->checkBox_ScanSubFolders->isChecked());
 }
 /*
 读取urls

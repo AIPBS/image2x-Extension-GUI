@@ -17,6 +17,7 @@ mod compatibility_suite;
 mod compatibility_windows;
 pub mod component_install;
 mod directory_swap;
+mod discovery_cancel;
 mod engine_probe;
 mod file_discovery;
 mod file_movement;
@@ -250,9 +251,23 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(()) => Response::ok(id, "video_workflow_cancelled", serde_json::json!({})),
             Err(message) => Response::error(id, message),
         },
-        Request::DiscoverFiles { id, request } => match file_discovery::discover(&request) {
-            Ok(files) => Response::ok(id, "discover_files", serde_json::json!({"files": files})),
-            Err(error) => Response::error(id, error.to_string()),
+        Request::DiscoverFiles { id, request } => match discovery_cancel::register(&id) {
+            Ok(reservation) => {
+                let result = file_discovery::discover(&request, &reservation.cancellation);
+                if reservation.cancellation.is_cancelled() {
+                    Response::error(id, "file discovery cancelled".into())
+                } else {
+                    match result {
+                        Ok(result) => Response::ok(id, "discover_files", serde_json::json!(result)),
+                        Err(error) => Response::error(id, error.to_string()),
+                    }
+                }
+            }
+            Err(error) => Response::error(id, error),
+        },
+        Request::CancelDiscovery { id, target_id } => match discovery_cancel::cancel(&target_id) {
+            Ok(()) => Response::ok(id, "cancel_discovery", serde_json::json!({})),
+            Err(error) => Response::error(id, error),
         },
         Request::FileOperation { id, operation } => match file_service::execute(&operation) {
             Ok(data) => Response::ok(id, "file_operation", data),

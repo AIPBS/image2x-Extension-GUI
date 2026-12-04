@@ -75,10 +75,11 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {"action", "preprocess"}, {"input_path", SourceFile_fullPath_Original},
         {"directory", staging.path()}, {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"enabled", ui->checkBox_PreProcessImage->isChecked()}});
-    if (preprocess.value("ok").toBool())
-        SourceFile_fullPath = preprocess.value("data").toObject().value("output_path").toString();
-    else
-        emit Send_TextBrowser_NewMessage(tr("Unable to pre-process image; using the original."));
+    SourceFile_fullPath = preprocess.value("data").toObject().value("output_path").toString();
+    if (!preprocess.value("ok").toBool() || SourceFile_fullPath.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
+        return 0;
+    }
 #else
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
 #endif
@@ -350,11 +351,22 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     //=========================== 另存为JPG&压缩JPG ===========================================
     OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPutPath_Final,true,DenoiseLevel);
 #endif
+#ifdef PLATFORM_LINUX
+    if (OutPutPath_Final.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
+        return 0;
+    }
+#endif
     //================== 检查是否丢失了透明通道 =====================
     if(ReProcess_MissingAlphaChannel==false && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()==0)
     {
         #ifdef PLATFORM_LINUX
-        if (ImageRequest::alpha(backendClient, SourceFile_fullPath_Original) && !ImageRequest::alpha(backendClient, OutPutPath_Final) && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+        const auto alphaLost = ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final);
+        if (!alphaLost) {
+            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+            return 0;
+        }
+        if (*alphaLost && ui->checkBox_AutoDetectAlphaChannel->isChecked())
 #else
 QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);

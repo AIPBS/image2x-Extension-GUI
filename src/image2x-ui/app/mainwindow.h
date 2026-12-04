@@ -379,6 +379,9 @@ public:
     bool Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif);
     QMap<QString,int> Image_Gif_Read_Resolution(QString SourceFileFullPath);//获取图片&GIF分辨率
     bool Imgae_hasAlphaChannel(int rowNum);
+#ifdef PLATFORM_LINUX
+    void Image_ProcessingFailed(int rowNum, const QString &reason);
+#endif
     QString Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel);
     QString SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel);
     //================================================================

@@ -30,6 +30,7 @@
 
 ### Fixed
 - Keep progress updates and remaining-time estimates consistent across runs.
+- Stop processing when image transparency inspection fails.
 
 ## v1.6.1 (2026-10-14)
 

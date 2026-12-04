@@ -90,6 +90,12 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
+#ifdef PLATFORM_LINUX
+    if (SourceFile_fullPath.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
+        return 0;
+    }
+#endif
     //===============
     int ScaleRatio=2;
     bool CustRes_isEnabled = false;
@@ -256,11 +262,22 @@ QImage qimage_adj(OutputPath_tmp);
     }
     //=========================== 另存为JPG&压缩JPG ===========================================
     OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPutPath_Final,true,DenoiseLevel);
+#ifdef PLATFORM_LINUX
+    if (OutPutPath_Final.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
+        return 0;
+    }
+#endif
     //================== 检查是否丢失了透明通道 =====================
     if(ReProcess_MissingAlphaChannel==false)
     {
         #ifdef PLATFORM_LINUX
-        if (ImageRequest::alpha(backendClient, SourceFile_fullPath_Original) && !ImageRequest::alpha(backendClient, OutPutPath_Final) && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+        const auto alphaLost = ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final);
+        if (!alphaLost) {
+            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+            return 0;
+        }
+        if (*alphaLost && ui->checkBox_AutoDetectAlphaChannel->isChecked())
 #else
 QImage QImage_source(SourceFile_fullPath_Original);
         QImage QImage_Final(OutPutPath_Final);

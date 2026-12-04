@@ -31,7 +31,16 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     int denoiseLevel = ui->spinBox_DenoiseLevel_image->value();//获取降噪等级
     bool isDenoiseEnabled = (denoiseLevel != -1);//若降噪等级等于-1就是没启用降噪
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
+#ifdef PLATFORM_LINUX
+    const auto sourceAlpha = ImageRequest::alpha(backendClient, Table_model_image->item(rowNum,2)->text());
+    if (!sourceAlpha) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+        return 0;
+    }
+    const bool PreserveAlphaChannel = *sourceAlpha;
+#else
     bool PreserveAlphaChannel = Imgae_hasAlphaChannel(rowNum);
+#endif
     QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
@@ -49,6 +58,12 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
+#ifdef PLATFORM_LINUX
+    if (SourceFile_fullPath.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
+        return 0;
+    }
+#endif
     //================================
     //  自定义分辨率设定
     //================================
@@ -219,11 +234,23 @@ QImage qimage_adj(OutPut_Path);
         //=========================== 另存为JPG&压缩JPG ===========================================
         OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPut_Path,isDenoiseEnabled,denoiseLevel);
     }
+#ifdef PLATFORM_LINUX
+    if (OutPutPath_Final.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
+        return 0;
+    }
+#endif
     //================== 检查是否丢失了透明通道 =====================
     if(ReProcess_MissingAlphaChannel==false)
     {
         #ifdef PLATFORM_LINUX
-        if (PreserveAlphaChannel && !ImageRequest::alpha(backendClient, OutPutPath_Final) && ui->checkBox_AutoDetectAlphaChannel->isChecked())
+        const auto outputAlpha = PreserveAlphaChannel
+            ? ImageRequest::alpha(backendClient, OutPutPath_Final) : std::optional<bool>(false);
+        if (!outputAlpha) {
+            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+            return 0;
+        }
+        if (PreserveAlphaChannel && !*outputAlpha && ui->checkBox_AutoDetectAlphaChannel->isChecked())
 #else
 QImage QImage_Final(OutPutPath_Final);
         if(PreserveAlphaChannel == true && QImage_Final.hasAlphaChannel() == false && ui->checkBox_AutoDetectAlphaChannel->isChecked())

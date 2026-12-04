@@ -32,14 +32,20 @@ QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_ful
     const QJsonObject response = ImageRequest::run(backendClient, request, [this] { return waifu2x_STOP || QProcess_stop; });
     if (!response.value("ok").toBool()) {
         emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ScaledImage_fullPath + "].");
-        return ScaledImage_fullPath;
+        return {};
     }
     return response.value("data").toObject().value("output_path").toString();
 }
 
-bool MainWindow::Imgae_hasAlphaChannel(int rowNum)
+void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
 {
-    return ImageRequest::alpha(backendClient, Table_model_image->item(rowNum,2)->text());
+    emit Send_TextBrowser_NewMessage(reason + tr(" The original file was retained: ")
+                                    + Table_model_image->item(rowNum,2)->text());
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+    emit Send_progressbar_Add();
+    mutex_ThreadNumRunning.lock();
+    ThreadNumRunning--;
+    mutex_ThreadNumRunning.unlock();
 }
 
 QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel)
@@ -48,8 +54,8 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
         {"alpha", ReProcess_AlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"enabled", ui->checkBox_PreProcessImage->isChecked()}}, [this] { return waifu2x_STOP || QProcess_stop; });
     if (!response.value("ok").toBool()) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to pre-process image; using the original: ") + ImagePath);
-        return ImagePath;
+        emit Send_TextBrowser_NewMessage(tr("Unable to pre-process image: ") + ImagePath);
+        return {};
     }
     return response.value("data").toObject().value("output_path").toString();
 }

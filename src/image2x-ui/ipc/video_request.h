@@ -36,6 +36,22 @@ inline bool succeeded(const QJsonObject &response)
         && response.value(QStringLiteral("event")).toString() == QStringLiteral("video_media_result");
 }
 
+inline QJsonObject prepare(BackendClient *client, QJsonObject request, int timeoutMs,
+                           const std::function<bool()> &stop = {})
+{
+    if (!client)
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("data"), QJsonObject{
+                               {QStringLiteral("message"), QStringLiteral("Rust backend unavailable.")}}}};
+    const QString id = QStringLiteral("video-prepare-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    request.insert(QStringLiteral("type"), QStringLiteral("video_prepare"));
+    request.insert(QStringLiteral("id"), id);
+    request.insert(QStringLiteral("timeout_ms"), timeoutMs);
+    if (!stop) return client->runRequestBlocking(request, timeoutMs + 5000);
+    return CancellableRequest::run(client, request, timeoutMs + 5000, id, stop);
+}
+
 inline QJsonObject probe(BackendClient *client, const QString &input)
 {
     return run(client, QJsonObject{{QStringLiteral("action"), QStringLiteral("probe")},

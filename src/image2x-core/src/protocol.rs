@@ -403,6 +403,30 @@ pub enum Request {
         #[serde(flatten)]
         job: VideoMediaRequest,
     },
+    VideoUpscale {
+        id: String,
+        #[serde(flatten)]
+        job: crate::video_upscale_job::Request,
+    },
+    VideoAssembly {
+        id: String,
+        #[serde(flatten)]
+        job: crate::video_assembly::Assembly,
+    },
+    VideoPrepare {
+        id: String,
+        #[serde(flatten)]
+        job: crate::video_prepare::Request,
+    },
+    ProcessVideoReal {
+        id: String,
+        #[serde(flatten)]
+        job: crate::video_real_job::Request,
+    },
+    VideoJobProgress {
+        id: String,
+        target_id: String,
+    },
     ProcessGif {
         id: String,
         #[serde(flatten)]

@@ -129,6 +129,9 @@ pub(crate) fn execute(
     #[cfg(not(windows))]
     let executable = PathBuf::from(program);
     let result = frame_process::run(&executable, args, cwd, deadline, cancel);
+    if result.started && !result.finished {
+        return Err(format!("{program}: process cleanup unconfirmed: {} {}", result.diagnostic, result.stderr));
+    }
     if !result.started
         || !result.finished
         || result.exit_code != Some(0)
@@ -145,7 +148,7 @@ pub(crate) fn execute(
     Ok(result.stdout)
 }
 
-fn probe(input: &str, deadline: Instant, cancel: &Cancellation) -> Result<Value, String> {
+pub(crate) fn probe(input: &str, deadline: Instant, cancel: &Cancellation) -> Result<Value, String> {
     let input = canonical_file(input)?;
     let cwd = input.parent().ok_or("input directory is missing")?;
     let args = vec![
@@ -195,24 +198,18 @@ fn add(args: &mut Vec<String>, values: &[&str]) {
     args.extend(values.iter().map(|value| (*value).to_owned()));
 }
 
-/// Execute a video media request using the shared cancellation registry.
-pub fn run_request(id: &str, request: &VideoMediaRequest) -> Result<Value, String> {
-    let timeout_ms = match request {
-        VideoMediaRequest::Probe { timeout_ms, .. }
-        | VideoMediaRequest::ExtractFrames { timeout_ms, .. }
-        | VideoMediaRequest::ExtractAudio { timeout_ms, .. }
-        | VideoMediaRequest::DenoiseAudio { timeout_ms, .. }
-        | VideoMediaRequest::Convert { timeout_ms, .. }
-        | VideoMediaRequest::AssembleFrames { timeout_ms, .. }
-        | VideoMediaRequest::AssembleClips { timeout_ms, .. } => *timeout_ms,
-    };
-    if timeout_ms == 0 {
-        return Err("video timeout must be positive".into());
+/// Execute with a caller-owned cancellation token and absolute deadline.
+///
+/// No cancellation lock is held while supervised media processes run. The
+/// caller retains its token until every operation and final publication finish.
+pub(crate) fn run_scoped(
+    request: &VideoMediaRequest,
+    deadline: Instant,
+    cancel: &Cancellation,
+) -> Result<Value, String> {
+    if cancel.is_cancelled() || Instant::now() >= deadline {
+        return Err("video media operation cancelled or timed out".into());
     }
-    let deadline = Instant::now()
-        .checked_add(Duration::from_millis(timeout_ms))
-        .ok_or("video timeout is too large")?;
-    let mut cancel = Cancellation::register(id)?;
     let result = match request {
         VideoMediaRequest::Probe { input_path, .. } => probe(input_path, deadline, &cancel)?,
         VideoMediaRequest::ExtractFrames {
@@ -397,6 +394,40 @@ pub fn run_request(id: &str, request: &VideoMediaRequest) -> Result<Value, Strin
             json!({"warning": warning})
         }
     };
+    if cancel.is_cancelled() {
+        return Err("video media operation cancelled".into());
+    }
+    Ok(result)
+}
+
+/// Assembly's borrowed-scope entrypoint shares the same supervised media path.
+pub(crate) fn run_with_cancel(
+    request: &VideoMediaRequest,
+    deadline: Instant,
+    cancel: &Cancellation,
+) -> Result<Value, String> {
+    run_scoped(request, deadline, cancel)
+}
+
+/// Execute a standalone request with its own cancellation registration.
+pub fn run_request(id: &str, request: &VideoMediaRequest) -> Result<Value, String> {
+    let timeout_ms = match request {
+        VideoMediaRequest::Probe { timeout_ms, .. }
+        | VideoMediaRequest::ExtractFrames { timeout_ms, .. }
+        | VideoMediaRequest::ExtractAudio { timeout_ms, .. }
+        | VideoMediaRequest::DenoiseAudio { timeout_ms, .. }
+        | VideoMediaRequest::Convert { timeout_ms, .. }
+        | VideoMediaRequest::AssembleFrames { timeout_ms, .. }
+        | VideoMediaRequest::AssembleClips { timeout_ms, .. } => *timeout_ms,
+    };
+    if timeout_ms == 0 {
+        return Err("video timeout must be positive".into());
+    }
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(timeout_ms))
+        .ok_or("video timeout is too large")?;
+    let mut cancel = Cancellation::register(id)?;
+    let result = run_scoped(request, deadline, &cancel)?;
     if cancel.complete() {
         return Err("video media operation cancelled".into());
     }

@@ -7,6 +7,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub fn replace(original: &str, output: &str, target: &str, trash: bool) -> io::Result<PathBuf> {
+    replace_inner(original, output, target, trash, false)
+}
+
+pub(crate) fn replace_captured(original: &str, output: &str, target: &str, trash: bool,
+                               protect_target: bool) -> io::Result<PathBuf> {
+    replace_inner(original, output, target, trash, protect_target)
+}
+
+fn replace_inner(original: &str, output: &str, target: &str, trash: bool,
+                 protect_target: bool) -> io::Result<PathBuf> {
     if original.is_empty() || output.is_empty() || target.is_empty() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -49,6 +59,9 @@ pub fn replace(original: &str, output: &str, target: &str, trash: bool) -> io::R
         ));
     }
     let backup_target = target != original && target.try_exists()?;
+    if protect_target && backup_target {
+        return Err(io::Error::new(ErrorKind::AlreadyExists, "original path was replaced during processing"));
+    }
     if backup_target && !fs::symlink_metadata(&target)?.file_type().is_file() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,

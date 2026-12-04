@@ -11,6 +11,12 @@ use serde_json::{json, Value};
 static LOCK: Mutex<()> = Mutex::new(());
 const PREFIX: &str = ".image2x-operation-";
 mod image;
+mod video;
+
+pub(crate) fn video(id: &str, operation: file_movement::Movement, snapshot: &Path,
+    workspace: &Path, deadline: std::time::Instant) -> io::Result<Value> {
+    video::finish(id, operation, snapshot, workspace, deadline)
+}
 
 pub(crate) fn file_operation(
     id: Option<&str>,
@@ -225,7 +231,7 @@ fn execute(
             });
         }
         if let Ok(data) = &result {
-            finish_cleanup(parent, recovery, data)?;
+            finish_cleanup(parent, recovery, data).map_err(|error| cleanup_error(error, data))?;
         }
         return result;
     }
@@ -330,6 +336,7 @@ fn run_locked(
     if let Ok(data) = &result {
         let parent = journal.parent().ok_or_else(|| io::Error::other("missing receipt directory"))?;
         if let Err(error) = finish_cleanup(parent, recovery, data) {
+            let error = cleanup_error(error, data);
             let outcome = json!({"ok": false, "error": error.to_string()});
             writeln!(file, "{outcome}").and_then(|()| file.sync_all())
                 .map_err(|write_error| io::Error::other(format!(
@@ -339,6 +346,13 @@ fn run_locked(
         }
     }
     result
+}
+
+fn cleanup_error(error: io::Error, data: &Value) -> io::Error {
+    match data.get("output_path").and_then(Value::as_str) {
+        Some(path) if !path.is_empty() => io::Error::other(format!("{error}; completed output at {path}")),
+        _ => error,
+    }
 }
 
 fn finish_cleanup(parent: &Path, recovery: Option<&Path>, data: &Value) -> io::Result<()> {

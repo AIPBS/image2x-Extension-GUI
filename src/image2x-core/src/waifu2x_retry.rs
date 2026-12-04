@@ -55,7 +55,7 @@ pub(crate) fn force_for(engine: &str) -> Result<usize, String> {
     let active = ACTIVE.get_or_init(Default::default).lock()
         .map_err(|_| "waifu retry registry is poisoned")?;
     let mut count = 0;
-    for entry in active.values().filter(|entry| entry.engine == engine) {
+    for (_, entry) in active.iter().filter(|(id, entry)| !id.starts_with("video-") && entry.engine == engine) {
         entry.generation.fetch_add(1, Ordering::AcqRel);
         count += 1;
     }

@@ -56,6 +56,11 @@ impl Cancellation {
                 generation.load(Ordering::Acquire) != *current)
     }
 
+    pub(crate) fn owns_id(&self, expected: &str) -> Result<bool, String> {
+        let id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;
+        Ok(id.as_deref() == Some(expected))
+    }
+
     pub(crate) fn commit<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         // Locks cover the final filesystem operation, not copying or child execution.
         let mut id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;

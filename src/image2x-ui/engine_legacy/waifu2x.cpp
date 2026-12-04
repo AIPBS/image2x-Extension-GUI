@@ -1194,9 +1194,47 @@ int MainWindow::Waifu2xMainThread()
 #endif
                 continue;
             }
+#ifdef PLATFORM_LINUX
+            const bool waifuSrmdVideo = VideoEngine == 0 || VideoEngine == 3;
+            const bool realVideo = VideoEngine == 5 || VideoEngine == 7 || VideoEngine == 8;
+            if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
+            {
+                emit Send_TextBrowser_NewMessage(tr("The selected Linux video engine is unavailable."));
+                bool proceed = false;
+                if (!preflight(2, currentRowNumber, "failed", QString(), &proceed))
+                { abortQueue(); return 0; }
+                continue;
+            }
+#endif
+            std::optional<bool> segmentDecision = false;
+#ifdef PLATFORM_LINUX
+            if (!waifuSrmdVideo && !realVideo)
+#endif
+            {
+                segmentDecision = video_isNeedProcessBySegment(currentRowNumber);
+                if (!segmentDecision)
+                {
+#ifdef PLATFORM_LINUX
+                    const bool interrupted = waifu2x_STOP || QProcess_stop;
+                    bool proceed = false;
+                    if (!preflight(2, currentRowNumber, interrupted ? "cancelled" : "failed",
+                                   QString(), &proceed))
+                    { abortQueue(); return 0; }
+                    if (interrupted) { abortQueue(); return 0; }
+#else
+                    emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                    emit Send_progressbar_Add();
+#endif
+                    continue;
+                }
+            }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
             bool isNeedRemoveFromCustResList = false;
-            if(isDoubleVideoScaleRatio)
+            if(isDoubleVideoScaleRatio
+#ifdef PLATFORM_LINUX
+                && !waifuSrmdVideo && !realVideo
+#endif
+                )
             {
                 const auto prepared = video_DoubleScaleRatioPrep(currentRowNumber);
                 if (!prepared) {
@@ -1223,11 +1261,25 @@ int MainWindow::Waifu2xMainThread()
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
+#ifdef PLATFORM_LINUX
+            if (waifuSrmdVideo)
+            {
+                if (ui->checkBox_ProcessVideoBySegment->isChecked())
+                    Video_WaifuSrmd_Segmented(currentRowNumber, VideoEngine);
+                else
+                    Video_WaifuSrmd_Whole(currentRowNumber, VideoEngine);
+            }
+            else if (realVideo)
+            {
+                Video_RealNCNN(currentRowNumber);
+            }
+            else
+#endif
             switch(VideoEngine)
             {
                 case 0://w2x ncnn vulkan
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             Waifu2x_NCNN_Vulkan_Video_BySegment(currentRowNumber);
                         }
@@ -1239,7 +1291,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 1://w2x converter
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             Waifu2x_Converter_Video_BySegment(currentRowNumber);
                         }
@@ -1251,7 +1303,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 2://a4k
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             Anime4k_Video_BySegment(currentRowNumber);
                         }
@@ -1263,7 +1315,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 3://srmd ncnn vulkan
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             SRMD_NCNN_Vulkan_Video_BySegment(currentRowNumber);
                         }
@@ -1275,7 +1327,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 4://w2x caffe
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             Waifu2x_Caffe_Video_BySegment(currentRowNumber);
                         }
@@ -1287,7 +1339,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 5://realsr ncnn vulkan
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             Realsr_NCNN_Vulkan_Video_BySegment(currentRowNumber);
                         }
@@ -1299,7 +1351,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 6://srmd cuda
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             SRMD_CUDA_Video_BySegment(currentRowNumber);
                         }
@@ -1311,7 +1363,7 @@ int MainWindow::Waifu2xMainThread()
                     }
                 case 99://frame interpolation
                     {
-                        if(video_isNeedProcessBySegment(currentRowNumber))
+                        if(*segmentDecision)
                         {
                             FrameInterpolation_Video_BySegment(currentRowNumber);
                         }

@@ -54,6 +54,11 @@ MainWindow::MainWindow(QWidget *parent)
     , ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+#ifdef PLATFORM_LINUX
+    // Preserve existing video indices, including Anime4K at 2 and SRMD at 3.
+    ui->comboBox_Engine_Video->addItem(QStringLiteral("realesrgan-ncnn-vulkan"));
+    ui->comboBox_Engine_Video->addItem(QStringLiteral("realcugan-ncnn-vulkan"));
+#endif
     QScrollArea *compatibilityResultsScrollArea = new QScrollArea(ui->tab_CompatibilityTest);
     compatibilityResultsScrollArea->setObjectName(
         QStringLiteral("compatibilityResultsScrollArea"));
@@ -906,6 +911,25 @@ void MainWindow::on_comboBox_Engine_Video_currentIndexChanged(int)
                 ui->label_VideoDenoiseLevel->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
                 break;
             }
+#ifdef PLATFORM_LINUX
+        case 7:
+            {
+                ui->spinBox_DenoiseLevel_video->setRange(-1,3);
+                ui->spinBox_DenoiseLevel_video->setValue(2);
+                ui->spinBox_DenoiseLevel_video->setEnabled(true);
+                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:-1(No noise reduction)~3"));
+                ui->label_VideoDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
+                break;
+            }
+        case 8:
+            {
+                ui->spinBox_DenoiseLevel_video->setEnabled(false);
+                const QString tip = tr("Use the Real-CUGAN denoise setting.");
+                ui->spinBox_DenoiseLevel_video->setToolTip(tip);
+                ui->label_VideoDenoiseLevel->setToolTip(tip);
+                break;
+            }
+#endif
     }
     on_comboBox_model_vulkan_currentIndexChanged(0);
     isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格设定
@@ -2028,10 +2052,9 @@ bool MainWindow::ValidateRuntimeDependencies()
         else
             unsupportedGif = true;
     }
-    if (unsupportedGif || Table_model_video->rowCount() > 0)
+    if (unsupportedGif)
     {
-        const QString message = tr(
-            "The selected animation engine or video processing is unavailable on Linux.");
+        const QString message = tr("The selected animation engine is unavailable on Linux.");
         emit Send_TextBrowser_NewMessage(message);
         QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
         return false;
@@ -2057,6 +2080,72 @@ bool MainWindow::ValidateRuntimeDependencies()
                 && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(model))))
         {
             const QString message = tr("The Rust animation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
+            emit Send_TextBrowser_NewMessage(message);
+            QMessageBox::warning(this, tr("Linux runtime missing"), message);
+            return false;
+        }
+    }
+    if (Table_model_video->rowCount() > 0)
+    {
+        if (ui->checkBox_FrameInterpolationOnly_Video->isChecked()
+            || ui->groupBox_FrameInterpolation->isChecked())
+        {
+            const QString message = tr("Video interpolation is not available in the Linux upscaling job.");
+            emit Send_TextBrowser_NewMessage(message);
+            QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
+            return false;
+        }
+        const int selected = ui->comboBox_Engine_Video->currentIndex();
+        QString engine, model;
+        switch (selected)
+        {
+        case 0:
+            engine = QStringLiteral("waifu2x-ncnn-vulkan");
+            model = ui->comboBox_model_vulkan->currentIndex() == 1
+                ? QStringLiteral("waifu2x-cunet")
+                : ui->comboBox_ImageStyle->currentIndex() == 0
+                    ? QStringLiteral("waifu2x-upconv-anime")
+                    : QStringLiteral("waifu2x-upconv-photo");
+            break;
+        case 3:
+            engine = QStringLiteral("srmd-ncnn-vulkan");
+            model = QStringLiteral("srmd");
+            break;
+        case 5:
+            engine = QStringLiteral("realsr-ncnn-vulkan");
+            model = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
+                ? QStringLiteral("realsr-df2k-jpeg") : QStringLiteral("realsr-df2k");
+            break;
+        case 7:
+            engine = QStringLiteral("realesrgan-ncnn-vulkan");
+            model = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0
+                ? ui->comboBox_Model_2D_RealESRGAN->currentText()
+                : ui->comboBox_Model_3D_RealESRGAN->currentText();
+            break;
+        case 8:
+            engine = QStringLiteral("realcugan-ncnn-vulkan");
+            if (ui->comboBox_ModelVariant_RealCUGAN->currentIndex() >= 0
+                && ui->comboBox_ModelVariant_RealCUGAN->currentIndex() <= 2)
+                model = ui->comboBox_ModelVariant_RealCUGAN->currentText();
+            break;
+        default:
+            break;
+        }
+        if (engine.isEmpty() || model.isEmpty())
+        {
+            const QString message = tr("The selected video engine or model is unavailable on Linux.");
+            emit Send_TextBrowser_NewMessage(message);
+            QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
+            return false;
+        }
+        if (!backendClient->hasCapability(QStringLiteral("video_upscale"))
+            || !backendClient->hasCapability(QStringLiteral("process_video_real"))
+            || !backendClient->runtimeAvailable(engine)
+            || (selected != 8 && (!backendClient->hasModelRecords()
+                                  || !backendClient->modelAvailable(model))))
+        {
+            const QString message = tr("The Rust video backend, selected runtime or model is unavailable: %1 / %2")
+                .arg(engine, model);
             emit Send_TextBrowser_NewMessage(message);
             QMessageBox::warning(this, tr("Linux runtime missing"), message);
             return false;

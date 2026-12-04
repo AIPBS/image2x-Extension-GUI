@@ -242,6 +242,10 @@ public:
     //vulkan放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
     int Waifu2x_NCNN_Vulkan_Video(int rowNum);
     int Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum);
+#ifdef PLATFORM_LINUX
+    int Video_WaifuSrmd_Whole(int rowNum, int engineIndex);
+    int Video_WaifuSrmd_Segmented(int rowNum, int engineIndex);
+#endif
     QString Waifu2x_NCNN_Vulkan_ReadSettings();
     QString Waifu2x_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
     //===
@@ -318,6 +322,9 @@ public:
     int RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
     int RealCUGAN_NCNN_Vulkan_GIF(int rowNum);
     int RealCUGAN_NCNN_Vulkan_Video(int rowNum);
+#ifdef PLATFORM_LINUX
+    int Video_RealNCNN(int rowNum);
+#endif
     int RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum);
     QString RealCUGAN_NCNN_Vulkan_ReadSettings();
     QString RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
@@ -572,7 +579,7 @@ public:
     QString video_getClipsFolderNo();
     QMutex MultiLine_ErrorOutput_QMutex;
 
-    bool video_isNeedProcessBySegment(int rowNum);//根据视频时长,判断是否需要分段处理
+    std::optional<bool> video_isNeedProcessBySegment(int rowNum);//根据视频时长,判断是否需要分段处理
     void DelVfiDir(QString VideoPath);
     //============================   custom res  ====================================
     //自定义分辨率列表

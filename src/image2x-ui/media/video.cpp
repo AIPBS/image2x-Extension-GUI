@@ -106,6 +106,19 @@ int MainWindow::CalNumDigits(int input_num)
 */
 std::optional<bool> MainWindow::video_isVFR(QString videoPath)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = VideoRequest::prepare(backendClient, {
+        {"input_path", videoPath}, {"segment_enabled", false},
+        {"segment_duration", ui->spinBox_SegmentDuration->value()}
+    }, 60000, [this] { return waifu2x_STOP || QProcess_stop; });
+    if (!response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("video_prepare_result"))
+    {
+        emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
+        return std::nullopt;
+    }
+    return response.value("data").toObject().value("variable_frame_rate").toBool();
+#else
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     if (!VideoRequest::succeeded(response))
     {
@@ -116,6 +129,7 @@ std::optional<bool> MainWindow::video_isVFR(QString videoPath)
     const QString average = data.value("avg_frame_rate").toString();
     const QString nominal = data.value("r_frame_rate").toString();
     return average.isEmpty() || nominal.isEmpty() || average != nominal;
+#endif
 }
 /*
 根据分辨率判断是否跳过
@@ -174,21 +188,28 @@ QMap<QString,int> MainWindow::video_get_Resolution(QString VideoFileFullPath)
 /*
 根据视频时长,判断是否需要分段处理
 */
-bool MainWindow::video_isNeedProcessBySegment(int rowNum)
+std::optional<bool> MainWindow::video_isNeedProcessBySegment(int rowNum)
 {
     if(ui->checkBox_ProcessVideoBySegment->isChecked()==false)return false;//如果没启用分段处理,直接返回false
     QString VideoFile = Table_model_video->item(rowNum,2)->text();
 #ifdef PLATFORM_LINUX
-    const QJsonObject response = VideoRequest::policy(backendClient, {
-        {"action", "segment"}, {"enabled", true}, {"duration", video_get_duration(VideoFile)},
+    const QJsonObject response = VideoRequest::prepare(backendClient, {
+        {"input_path", VideoFile}, {"segment_enabled", true},
         {"segment_duration", ui->spinBox_SegmentDuration->value()}
-    });
-    if (!VideoRequest::policySucceeded(response))
+    }, 60000, [this] { return waifu2x_STOP || QProcess_stop; });
+    if (!response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("video_prepare_result"))
     {
         emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
-        return false;
+        return std::nullopt;
     }
-    if (response.value("data").toObject().value("enabled").toBool())
+    const QJsonValue segmented = response.value("data").toObject().value("segmented");
+    if (!segmented.isBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Video segment decision is unavailable."));
+        return std::nullopt;
+    }
+    if (segmented.toBool())
         return true;
     emit Send_TextBrowser_NewMessage(tr("This video is too short, so segment processing is automatically disabled.[")+VideoFile+"]");
     return false;

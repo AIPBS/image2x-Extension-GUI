@@ -26,7 +26,7 @@ static QJsonObject discoverFiles(BackendClient *backend, const QString &path, bo
 /*
 添加文件&文件夹
 */
-void MainWindow::Add_File_Folder(QString Full_Path)
+bool MainWindow::Add_File_Folder(QString Full_Path)
 {
     const QJsonObject response = discoverFiles(backendClient, Full_Path, false,
                                                 ui->Ext_image->text(), ui->Ext_video->text(),
@@ -36,23 +36,25 @@ void MainWindow::Add_File_Folder(QString Full_Path)
         emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
                                         + response.value(QStringLiteral("data")).toObject()
                                               .value(QStringLiteral("message")).toString());
-        return;
+        return false;
     }
     for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
                                       .value(QStringLiteral("files")).toArray())
     {
         const QJsonObject file = value.toObject();
-        FileList_Add(file.value(QStringLiteral("name")).toString(),
+        if (FileList_Add(file.value(QStringLiteral("name")).toString(),
                      file.value(QStringLiteral("path")).toString(),
                      file.value(QStringLiteral("kind")).toString(),
-                     file.value(QStringLiteral("duplicate")).toBool());
+                     file.value(QStringLiteral("duplicate")).toBool()) != 0)
+            return false;
     }
+    return true;
 }
 /*
 添加文件&文件夹
 扫描子文件夹
 */
-void MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
+bool MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
 {
     const QJsonObject response = discoverFiles(backendClient, Full_Path, true,
                                                 ui->Ext_image->text(), ui->Ext_video->text(),
@@ -62,23 +64,30 @@ void MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
         emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
                                         + response.value(QStringLiteral("data")).toObject()
                                               .value(QStringLiteral("message")).toString());
-        return;
+        return false;
     }
     for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
                                       .value(QStringLiteral("files")).toArray())
     {
         const QJsonObject file = value.toObject();
-        FileList_Add(file.value(QStringLiteral("name")).toString(),
+        if (FileList_Add(file.value(QStringLiteral("name")).toString(),
                      file.value(QStringLiteral("path")).toString(),
                      file.value(QStringLiteral("kind")).toString(),
-                     file.value(QStringLiteral("duplicate")).toBool());
+                     file.value(QStringLiteral("duplicate")).toBool()) != 0)
+            return false;
     }
+    return true;
 }
 /*
 扫描文件夹下文件名列表(无过滤
 */
-QStringList MainWindow::file_getFileNames_in_Folder_nofilter(QString path)
+bool MainWindow::file_getFileNames_in_Folder_nofilter(QString path, QStringList *output)
 {
+    if (!output)
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list directory: invalid output."));
+        return false;
+    }
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("file_operation")},
         {QStringLiteral("id"), QStringLiteral("list-directory")},
@@ -91,7 +100,7 @@ QStringList MainWindow::file_getFileNames_in_Folder_nofilter(QString path)
     {
         emit Send_TextBrowser_NewMessage(tr("Unable to list directory: ")
             + data.value(QStringLiteral("message")).toString());
-        return {};
+        return false;
     }
     QStringList names;
     for (const QJsonValue &name : data.value(QStringLiteral("names")).toArray())
@@ -99,11 +108,12 @@ QStringList MainWindow::file_getFileNames_in_Folder_nofilter(QString path)
         if (!name.isString())
         {
             emit Send_TextBrowser_NewMessage(tr("Unable to list directory: invalid file name."));
-            return {};
+            return false;
         }
         names.append(name.toString());
     }
-    return names;
+    *output = names;
+    return true;
 }
 
 /*
@@ -111,22 +121,18 @@ QStringList MainWindow::file_getFileNames_in_Folder_nofilter(QString path)
 */
 int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind, bool duplicate)
 {
-    if (kind == QStringLiteral("image")) AddNew_image = true;
-    else if (kind == QStringLiteral("video")) AddNew_video = true;
-    else if (kind == QStringLiteral("gif")) AddNew_gif = true;
-    else return 0;
+    if (kind != QStringLiteral("image") && kind != QStringLiteral("video")
+        && kind != QStringLiteral("gif")) return 0;
     if (!duplicate)
     {
-        mutex_Table_insert_finished.lock();
-        Table_insert_finished = false;
-        mutex_Table_insert_finished.unlock();
-        if (kind == QStringLiteral("image"))
-            emit Send_Table_image_insert_fileName_fullPath(fileName, SourceFile_fullPath);
-        else if (kind == QStringLiteral("video"))
-            emit Send_Table_video_insert_fileName_fullPath(fileName, SourceFile_fullPath);
-        else
-            emit Send_Table_gif_insert_fileName_fullPath(fileName, SourceFile_fullPath);
-        while (!Table_insert_finished) Delay_msec_sleep(10);
+        if (!Table_insert_with_timeout(kind, fileName, SourceFile_fullPath))
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to add file: the file list did not respond."));
+            return 1;
+        }
     }
+    if (kind == QStringLiteral("image")) AddNew_image = true;
+    else if (kind == QStringLiteral("video")) AddNew_video = true;
+    else AddNew_gif = true;
     return 0;
 }

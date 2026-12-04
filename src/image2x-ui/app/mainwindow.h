@@ -143,13 +143,13 @@ public:
     bool AddNew_gif=false;//判断是否有新增文件-gif
     bool AddNew_image=false;//判断是否有新增文件-图片
     bool AddNew_video=false;//判断是否有新增文件-视频
-    void Add_File_Folder(QString Full_Path);//添加文件or文件夹(判断一个路径是文件还是文件夹,然后处理判断类型添加到table和file list)
-    void Add_File_Folder_IncludeSubFolder(QString Full_Path);//添加文件文件夹(扫描子文件夹
+    bool Add_File_Folder(QString Full_Path);//添加文件or文件夹(判断一个路径是文件还是文件夹,然后处理判断类型添加到table和file list)
+    bool Add_File_Folder_IncludeSubFolder(QString Full_Path);//添加文件文件夹(扫描子文件夹
     int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool duplicate = false);//直接向file list和tableview添加文件
     bool file_isDirExist(QString SourceFile_fullPath);//判断文件夹是否存在
     void file_mkDir(QString SourceFile_fullPath);//创建文件夹
     bool file_isDirEmpty(QString FolderPath);
-    QStringList file_getFileNames_in_Folder_nofilter(QString path);//读取文件夹内文件列表并返回(无过滤器)
+    bool file_getFileNames_in_Folder_nofilter(QString path, QStringList *names);
     bool file_DelDir(const QString &path);//删除文件夹(无论是否为空,强制删除)
     QString file_getBaseName(QString path);//获取basename
     void file_MoveToTrash( QString file );//移动到回收站
@@ -164,7 +164,7 @@ public:
     bool file_OpenFolder(QString FolderPath);//调用系统资源管理器打开文件夹.
     bool file_OpenFilesFolder(QString FilePath);//打开文件所在的文件夹
     bool file_OpenFile(QString FilePath);
-    void file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_);
+    bool file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_);
     bool file_generateMarkFile(QString FileFullPath,QString Msg);
     //=================================  Table =================================
     void ui_tableViews_setUpdatesEnabled(bool isEnabled);// 启用/禁用 文件列表table的UI更新
@@ -189,11 +189,11 @@ public:
     int curRow_video = -1;
 
     int Table_Save_Current_Table_Filelist(QString Table_FileList_ini);//保存当前文件列表(包括table
+    QJsonObject Table_QueueSnapshot(const QString &path);
 
     int Table_Read_Saved_Table_Filelist(QString Table_FileList_ini);//读取保存的文件列表
 
-    bool Table_insert_finished=false;
-    QMutex mutex_Table_insert_finished;//监管是否完成表格插入的bool值的mutex
+    bool Table_insert_with_timeout(const QString &kind, const QString &name, const QString &path);
 
     QMutex mutex_Table_insert;//监管表格插入的mutex
     //================================= Waifu2x ====================================
@@ -206,7 +206,7 @@ public:
                            const QString &outputPath, QElapsedTimer *timer);
 #endif
     QStringList WaitForEngineIO(QStringList OutPutFilesFullPathList);
-    QStringList WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath);
+    bool WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath, QStringList *names);
     void Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QStringList GPU_SplitFramesFolderPath_List);
     bool isForceRetryEnabled=true;
     //bool KILL_TASK_(QString TaskName,bool RequestAdmin);
@@ -302,13 +302,13 @@ public:
     QString RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
     QMap<QString,int> Calculate_ScaleRatio_RealCUGAN_NCNNVulkan(int ScaleRatio);
     // RIFE v4.x frame interpolation
-    bool Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPath);
+    std::optional<bool> Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPath);
     QString Rife_v4_ReadConfig(bool isUhdInput);
     QString Rife_v4_SelectModel();
-    bool Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath, QString OutputPath, QStringList GPU_IDs);
+    std::optional<bool> Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath, QString OutputPath, QStringList GPU_IDs);
     int Rife_v4_Video_BySegment(int rowNum);
     // IFRNet-NCNN-Vulkan
-    bool IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath);
+    std::optional<bool> IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath);
     QString IFRNet_ReadConfig(bool isUhdInput,int NumOfFrames);
     // CAIN-NCNN-Vulkan
     int Cain_FrameInterpolation(int rowNum);
@@ -510,7 +510,7 @@ public:
     int FrameInterpolation_Video(int rowNum);
     int Old_FrameInterpolation_Engine_Index=0;
     QString FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrames);
-    bool FrameInterpolation(QString SourcePath,QString OutputPath);
+    std::optional<bool> FrameInterpolation(QString SourcePath,QString OutputPath);
     bool Video_AutoSkip_CustRes(int rowNum);
     QMap<QString,int> video_get_Resolution(QString VideoFileFullPath);//获取视频的帧率
     QString video_get_fps(QString videoPath);//获取视频fps
@@ -520,7 +520,7 @@ public:
     //判断视频是否可变帧率
     bool video_isVFR(QString videoPath);
     //拆分视频
-    void video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath);
+    bool video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath);
     //组装视频
     // Negative means assembly failed; callers must not trust an existing output.
     int video_images2video(QString VideoPath,QString video_mp4_scaled_fullpath,QString ScaledFrameFolderPath,QString AudioPath,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled);
@@ -543,9 +543,9 @@ public:
     //提取音频
     void video_get_audio(QString VideoPath,QString AudioPath);
     //拆分视频(分段)
-    void video_video2images_ProcessBySegment(QString VideoPath,QString FrameFolderPath,int StartTime,int SegmentDuration);
+    bool video_video2images_ProcessBySegment(QString VideoPath,QString FrameFolderPath,int StartTime,int SegmentDuration);
     //组装视频(mp4片段到成片)
-    void video_AssembleVideoClips(QString VideoClipsFolderPath,QString VideoClipsFolderName,QString video_mp4_scaled_fullpath,QString AudioPath);
+    bool video_AssembleVideoClips(QString VideoClipsFolderPath,QString VideoClipsFolderName,QString video_mp4_scaled_fullpath,QString AudioPath);
     //生成视频片段文件夹编号
     QString video_getClipsFolderNo();
     QMutex MultiLine_ErrorOutput_QMutex;
@@ -582,6 +582,10 @@ public:
     QFuture<void> TurnOffScreen_QF;//监视是否连续多次点击关闭屏幕,避免连续启动nircmd
 
     std::atomic_bool FileProgressWatch_isEnabled{true};//是否启用输出文件夹进度监控线程
+    std::atomic<quint64> fileWatchGeneration{0};
+    QMutex fileWatchMutex;
+    QList<QFuture<void>> fileWatchFutures;
+    bool fileWatchClosing = false;
 
     int ForceRetryCount = 1;
 
@@ -596,6 +600,10 @@ public:
 
     void AutoFinishAction_Message();
     int SystemShutDown_Countdown(int action);//自动关机倒计时
+    std::atomic_bool finishStopRequested{false};
+    QFuture<int> finishCountdownFuture;
+    QFuture<void> finishActionFuture;
+    QString finishActionRequestId;
     int SystemShutDown_isAutoShutDown();//判断之前是否执行过自动关机
     //阻塞延时(安全
     void Delay_sec_sleep(int time);
@@ -730,14 +738,14 @@ public:
     //================== 计算临时放大倍率 ====================
     int Calculate_Temporary_ScaleRatio_W2xNCNNVulkan(int ScaleRatio);
     //================== 多线程调整图片大小 =========================
-    void ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath);
+    bool ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath);
     int TotalNumOfThreads_ImagesResize_Folder_MultiThread;
     int RunningNumOfThreads_ImagesResize_Folder_MultiThread;
     QMutex QMutex_ResizeImage_MultiThread;
     void ResizeImage_MultiThread(int New_width,int New_height,QString ImagesPath);
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
-    void APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder);
+    bool APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder, bool *workspaceOwned = nullptr);
     bool APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFramesFolder,QString resultFileFullPath,bool isOverScaled);
     bool APNG_isAnimatedPNG(int rowNum);
     //Waifu2x-NCNN-Vulkan
@@ -850,7 +858,7 @@ public slots:
 
     int Waifu2x_DumpProcessorList_converter_finished();
 
-    void Read_urls_finfished();
+    void Read_urls_finfished(bool success);
 
     void SRMD_DetectGPU_finished();
 
@@ -869,8 +877,7 @@ public slots:
     void CurrentFileProgress_progressbar_Add();
     void CurrentFileProgress_progressbar_Add_SegmentDuration(int SegmentDuration);
     void CurrentFileProgress_progressbar_SetFinishedValue(int FinishedValue);
-    void CurrentFileProgress_WatchFolderFileNum(QString FolderPath);
-    void CurrentFileProgress_WatchFolderFileNum_Textbrower(QString SourceFile_fullPath,QString FolderPath,int TotalFileNum);
+    QFuture<void> StartFileProgressWatch(QString path, QString source = QString(), int total = -1);
 
     void Donate_ReplaceQRCode(QString QRCodePath);
 
@@ -1312,7 +1319,7 @@ signals:
 
     void Send_Waifu2x_DumpProcessorList_converter_finished();
 
-    void Send_Read_urls_finfished();
+    void Send_Read_urls_finfished(bool success);
 
     void Send_SRMD_DetectGPU_finished();
 

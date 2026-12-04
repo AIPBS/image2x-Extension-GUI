@@ -80,11 +80,16 @@ void MainWindow::Read_urls(QList<QUrl> urls)
     Progressbar_MaxVal = urls.size();
 
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
+    bool success = true;
     if(ui->checkBox_ScanSubFolders->isChecked())
     {
         foreach(QUrl url, urls)
         {
-            Add_File_Folder_IncludeSubFolder(url.toLocalFile());
+            if (!Add_File_Folder_IncludeSubFolder(url.toLocalFile()))
+            {
+                success = false;
+                break;
+            }
             emit Send_progressbar_Add();
         }
     }
@@ -92,18 +97,22 @@ void MainWindow::Read_urls(QList<QUrl> urls)
     {
         foreach(QUrl url, urls)
         {
-            Add_File_Folder(url.toLocalFile());
+            if (!Add_File_Folder(url.toLocalFile()))
+            {
+                success = false;
+                break;
+            }
             emit Send_progressbar_Add();
         }
     }
-    emit Send_Read_urls_finfished();
+    emit Send_Read_urls_finfished(success);
     return;
 }
 /*
 读取urls
 善后
 */
-void MainWindow::Read_urls_finfished()
+void MainWindow::Read_urls_finfished(bool success)
 {
     //================== 解除界面管制 ========================
     ui_tableViews_setUpdatesEnabled(true);
@@ -115,7 +124,7 @@ void MainWindow::Read_urls_finfished()
     ui->checkBox_ScanSubFolders->setEnabled(1);
     this->setAcceptDrops(1);
     ui->label_DropFile->setText(tr("Drag and drop files or folders here\n(Image, GIF and Video)"));
-    emit Send_TextBrowser_NewMessage(tr("Add file complete."));
+    if (success) emit Send_TextBrowser_NewMessage(tr("Add file complete."));
     //===================================================
     Progressbar_MaxVal = 0;
 
@@ -124,6 +133,11 @@ void MainWindow::Read_urls_finfished()
     //如果没有增加任何文件
     if(AddNew_gif==false&&AddNew_image==false&&AddNew_video==false)
     {
+        if (!success)
+        {
+            Table_FileCount_reload();
+            return;
+        }
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Warning"));
         MSG->setText(tr("The file format is not supported, please enter supported file format, or add more file extensions yourself."));
@@ -341,18 +355,9 @@ bool MainWindow::file_OpenFilesFolder(QString FilePath)
 
 bool MainWindow::file_OpenFile(QString FilePath)
 {
-    if(QFile::exists(FilePath))
-    {
-        if(QDesktopServices::openUrl(QUrl("file:"+QUrl::toPercentEncoding(FilePath),QUrl::TolerantMode))==false)
-        {
-            ExecuteCMD_batFile("start \"\" \""+FilePath.replace("%","%%")+"\"",false);
-        }
-        return true;
-    }
-    else
-    {
+    if (!QFile::exists(FilePath))
         return false;
-    }
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(FilePath).absoluteFilePath()));
 }
 
 bool MainWindow::file_generateMarkFile(QString FileFullPath,QString Msg)

@@ -20,6 +20,10 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
+#include <QWaitCondition>
+#include <QThread>
+#include <QUuid>
+#include <memory>
 /*
 初始化tableview
 */
@@ -167,9 +171,6 @@ void MainWindow::Table_image_insert_fileName_fullPath(QString fileName, QString 
     Table_model_image->setItem(rowNum, 1, new QStandardItem(""));
     Table_model_image->setItem(rowNum, 2, new QStandardItem(SourceFile_fullPath));
     Table_model_image->setItem(rowNum, 3, new QStandardItem(""));
-    mutex_Table_insert_finished.lock();
-    Table_insert_finished=true;
-    mutex_Table_insert_finished.unlock();
     //========
     mutex_Table_insert.unlock();
 }
@@ -183,9 +184,6 @@ void MainWindow::Table_gif_insert_fileName_fullPath(QString fileName, QString So
     Table_model_gif->setItem(rowNum, 1, new QStandardItem(""));
     Table_model_gif->setItem(rowNum, 2, new QStandardItem(SourceFile_fullPath));
     Table_model_gif->setItem(rowNum, 3, new QStandardItem(""));
-    mutex_Table_insert_finished.lock();
-    Table_insert_finished=true;
-    mutex_Table_insert_finished.unlock();
     //========
     mutex_Table_insert.unlock();
 }
@@ -199,11 +197,75 @@ void MainWindow::Table_video_insert_fileName_fullPath(QString fileName, QString 
     Table_model_video->setItem(rowNum, 1, new QStandardItem(""));
     Table_model_video->setItem(rowNum, 2, new QStandardItem(SourceFile_fullPath));
     Table_model_video->setItem(rowNum, 3, new QStandardItem(""));
-    mutex_Table_insert_finished.lock();
-    Table_insert_finished=true;
-    mutex_Table_insert_finished.unlock();
     //========
     mutex_Table_insert.unlock();
+}
+
+bool MainWindow::Table_insert_with_timeout(const QString &kind, const QString &name, const QString &path)
+{
+    QStandardItemModel *model = kind == QStringLiteral("image") ? Table_model_image
+        : kind == QStringLiteral("gif") ? Table_model_gif
+        : kind == QStringLiteral("video") ? Table_model_video : nullptr;
+    if (!model) return false;
+    const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const int tokenRole = Qt::UserRole + 91;
+    auto insert = [model, name, path, token, tokenRole]() {
+        auto *item = new QStandardItem(name);
+        item->setData(token, tokenRole);
+        model->appendRow({item, new QStandardItem(""), new QStandardItem(path), new QStandardItem("")});
+    };
+    if (QThread::currentThread() == thread())
+    {
+        insert();
+        return true;
+    }
+    struct Request {
+        QMutex mutex;
+        QWaitCondition finished;
+        QElapsedTimer timer;
+        bool done = false;
+        bool cancelled = false;
+    };
+    auto request = std::make_shared<Request>();
+    request->timer.start();
+    QMutexLocker locker(&request->mutex);
+    if (!QMetaObject::invokeMethod(this, [request, insert, model, token, tokenRole]() {
+        QMutexLocker lock(&request->mutex);
+        if (request->cancelled) return;
+        if (request->timer.elapsed() >= 30000)
+        {
+            request->cancelled = true;
+            request->finished.wakeOne();
+            return;
+        }
+        lock.unlock();
+        insert();
+        lock.relock();
+        const bool cancelled = request->cancelled;
+        request->done = !cancelled;
+        request->finished.wakeOne();
+        lock.unlock();
+        if (cancelled)
+        {
+            // A late completion is removed before queued UI completion can run.
+            for (int row = 0; row < model->rowCount(); ++row)
+                if (model->index(row, 0).data(tokenRole).toString() == token)
+                {
+                    model->removeRow(row);
+                    break;
+                }
+        }
+    }, Qt::QueuedConnection))
+        return false;
+    while (!request->done && !request->cancelled)
+    {
+        const qint64 remaining = 30000 - request->timer.elapsed();
+        if (remaining <= 0 || !request->finished.wait(&request->mutex, static_cast<unsigned long>(remaining)))
+        {
+            if (!request->done) request->cancelled = true;
+        }
+    }
+    return request->done;
 }
 
 void MainWindow::Table_image_ChangeStatus_rowNumInt_statusQString(int rowNum, QString status)
@@ -362,7 +424,7 @@ int MainWindow::Table_video_get_rowNum()
     return rowNum;
 }
 //保存当前文件列表
-int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
+QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)
 {
     const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
     QJsonArray tables;
@@ -391,14 +453,20 @@ int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
             {QStringLiteral("height"), entry.value(QStringLiteral("height"))},
             {QStringLiteral("width"), entry.value(QStringLiteral("width"))}
         });
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("storage")},
-        {QStringLiteral("id"), QStringLiteral("save-queue")},
-        {QStringLiteral("operation"), QStringLiteral("save_queue")},
-        {QStringLiteral("path"), Table_FileList_ini},
+    return {
+        {QStringLiteral("path"), path},
         {QStringLiteral("tables"), tables},
         {QStringLiteral("resolutions"), resolutions}
-    }, 30000);
+    };
+}
+
+int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
+{
+    QJsonObject request = Table_QueueSnapshot(Table_FileList_ini);
+    request.insert(QStringLiteral("type"), QStringLiteral("storage"));
+    request.insert(QStringLiteral("id"), QStringLiteral("save-queue"));
+    request.insert(QStringLiteral("operation"), QStringLiteral("save_queue"));
+    const QJsonObject response = backendClient->runRequestBlocking(request, 30000);
     if (!response.value(QStringLiteral("ok")).toBool())
     {
         emit Send_TextBrowser_NewMessage(tr("Unable to save file list: ")
@@ -540,13 +608,12 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini)
         const QString status = row.value(QStringLiteral("status")).toString();
         const QString height = row.value(QStringLiteral("height")).toString();
         const QString width = row.value(QStringLiteral("width")).toString();
-        mutex_Table_insert_finished.lock();
-        Table_insert_finished = false;
-        mutex_Table_insert_finished.unlock();
-        if (kind == QStringLiteral("image")) emit Send_Table_image_insert_fileName_fullPath(name, path);
-        else if (kind == QStringLiteral("gif")) emit Send_Table_gif_insert_fileName_fullPath(name, path);
-        else emit Send_Table_video_insert_fileName_fullPath(name, path);
-        while (!Table_insert_finished) Delay_msec_sleep(10);
+        if (!Table_insert_with_timeout(kind, name, path))
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to load file list: the file list did not respond."));
+            emit Send_Table_Read_Saved_Table_Filelist_Finished(QString());
+            return 1;
+        }
         if (kind == QStringLiteral("image")) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(index, status);
         else if (kind == QStringLiteral("gif")) emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(index, status);
         else emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(index, status);
@@ -583,6 +650,7 @@ int MainWindow::Table_Read_Saved_Table_Filelist_Finished(QString Table_FileList_
     ui->pushButton_BrowserFile->setEnabled(1);
     if(Table_FileList_ini.isEmpty())
     {
+        Table_FileCount_reload();
         return 0;
     }
     //=================

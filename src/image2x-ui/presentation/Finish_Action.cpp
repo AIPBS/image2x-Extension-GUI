@@ -18,6 +18,7 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QUuid>
 
 //====== 自动关机===================================================================================
 /*
@@ -30,7 +31,8 @@ int MainWindow::SystemShutDown_Countdown(int action)
         {QStringLiteral("id"), QStringLiteral("finish-countdown")},
         {QStringLiteral("operation"), QStringLiteral("countdown")},
         {QStringLiteral("action"), action}
-    }, 70000);
+    }, 70000, &finishStopRequested);
+    if (finishStopRequested) return 1;
     const QJsonObject data = countdown.value(QStringLiteral("data")).toObject();
     if (!countdown.value(QStringLiteral("ok")).toBool()
         || data.value(QStringLiteral("action")).toInt(-1) != action
@@ -45,12 +47,43 @@ int MainWindow::SystemShutDown_Countdown(int action)
         emit Send_SystemShutDown(action);
         return 0;
     }
+    const QString target = QStringLiteral("finish-execute");
+    const QJsonObject reservation = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("finish_action")},
+        {QStringLiteral("id"), QStringLiteral("finish-reserve")},
+        {QStringLiteral("operation"), QStringLiteral("reserve")},
+        {QStringLiteral("target_id"), target}
+    }, 30000, &finishStopRequested);
+    if (!reservation.value(QStringLiteral("ok")).toBool())
+    {
+        if (!finishStopRequested)
+            emit Send_TextBrowser_NewMessage(tr("Unable to prepare finish action: ")
+                + reservation.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+        return 1;
+    }
+    const auto release = [this, target] {
+        backendClient->cancelFramesBlocking(target);
+        backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("finish_action")},
+            {QStringLiteral("id"), QStringLiteral("finish-release")},
+            {QStringLiteral("operation"), QStringLiteral("release")},
+            {QStringLiteral("target_id"), target}
+        }, 30000);
+    };
+    if (finishStopRequested)
+    {
+        release();
+        return 1;
+    }
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("finish_action")},
-        {QStringLiteral("id"), QStringLiteral("finish-execute")},
+        {QStringLiteral("id"), target},
         {QStringLiteral("operation"), QStringLiteral("execute")},
-        {QStringLiteral("action"), action}
-    }, 60000);
+        {QStringLiteral("action"), action},
+        {QStringLiteral("reserved"), true}
+    }, 60000, &finishStopRequested);
+    if (!response.value(QStringLiteral("ok")).toBool()) release();
+    if (finishStopRequested) return 1;
     if (!response.value(QStringLiteral("ok")).toBool())
         emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
             + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
@@ -62,26 +95,58 @@ int MainWindow::SystemShutDown_Countdown(int action)
 */
 bool MainWindow::SystemShutDown(int action)
 {
-    if (Table_Save_Current_Table_Filelist(Current_Path+"/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini") != 0)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to save the file list; automatic shutdown cancelled."));
-        return false;
-    }
-    //================
+    if (finishStopRequested) return false;
     QString AutoShutDown = Current_Path+"/AutoShutDown_W2xEX";
+    const QJsonObject queue = Table_QueueSnapshot(Current_Path+"/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini");
+    finishActionRequestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString requestId = finishActionRequestId;
     // The core owns the helper until it exits; Qt remains responsive.
-    QtConcurrent::run([this, action, AutoShutDown] {
+    finishActionFuture = QtConcurrent::run([this, action, AutoShutDown, queue, requestId] {
+        if (finishStopRequested) return;
+        const QJsonObject reservation = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("finish_action")},
+            {QStringLiteral("id"), QStringLiteral("finish-reserve")},
+            {QStringLiteral("operation"), QStringLiteral("reserve")},
+            {QStringLiteral("target_id"), requestId}
+        }, 30000, &finishStopRequested);
+        if (!reservation.value(QStringLiteral("ok")).toBool())
+        {
+            if (!finishStopRequested)
+                emit Send_TextBrowser_NewMessage(tr("Unable to prepare finish action: ")
+                    + reservation.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+            return;
+        }
+        if (finishStopRequested)
+        {
+            backendClient->cancelFramesBlocking(requestId);
+            backendClient->runRequestBlocking({
+                {QStringLiteral("type"), QStringLiteral("finish_action")},
+                {QStringLiteral("id"), QStringLiteral("finish-release")},
+                {QStringLiteral("operation"), QStringLiteral("release")},
+                {QStringLiteral("target_id"), requestId}
+            }, 30000);
+            return;
+        }
         const QJsonObject response = backendClient->runRequestBlocking({
             {QStringLiteral("type"), QStringLiteral("finish_action")},
-            {QStringLiteral("id"), QStringLiteral("finish-execute")},
+            {QStringLiteral("id"), requestId},
             {QStringLiteral("operation"), QStringLiteral("execute")},
             {QStringLiteral("action"), action},
-            {QStringLiteral("marker"), AutoShutDown}
-        }, 60000);
+            {QStringLiteral("marker"), AutoShutDown},
+            {QStringLiteral("queue"), queue}
+        }, 60000, &finishStopRequested);
         if (!response.value(QStringLiteral("ok")).toBool())
         {
-            emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
-                + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+            backendClient->cancelFramesBlocking(requestId);
+            backendClient->runRequestBlocking({
+                {QStringLiteral("type"), QStringLiteral("finish_action")},
+                {QStringLiteral("id"), QStringLiteral("finish-release")},
+                {QStringLiteral("operation"), QStringLiteral("release")},
+                {QStringLiteral("target_id"), requestId}
+            }, 30000);
+            if (!finishStopRequested)
+                emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
+                    + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
         }
     });
     return true;
@@ -107,11 +172,14 @@ int MainWindow::SystemShutDown_isAutoShutDown()
             + data.value(QStringLiteral("message")).toString());
         return 1;
     }
-    if(data.value(QStringLiteral("notify")).toBool())
+    if(data.value(QStringLiteral("notify")).toBool() || data.value(QStringLiteral("uncertain")).toBool())
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Notification"));
-        MSG->setText(tr("It was detected that the program executed an automatic shutdown of the computer when it was last run. The last File List was automatically saved before the shutdown. You can manually load the File List to view the file processing status."));
+        if (data.value(QStringLiteral("uncertain")).toBool())
+            MSG->setText(tr("An automatic shutdown was scheduled during a previous run, but its completion cannot be verified. You can manually load the saved File List to view the file processing status."));
+        else
+            MSG->setText(tr("It was detected that the program executed an automatic shutdown of the computer when it was last run. The last File List was automatically saved before the shutdown. You can manually load the File List to view the file processing status."));
         MSG->setIcon(QMessageBox::Information);
         MSG->setModal(true);
         MSG->show();

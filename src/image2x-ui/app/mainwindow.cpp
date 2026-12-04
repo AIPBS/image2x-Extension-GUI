@@ -266,7 +266,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_CheckUpadte_NewUpdate(QString,QString)), this, SLOT(CheckUpadte_NewUpdate(QString,QString)));
     connect(this, SIGNAL(Send_SystemShutDown(int)), this, SLOT(SystemShutDown(int)));
     connect(this, SIGNAL(Send_Waifu2x_DumpProcessorList_converter_finished()), this, SLOT(Waifu2x_DumpProcessorList_converter_finished()));
-    connect(this, SIGNAL(Send_Read_urls_finfished()), this, SLOT(Read_urls_finfished()));
+    connect(this, SIGNAL(Send_Read_urls_finfished(bool)), this, SLOT(Read_urls_finfished(bool)));
     connect(this, SIGNAL(Send_SRMD_DetectGPU_finished()), this, SLOT(SRMD_DetectGPU_finished()));
     connect(this, SIGNAL(Send_FrameInterpolation_DetectGPU_finished()), this, SLOT(FrameInterpolation_DetectGPU_finished()));
 #ifdef PLATFORM_LINUX
@@ -324,6 +324,20 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    finishStopRequested = true;
+    // Finish workers retain the window and backend until their bounded requests end.
+    finishCountdownFuture.waitForFinished();
+    finishActionFuture.waitForFinished();
+    QList<QFuture<void>> watches;
+    {
+        QMutexLocker locker(&fileWatchMutex);
+        fileWatchClosing = true;
+        FileProgressWatch_isEnabled = false;
+        ++fileWatchGeneration;
+        watches = fileWatchFutures;
+    }
+    // Join watch requests before destroying their backend and queued UI target.
+    for (QFuture<void> &watch : watches) watch.waitForFinished();
     // Backend shutdown may emit disconnect notifications after the UI is gone.
     disconnect(backendClient, nullptr, this, nullptr);
     delete ui;
@@ -358,6 +372,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->ignore();
         return;
     }
+    finishStopRequested = true;
+    if (finishCountdownFuture.isRunning())
+    {
+        backendClient->cancelFramesBlocking(QStringLiteral("finish-countdown"));
+        backendClient->cancelFramesBlocking(QStringLiteral("finish-execute"));
+    }
+    if (finishActionFuture.isRunning())
+        backendClient->cancelFramesBlocking(finishActionRequestId);
     //=============================
     isAlreadyClosed=true;
     systemTray->hide();
@@ -1216,14 +1238,19 @@ void MainWindow::Read_Input_paths_BrowserFile(QStringList Input_path_List)
     Progressbar_MaxVal = Input_path_List.size();
 
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
+    bool success = true;
     foreach(QString Input_path, Input_path_List)
     {
         Input_path=Input_path.trimmed();
         if(QFile::exists(Input_path)==false)continue;
-        Add_File_Folder(Input_path);
+        if (!Add_File_Folder(Input_path))
+        {
+            success = false;
+            break;
+        }
         emit Send_progressbar_Add();
     }
-    emit Send_Read_urls_finfished();
+    emit Send_Read_urls_finfished(success);
 }
 /*
 打开wiki

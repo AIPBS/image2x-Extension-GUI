@@ -21,23 +21,6 @@
 #include "ui_mainwindow.h"
 #include <QDebug>
 
-static std::optional<int> progressFileCount(BackendClient *backend, const QString &path)
-{
-    if (!backend) return std::nullopt;
-    const QJsonObject response = backend->runRequestBlocking({
-        {"type", "file_operation"}, {"id", "progress-file-count"},
-        {"operation", "progress_file_count"}, {"path", path}}, 3000);
-    const QJsonObject data = response.value("data").toObject();
-    if (!response.value("ok").toBool()
-        || response.value("event").toString() != "file_operation"
-        || !data.value("count").isDouble() || data.value("count").toInt(-1) < 0)
-    {
-        qWarning().noquote() << "Unable to scan progress folder:" << data.value("message").toString();
-        return std::nullopt;
-    }
-    return data.value("count").toInt();
-}
-
 /*
 开始处理当前文件
 */
@@ -108,37 +91,54 @@ void MainWindow::CurrentFileProgress_progressbar_SetFinishedValue(int FinishedVa
 /*
 监视文件夹内文件数量
 */
-void MainWindow::CurrentFileProgress_WatchFolderFileNum(QString FolderPath)
+QFuture<void> MainWindow::StartFileProgressWatch(QString path, QString source, int total)
 {
-    do
-    {
-        if(FileProgressWatch_isEnabled==false)return;
-        Delay_msec_sleep(2300);
-        const auto count = progressFileCount(backendClient, FolderPath);
-        if (!count) return;
-        emit Send_CurrentFileProgress_progressbar_SetFinishedValue(*count);
-    }
-    while(true);
-}
-/*
-监视文件夹内文件数量
-*/
-void MainWindow::CurrentFileProgress_WatchFolderFileNum_Textbrower(QString SourceFile_fullPath,QString FolderPath,int TotalFileNum)
-{
-    int OLD_num=0;
-    do
-    {
-        if(FileProgressWatch_isEnabled==false)return;
-        Delay_msec_sleep(2300);
-        //==========
-        const auto count = progressFileCount(backendClient, FolderPath);
-        if (!count) return;
-        const int New_num = *count;
-        if(New_num!=OLD_num)
-        {
-            OLD_num=New_num;
-            emit Send_TextBrowser_NewMessage(tr("File name:[")+SourceFile_fullPath+tr("]  Scale progress:[")+QString::number(New_num,10)+"/"+QString::number(TotalFileNum,10)+tr("] Frames"));
+    QMutexLocker locker(&fileWatchMutex);
+    if (fileWatchClosing) return {};
+    for (int i = fileWatchFutures.size() - 1; i >= 0; --i)
+        if (fileWatchFutures.at(i).isFinished()) fileWatchFutures.removeAt(i);
+    const quint64 generation = ++fileWatchGeneration;
+    // The future owns the request loop; the core owns timing and watch state.
+    QFuture<void> future = QtConcurrent::run([this, path, source, total, generation] {
+        const auto request = [this, generation](const QString &operation, const QString &path = QString()) {
+            return backendClient->runRequestBlocking({
+                {"type", "progress_watch"}, {"id", "progress-watch"},
+                {"operation", operation}, {"generation", double(generation)}, {"path", path}
+            }, 8000);
+        };
+        if (!FileProgressWatch_isEnabled || fileWatchGeneration != generation) return;
+        const QJsonObject started = request("start", path);
+        if (!started.value("ok").toBool()) {
+            qWarning().noquote() << "Unable to start progress watch:" << started.value("data").toObject().value("message").toString();
+            return;
         }
-    }
-    while(true);
+        if (!started.value("data").toObject().value("active").toBool()) return;
+        while (FileProgressWatch_isEnabled && fileWatchGeneration == generation)
+        {
+            const QJsonObject response = request("next");
+            const QJsonObject data = response.value("data").toObject();
+            if (!response.value("ok").toBool()) {
+                qWarning().noquote() << "Unable to scan progress folder:" << data.value("message").toString();
+                break;
+            }
+            if (!data.value("active").toBool()) break;
+            if (!data.value("count").isDouble() || data.value("count").toInt(-1) < 0 || !data.value("changed").isBool()) {
+                qWarning() << "Invalid progress watch response.";
+                break;
+            }
+            const int count = data.value("count").toInt();
+            const bool changed = data.value("changed").toBool();
+            QMetaObject::invokeMethod(this, [this, generation, source, total, count, changed] {
+                if (!FileProgressWatch_isEnabled || fileWatchGeneration != generation) return;
+                if (total < 0) {
+                    if (isStart_CurrentFile) CurrentFileProgress_progressbar_SetFinishedValue(count);
+                } else if (changed) {
+                    emit Send_TextBrowser_NewMessage(tr("File name:[")+source+tr("]  Scale progress:[")+QString::number(count,10)+"/"+QString::number(total,10)+tr("] Frames"));
+                }
+            }, Qt::QueuedConnection);
+        }
+        request("cancel");
+    });
+    fileWatchFutures.append(future);
+    return future;
 }

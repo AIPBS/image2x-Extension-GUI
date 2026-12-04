@@ -312,10 +312,11 @@ int MainWindow::Settings_Read_Apply()
     const QJsonObject loadResponse = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("storage")},
         {QStringLiteral("id"), QStringLiteral("load-settings")},
-        {QStringLiteral("operation"), QStringLiteral("load_settings")},
+        {QStringLiteral("operation"), QStringLiteral("load_managed_settings")},
         {QStringLiteral("path"), settings_ini},
         {QStringLiteral("legacy_path"), legacySettingsPath},
-        {QStringLiteral("backup_path"), Settings_OldFilePath()}
+        {QStringLiteral("backup_path"), Settings_OldFilePath()},
+        {QStringLiteral("expected_version"), VERSION}
     }, 30000);
     const QJsonObject metadata = loadResponse.value(QStringLiteral("data")).toObject();
     if (!loadResponse.value(QStringLiteral("ok")).toBool())
@@ -331,72 +332,19 @@ int MainWindow::Settings_Read_Apply()
         if (Settings_Save() != 0) return 1;
         return Settings_Read_Apply();
     }
+    isReadOldSettings = metadata.value(QStringLiteral("backup_exists")).toBool();
+    if (metadata.value(QStringLiteral("upgrade")).toBool())
+    {
+        if (isBetaVer) comboBox_UpdateChannel_setCurrentIndex_self(1);
+        if (Settings_Save() != 0) return 1;
+        return Settings_Read_Apply();
+    }
     if (!metadata.value(QStringLiteral("values")).isObject()
         || !decodeIniValues(metadata.value(QStringLiteral("values")).toObject(), &loadedSettings))
     {
         qWarning() << "Unable to decode settings file:" << settings_ini;
         return 1;
     }
-    if (metadata.value(QStringLiteral("backup_exists")).toBool() && !isReadOldSettings)
-    {
-        if (!metadata.value(QStringLiteral("previous")).isObject()
-            || !decodeIniValues(metadata.value(QStringLiteral("previous")).toObject(), &previousSettings))
-        {
-            qWarning() << "Unable to decode previous settings.";
-            return 1;
-        }
-        isReadOldSettings = true;
-    }
-    const QJsonObject plan = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("storage")},
-        {QStringLiteral("id"), QStringLiteral("prepare-settings")},
-        {QStringLiteral("operation"), QStringLiteral("prepare_settings")},
-        {QStringLiteral("path"), settings_ini},
-        {QStringLiteral("backup_path"), Settings_OldFilePath()},
-        {QStringLiteral("stored_version"), loadedSettings.value(QStringLiteral("settings/VERSION")).toString()},
-        {QStringLiteral("expected_version"), VERSION}
-    }, 30000);
-    if (!plan.value(QStringLiteral("ok")).toBool())
-    {
-        qWarning() << "Unable to prepare settings:"
-                   << plan.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
-        return 1;
-    }
-    if (plan.value(QStringLiteral("data")).toObject().value(QStringLiteral("upgrade")).toBool())
-    {
-        if (!isReadOldSettings)
-        {
-            previousSettings = loadedSettings;
-            isReadOldSettings = true;
-        }
-        if (isBetaVer) comboBox_UpdateChannel_setCurrentIndex_self(1);
-        if (Settings_Save() != 0) return 1;
-        return Settings_Read_Apply();
-    }
-    QJsonArray currentKeys;
-    QJsonArray previousKeys;
-    for (auto it = loadedSettings.cbegin(); it != loadedSettings.cend(); ++it)
-        currentKeys.append(it.key());
-    if (isReadOldSettings)
-        for (auto it = previousSettings.cbegin(); it != previousSettings.cend(); ++it)
-            if (it.value().isValid()) previousKeys.append(it.key());
-    const QJsonObject selectionResponse = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("storage")},
-        {QStringLiteral("id"), QStringLiteral("merge-settings")},
-        {QStringLiteral("operation"), QStringLiteral("merge_settings")},
-        {QStringLiteral("current_keys"), currentKeys},
-        {QStringLiteral("previous_keys"), previousKeys}
-    }, 30000);
-    if (!selectionResponse.value(QStringLiteral("ok")).toBool())
-    {
-        qWarning() << "Unable to merge settings.";
-        return 1;
-    }
-    const QJsonObject selection = selectionResponse.value(QStringLiteral("data")).toObject()
-                                      .value(QStringLiteral("selected")).toObject();
-    for (auto it = selection.begin(); it != selection.end(); ++it)
-        if (it.value().toString() == QStringLiteral("previous"))
-            loadedSettings.insert(it.key(), previousSettings.value(it.key()));
 #else
     if (!QFile::exists(settings_ini) && settings_ini != legacySettingsPath && QFile::exists(legacySettingsPath))
     {
@@ -752,7 +700,6 @@ int MainWindow::Settings_Read_Apply()
             qWarning() << "Unable to remove settings backup.";
     }
     isReadOldSettings = false;
-    previousSettings.clear();
 #else
     isReadOldSettings=false;
     QFile::remove(Settings_OldFilePath());
@@ -824,7 +771,21 @@ void MainWindow::on_pushButton_ResetSettings_clicked()
     if (Msg.clickedButton() == pNoBtn)return;
     //============
     const QString settings_ini = Settings_FilePath();
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("storage")},
+        {QStringLiteral("id"), QStringLiteral("reset-settings")},
+        {QStringLiteral("operation"), QStringLiteral("remove_backup")},
+        {QStringLiteral("path"), settings_ini}
+    }, 30000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+    {
+        QMessageBox::warning(this, tr("Error"), tr("Unable to reset settings."));
+        return;
+    }
+#else
     QFile::remove(settings_ini);
+#endif
     Settings_isReseted = true;
     //============
     QMessageBox *MSG = new QMessageBox();

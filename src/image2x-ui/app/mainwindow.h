@@ -572,7 +572,6 @@ public:
     bool isReadOldSettings = false;
 #ifdef PLATFORM_LINUX
     QVariantMap loadedSettings;
-    QVariantMap previousSettings;
     bool settingsLoadFailed = false;
 #endif
     //================================ Other =======================================

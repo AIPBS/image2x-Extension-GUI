@@ -13,6 +13,12 @@ use crate::qt_ini::{self, IniMap, IniValue};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum StorageRequest {
+    LoadManagedSettings {
+        path: String,
+        legacy_path: String,
+        backup_path: String,
+        expected_version: String,
+    },
     LoadSettings {
         path: String,
         legacy_path: String,
@@ -47,6 +53,46 @@ pub enum StorageRequest {
 
 pub fn execute(request: &StorageRequest) -> io::Result<Value> {
     match request {
+        StorageRequest::LoadManagedSettings {
+            path,
+            legacy_path,
+            backup_path,
+            expected_version,
+        } => {
+            let path = checked(path)?;
+            let legacy = checked(legacy_path)?;
+            let backup = checked(backup_path)?;
+            if !path.exists() && path != legacy && legacy.is_file() {
+                persist(path, legacy)?;
+            }
+            let mut values = match fs::read(path) {
+                Ok(bytes) => qt_ini::parse(&bytes, true)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(json!({"exists": false}));
+                }
+                Err(error) => return Err(error),
+            };
+            let previous = match fs::read(backup) {
+                Ok(bytes) => Some(qt_ini::parse(&bytes, true)?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let upgrade = text(&values, "settings/VERSION") != *expected_version;
+            if upgrade {
+                if previous.is_none() {
+                    persist(backup, path)?;
+                }
+            } else if let Some(previous) = &previous {
+                for (key, value) in previous {
+                    if !matches!(value, IniValue::Invalid) {
+                        values.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            Ok(
+                json!({"exists": true, "upgrade": upgrade, "backup_exists": previous.is_some() || upgrade, "values": values}),
+            )
+        }
         StorageRequest::LoadSettings {
             path,
             legacy_path,

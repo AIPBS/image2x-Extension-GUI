@@ -409,7 +409,21 @@ int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
 }
 void MainWindow::on_pushButton_SaveFileList_clicked()
 {
-    if(Table_model_video->rowCount()<=0&&Table_model_image->rowCount()<=0&&Table_model_gif->rowCount()<=0)
+    const QJsonArray counts{Table_model_image->rowCount(), Table_model_gif->rowCount(),
+                            Table_model_video->rowCount()};
+    const auto check = [this, counts](const QJsonValue &path) {
+        return backendClient->runRequestBlocking({
+            {"type", "queue_save_check"}, {"id", "queue-save-check"},
+            {"counts", counts}, {"path", path}
+        }, 30000);
+    };
+    const QJsonObject eligibility = check(QJsonValue(QJsonValue::Null));
+    const QJsonObject eligibilityData = eligibility.value("data").toObject();
+    if (!eligibility.value("ok").toBool() || !eligibilityData.value("empty").isBool()) {
+        QMessageBox::warning(this, tr("Error"), tr("Unable to inspect the file list."));
+        return;
+    }
+    if (eligibilityData.value("empty").toBool())
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Error"));
@@ -428,9 +442,8 @@ void MainWindow::on_pushButton_SaveFileList_clicked()
                                 "*.ini");
     if(FilesListFullPath.trimmed()=="")return;
     //判断文件夹是否存在以及是否可写入
-    QFileInfo FilesListFullPath_fileinfo(FilesListFullPath);
-    QString FilesListFullPath_FolderPath = file_getFolderPath(FilesListFullPath_fileinfo);
-    if(file_isDirExist(FilesListFullPath_FolderPath)==false || file_isDirWritable(FilesListFullPath_FolderPath)==false)
+    const QJsonObject destination = check(FilesListFullPath);
+    if (!destination.value("ok").toBool())
     {
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Error"));

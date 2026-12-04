@@ -268,8 +268,17 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(data) => Response::ok(id, "settings_finalize", data),
             Err(error) => Response::error(id, error.to_string()),
         },
-        Request::SettingsSave { id, path, values } => match settings_policy::save(path, values) {
+        Request::SettingsSave {
+            id,
+            path,
+            values,
+            migration_complete,
+        } => match settings_policy::save(path, values, migration_complete) {
             Ok(data) => Response::ok(id, "settings_save", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::SettingsReset { id, path } => match settings_policy::reset(path) {
+            Ok(data) => Response::ok(id, "settings_reset", data),
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::SettingsGpuOption { id, options, index } => {
@@ -287,6 +296,12 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "queue_waiting",
             serde_json::json!({"statuses": queue::waiting_statuses(&statuses, reprocess_finished)}),
         ),
+        Request::QueueSaveCheck { id, counts, path } => {
+            match queue::save_check(counts, path.as_deref()) {
+                Ok(data) => Response::ok(id, "queue_save_check", data),
+                Err(error) => Response::error(id, error),
+            }
+        }
         Request::QueuePlan {
             id,
             statuses,

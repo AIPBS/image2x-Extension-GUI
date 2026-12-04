@@ -33,6 +33,7 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
     let upgrade = metadata["upgrade"] == true;
     Ok(json!({
         "initialize": first_run || upgrade,
+        "defaults_complete": first_run,
         "recycle_defaults": first_run,
         "beta_channel_default": request.beta && (first_run || upgrade),
         "backup_exists": metadata["backup_exists"],
@@ -63,10 +64,27 @@ pub fn finalize(path: &str, had_backup: bool) -> io::Result<Value> {
     Ok(json!({}))
 }
 
-pub fn save(path: String, mut values: IniMap) -> io::Result<Value> {
+pub fn save(path: String, mut values: IniMap, migration_complete: bool) -> io::Result<Value> {
+    values.insert(
+        "settings/__image2x_migration_complete".to_owned(),
+        IniValue::String(migration_complete.to_string()),
+    );
     values.insert(
         "/Warning/.".to_owned(),
         IniValue::String("Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.".to_owned()),
+    );
+    settings_store::execute(&StorageRequest::SaveIni {
+        path,
+        values,
+        utf8: true,
+    })
+}
+
+pub fn reset(path: String) -> io::Result<Value> {
+    let mut values = IniMap::new();
+    values.insert(
+        "settings/__image2x_reset".to_owned(),
+        IniValue::String("true".to_owned()),
     );
     settings_store::execute(&StorageRequest::SaveIni {
         path,

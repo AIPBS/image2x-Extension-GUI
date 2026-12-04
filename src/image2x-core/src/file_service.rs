@@ -252,7 +252,7 @@ fn checked_path(path: &str) -> io::Result<&Path> {
     Ok(Path::new(path))
 }
 
-fn check_writable(path: &Path) -> io::Result<()> {
+pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     for _ in 0..32 {
         let name = format!(

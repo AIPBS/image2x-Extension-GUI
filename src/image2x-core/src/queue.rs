@@ -2,6 +2,24 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Check queue-save eligibility or the selected destination without modifying the queue.
+pub fn save_check(counts: [u32; 3], path: Option<&str>) -> Result<serde_json::Value, String> {
+    if counts.iter().all(|count| *count == 0) {
+        return Ok(serde_json::json!({"empty": true}));
+    }
+    if let Some(path) = path {
+        if path.trim().is_empty() {
+            return Err("empty destination".into());
+        }
+        let parent = std::path::Path::new(path)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        crate::file_service::check_writable(parent).map_err(|error| error.to_string())?;
+    }
+    Ok(serde_json::json!({"empty": false}))
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct SavedRow {
     pub name: String,

@@ -81,25 +81,36 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                 }
                 Err(error) => return Err(error),
             };
-            let previous = match fs::read(backup) {
-                Ok(bytes) => Some(qt_ini::parse(&bytes, true)?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
+            if text(&values, "settings/__image2x_reset") == "true" {
+                return Ok(json!({"exists": false}));
+            }
+            let complete = text(&values, "settings/__image2x_migration_complete") == "true";
+            let backup_exists = backup.is_file();
+            let previous = if complete {
+                None
+            } else {
+                match fs::read(backup) {
+                    Ok(bytes) => Some(qt_ini::parse(&bytes, true)?),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error),
+                }
             };
             let upgrade = text(&values, "settings/VERSION") != *expected_version;
             if upgrade {
-                if previous.is_none() {
+                if complete || previous.is_none() {
                     persist(backup, path)?;
                 }
-            } else if let Some(previous) = &previous {
-                for (key, value) in previous {
-                    if !matches!(value, IniValue::Invalid) {
-                        values.insert(key.clone(), value.clone());
+            } else if !complete {
+                if let Some(previous) = &previous {
+                    for (key, value) in previous {
+                        if !matches!(value, IniValue::Invalid) {
+                            values.insert(key.clone(), value.clone());
+                        }
                     }
                 }
             }
             Ok(
-                json!({"exists": true, "upgrade": upgrade, "backup_exists": previous.is_some() || upgrade, "values": values}),
+                json!({"exists": true, "upgrade": upgrade, "backup_exists": backup_exists || upgrade, "values": values}),
             )
         }
         StorageRequest::LoadSettings {

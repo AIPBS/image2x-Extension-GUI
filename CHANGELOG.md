@@ -50,6 +50,7 @@
 - Show untested compatibility fallbacks as not tested.
 - Avoid creating a shutdown recovery marker before the backend receives the request.
 - Keep component installation recoverable after unrelated backend errors.
+- Prevent old settings backups from being reapplied after reset or migration.
 
 ## v1.6.1 (2026-10-14)
 

@@ -222,6 +222,12 @@ pub enum Request {
         id: String,
         path: String,
         values: crate::qt_ini::IniMap,
+        #[serde(default)]
+        migration_complete: bool,
+    },
+    SettingsReset {
+        id: String,
+        path: String,
     },
     SettingsGpuOption {
         id: String,
@@ -232,6 +238,11 @@ pub enum Request {
         id: String,
         statuses: Vec<String>,
         reprocess_finished: bool,
+    },
+    QueueSaveCheck {
+        id: String,
+        counts: [u32; 3],
+        path: Option<String>,
     },
     QueuePlan {
         id: String,

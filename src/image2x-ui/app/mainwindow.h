@@ -846,6 +846,7 @@ public slots:
     void video_write_VideoConfiguration(QString VideoConfiguration_fullPath,int ScaleRatio,int DenoiseLevel,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,QString EngineName,bool isProcessBySegment,QString VideoClipsFolderPath,QString VideoClipsFolderName,bool isVideoFrameInterpolationEnabled,int MultipleOfFPS);
 
     int Settings_Save();//保存设置
+    int Settings_Save(bool migrationComplete);
     QString Settings_FilePath() const;
 
     //存储进度

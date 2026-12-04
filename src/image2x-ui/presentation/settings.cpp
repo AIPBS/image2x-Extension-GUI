@@ -74,7 +74,12 @@ QString MainWindow::Settings_FilePath() const
 */
 int MainWindow::Settings_Save()
 {
-    if (settingsLoadFailed) return 1;
+    return Settings_Save(true);
+}
+
+int MainWindow::Settings_Save(bool migrationComplete)
+{
+    if (settingsLoadFailed || Settings_isReseted) return 1;
     const QString settings_ini = Settings_FilePath();
     IniCapture capture;
     IniCapture *configIniWrite = &capture;
@@ -295,7 +300,8 @@ int MainWindow::Settings_Save()
             {QStringLiteral("type"), QStringLiteral("settings_save")},
             {QStringLiteral("id"), QStringLiteral("save-settings")},
             {QStringLiteral("path"), settings_ini},
-            {QStringLiteral("values"), capture.values}
+            {QStringLiteral("values"), capture.values},
+            {QStringLiteral("migration_complete"), migrationComplete}
         }, 30000);
         if (!response.value(QStringLiteral("ok")).toBool())
         {
@@ -344,7 +350,7 @@ int MainWindow::Settings_Read_Apply()
         }
         if (metadata.value(QStringLiteral("beta_channel_default")).toBool())
             comboBox_UpdateChannel_setCurrentIndex_self(1);
-        if (Settings_Save() != 0)
+        if (Settings_Save(metadata.value(QStringLiteral("defaults_complete")).toBool()) != 0)
         {
             settingsLoadFailed = true;
             return 1;
@@ -672,7 +678,9 @@ int MainWindow::Settings_Read_Apply()
         {QStringLiteral("had_backup"), metadata.value(QStringLiteral("backup_exists")).toBool()}
     }, 30000);
     if (!response.value(QStringLiteral("ok")).toBool())
-        qWarning() << "Unable to remove settings backup.";
+        QMessageBox::warning(this, tr("Error"),
+            tr("Settings were saved, but the old backup could not be removed: %1")
+                .arg(response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
     //==================================
     return 0;
 }
@@ -720,9 +728,8 @@ void MainWindow::on_pushButton_ResetSettings_clicked()
         return;
     }
     const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("storage")},
+        {QStringLiteral("type"), QStringLiteral("settings_reset")},
         {QStringLiteral("id"), QStringLiteral("reset-settings")},
-        {QStringLiteral("operation"), QStringLiteral("remove_backup")},
         {QStringLiteral("path"), settings_ini}
     }, 30000);
     if (!response.value(QStringLiteral("ok")).toBool())

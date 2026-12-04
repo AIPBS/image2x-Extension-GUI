@@ -97,6 +97,9 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
         QMap<QString,int> res_map;
         int original_height;
         int original_width;
+#ifdef PLATFORM_LINUX
+        bool inspectedFrame = false;
+#endif
         for(int i=0; i<SourceImagesNames.size(); i++)
         {
             ImgName_tmp = SourceImagesNames.at(i);
@@ -108,11 +111,20 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
                 original_width = res_map["width"];
                 if(original_height>0 && original_width>0)//判断是否读取失败
                 {
+#ifdef PLATFORM_LINUX
+                    inspectedFrame = true;
+#endif
                     isUhdInput = ((original_height*original_width)>=8294400);
                     break;
                 }
             }
         }
+#ifdef PLATFORM_LINUX
+        if (!inspectedFrame) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to inspect frame dimensions for UHD detection: ") + SourcePath);
+            return false;
+        }
+#endif
     }
     if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================

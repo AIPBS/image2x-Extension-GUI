@@ -1426,10 +1426,21 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     //=================
 #ifdef PLATFORM_LINUX
     QStringList policyOptions;
-    const QStringList frameNames = QDir(ScaledFrameFolderPath).entryList(
-        QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
-    const QMap<QString,int> frameResolution = frameNames.isEmpty() ? QMap<QString,int>()
-        : Image_Gif_Read_Resolution(QDir(ScaledFrameFolderPath).filePath(frameNames.first()));
+    const int bitrate = ui->groupBox_video_settings->isChecked() ? ui->spinBox_bitrate_vid->value() : 0;
+    const bool needsFrameSize = bitrate <= 0 && !CustRes_isEnabled && !isOverScaled;
+    QMap<QString,int> frameResolution;
+    if (needsFrameSize)
+    {
+        const QStringList frameNames = QDir(ScaledFrameFolderPath).entryList(
+            QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+        if (!frameNames.isEmpty())
+            frameResolution = Image_Gif_Read_Resolution(QDir(ScaledFrameFolderPath).filePath(frameNames.first()));
+        if (frameResolution.isEmpty())
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to read frame dimensions for video output: ") + VideoPath);
+            return -1;
+        }
+    }
     const QSize frameSize(frameResolution.value("width"), frameResolution.value("height"));
     const QMap<QString, int> sourceSize = isOverScaled && !CustRes_isEnabled
         ? video_get_Resolution(VideoPath) : QMap<QString, int>();
@@ -1441,7 +1452,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     const QJsonObject policy = VideoRequest::policy(backendClient, {
         {"action", "output"}, {"width", frameSize.width()}, {"height", frameSize.height()},
         {"fps", video_get_fps(VideoPath)}, {"interpolation_multiple", multiple},
-        {"bitrate_kbps", ui->groupBox_video_settings->isChecked() ? ui->spinBox_bitrate_vid->value() : 0},
+        {"bitrate_kbps", bitrate},
         {"custom_resolution", CustRes_isEnabled}, {"custom_width", CustRes_width},
         {"custom_height", CustRes_height}, {"overscaled", isOverScaled},
         {"source_width", sourceSize.value("width")}, {"source_height", sourceSize.value("height")},

@@ -220,7 +220,9 @@ QImage qimage_adj(OutPut_Path);
     if(ReProcess_MissingAlphaChannel==false)
     {
         #ifdef PLATFORM_LINUX
-        const auto alphaLost = ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final);
+        const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
+            ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
+            : std::optional<bool>(false);
         if (!alphaLost) {
             Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
             return 0;
@@ -922,8 +924,8 @@ int MainWindow::Waifu2x_Converter_Video(int rowNum)
     {
         video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(ScaleRatio,10)+"x_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
     }
-    video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,ScaledFramesFolderPath,AudioPath,CustRes_isEnabled,CustRes_height,CustRes_width,false);
-    if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频
+    const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,ScaledFramesFolderPath,AudioPath,CustRes_isEnabled,CustRes_height,CustRes_width,false);
+    if(assemblyResult < 0 || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频
     {
         if(waifu2x_STOP)
         {
@@ -1454,8 +1456,8 @@ int MainWindow::Waifu2x_Converter_Video_BySegment(int rowNum)
         }
         int VideoClipNo = LastVideoClipNo+1;
         QString video_mp4_scaled_clip_fullpath = VideoClipsFolderPath+"/"+QString::number(VideoClipNo,10)+".mp4";
-        video_images2video(video_mp4_fullpath,video_mp4_scaled_clip_fullpath,ScaledFramesFolderPath,"",CustRes_isEnabled,CustRes_height,CustRes_width,false);
-        if(!QFile::exists(video_mp4_scaled_clip_fullpath))//检查是否成功成功生成视频
+        const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_clip_fullpath,ScaledFramesFolderPath,"",CustRes_isEnabled,CustRes_height,CustRes_width,false);
+        if(assemblyResult < 0 || !QFile::exists(video_mp4_scaled_clip_fullpath))//检查是否成功成功生成视频
         {
             if(waifu2x_STOP)
             {

@@ -248,8 +248,9 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
             const QString clip = VideoClipsFolderPath + "/" + QString::number(action.value("clip").toInt()) + ".mp4";
             if (QFile::exists(clip) && !QFile::remove(clip))
                 failure = tr("Unable to replace the previous video segment.");
-            if (failure.isEmpty())
-                video_images2video(video_mp4_fullpath, clip, SplitFramesFolderPath, "", false, 1, 1, false);
+            if (failure.isEmpty()
+                && video_images2video(video_mp4_fullpath, clip, SplitFramesFolderPath, "", false, 1, 1, false) < 0)
+                failure = tr("Unable to inspect video frame dimensions.");
             if (failure.isEmpty() && !QFileInfo(clip).isFile()) failure = tr("Unable to assemble video segment.");
             else if (failure.isEmpty() && ui->checkBox_ShowInterPro->isChecked())
                 emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(action.value("duration").toInt());
@@ -363,8 +364,8 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         }
         int VideoClipNo = LastVideoClipNo+1;
         QString video_mp4_scaled_clip_fullpath = VideoClipsFolderPath+"/"+QString::number(VideoClipNo,10)+".mp4";
-        video_images2video(video_mp4_fullpath,video_mp4_scaled_clip_fullpath,SplitFramesFolderPath,"",false,1,1,false);
-        if(!QFile::exists(video_mp4_scaled_clip_fullpath))//检查是否成功成功生成视频
+        const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_clip_fullpath,SplitFramesFolderPath,"",false,1,1,false);
+        if(assemblyResult < 0 || !QFile::exists(video_mp4_scaled_clip_fullpath))//检查是否成功成功生成视频
         {
             if(waifu2x_STOP)
             {
@@ -516,8 +517,8 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
     //======================================== 组装 ======================================================
     QString video_mp4_scaled_fullpath = "";
     video_mp4_scaled_fullpath = file_path+"/"+file_name+"_W2xEX_VFI_"+file_ext+".mp4";
-    video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,SplitFramesFolderPath,AudioPath,false,1,1,false);
-    if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频
+    const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,SplitFramesFolderPath,AudioPath,false,1,1,false);
+    if(assemblyResult < 0 || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频
     {
         if(waifu2x_STOP)
         {
@@ -647,6 +648,9 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
         QMap<QString,int> res_map;
         int original_height;
         int original_width;
+#ifdef PLATFORM_LINUX
+        bool inspectedFrame = false;
+#endif
         for(int i=0; i<SourceImagesNames.size(); i++)
         {
             ImgName_tmp = SourceImagesNames.at(i);
@@ -658,11 +662,20 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                 original_width = res_map["width"];
                 if(original_height>0 && original_width>0)//判断是否读取失败
                 {
+#ifdef PLATFORM_LINUX
+                    inspectedFrame = true;
+#endif
                     isUhdInput = ((original_height*original_width)>=8294400);
                     break;
                 }
             }
         }
+#ifdef PLATFORM_LINUX
+        if (!inspectedFrame) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to inspect frame dimensions for UHD detection: ") + SourcePath);
+            return false;
+        }
+#endif
     }
     if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================

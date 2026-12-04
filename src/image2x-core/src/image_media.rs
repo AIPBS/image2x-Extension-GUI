@@ -166,6 +166,20 @@ pub(crate) fn run(
             let (width, height, alpha) = ctx.inspect(&input)?;
             json!({"width": width, "height": height, "alpha": alpha})
         }
+        ImageMediaRequest::CheckAlphaLoss {
+            original_path,
+            output_path,
+        } => {
+            let original = canonical_file(&original_path)?;
+            let has_alpha = ctx.inspect(&original)?.2;
+            let lost = if has_alpha {
+                let output = canonical_file(&output_path)?;
+                !ctx.inspect(&output)?.2
+            } else {
+                false
+            };
+            json!({"alpha_lost": lost})
+        }
         ImageMediaRequest::Preprocess {
             input_path,
             directory,

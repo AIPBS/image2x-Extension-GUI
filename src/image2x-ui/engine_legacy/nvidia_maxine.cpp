@@ -316,7 +316,9 @@ int MainWindow::NvidiaMaxine_Image(int rowNum, bool ReProcess_MissingAlphaChanne
     if (ReProcess_MissingAlphaChannel == false)
     {
         #ifdef PLATFORM_LINUX
-        const auto alphaLost = ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final);
+        const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
+            ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
+            : std::optional<bool>(false);
         if (!alphaLost) {
             Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
             return 0;
@@ -567,11 +569,11 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
     QString video_mp4_scaled_fullpath = file_path + "/" + file_name
         + "_maxine_" + file_ext + ".mp4";
 
-    video_images2video(video_mp4_fullpath, video_mp4_scaled_fullpath,
+    const int assemblyResult = video_images2video(video_mp4_fullpath, video_mp4_scaled_fullpath,
                        ScaledFramesFolderPath, AudioPath,
                        false, 0, 0, false);
 
-    if (QFile::exists(video_mp4_scaled_fullpath) == false)
+    if (assemblyResult < 0 || QFile::exists(video_mp4_scaled_fullpath) == false)
     {
         if (waifu2x_STOP)
         {

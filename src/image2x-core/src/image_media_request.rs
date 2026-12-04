@@ -8,6 +8,10 @@ pub enum ImageMediaRequest {
     Inspect {
         input_path: String,
     },
+    CheckAlphaLoss {
+        original_path: String,
+        output_path: String,
+    },
     Preprocess {
         input_path: String,
         directory: Option<String>,

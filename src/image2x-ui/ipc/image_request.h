@@ -33,25 +33,17 @@ inline QJsonObject inspect(BackendClient *client, const QString &path)
 {
     return run(client, {{"action", "inspect"}, {"input_path", path}});
 }
-inline std::optional<bool> alpha(BackendClient *client, const QString &path)
+inline std::optional<bool> alphaLost(BackendClient *client, const QString &source,
+                                     const QString &output)
 {
-    const QJsonObject result = inspect(client, path);
-    const QJsonValue value = result.value("data").toObject().value("alpha");
+    const QJsonObject result = run(client, {{"action", "check_alpha_loss"},
+        {"original_path", source}, {"output_path", output}});
+    const QJsonValue value = result.value("data").toObject().value("alpha_lost");
     if (!result.value("ok").toBool()
         || result.value("event").toString() != QStringLiteral("image_media_result")
         || !value.isBool())
         return std::nullopt;
     return value.toBool();
-}
-inline std::optional<bool> alphaLost(BackendClient *client, const QString &source,
-                                     const QString &output)
-{
-    const auto original = alpha(client, source);
-    if (!original) return std::nullopt;
-    if (!*original) return false;
-    const auto result = alpha(client, output);
-    if (!result) return std::nullopt;
-    return !*result;
 }
 inline bool resize(BackendClient *client, const QString &input, const QString &output,
                    int width, int height, Qt::AspectRatioMode mode)

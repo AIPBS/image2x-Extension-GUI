@@ -14,9 +14,15 @@ QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPa
 {
     const QJsonObject response = ImageRequest::inspect(backendClient, SourceFileFullPath);
     const QJsonObject data = response.value("data").toObject();
-    if (!response.value("ok").toBool())
+    const int width = data.value("width").toInt();
+    const int height = data.value("height").toInt();
+    if (!response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("image_media_result")
+        || width <= 0 || height <= 0) {
         emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to read the resolution of the image. [") + SourceFileFullPath + "]");
-    return {{"width", data.value("width").toInt()}, {"height", data.value("height").toInt()}};
+        return {};
+    }
+    return {{"width", width}, {"height", height}};
 }
 
 #ifdef PLATFORM_LINUX

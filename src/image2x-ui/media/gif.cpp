@@ -51,7 +51,11 @@ bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
         int width_new = qRound(ScaleRatio_double * Map_OrgRes["width"]);
         if(Height_new<1 || width_new<1)
         {
+#ifdef PLATFORM_LINUX
+            emit Send_TextBrowser_NewMessage(tr("Unable to calculate GIF dimensions: ") + SourceFile_fullPath);
+#else
             emit Send_TextBrowser_NewMessage("Warning! Unable to read the resolution of ["+SourceFile_fullPath+"]. This file will only be scaled to "+QString::number((int)ScaleRatio_double,10)+"X.");
+#endif
             return false;
         }
         //======== 存入自定义分辨率列表中 ============

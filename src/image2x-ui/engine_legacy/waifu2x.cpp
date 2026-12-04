@@ -458,6 +458,11 @@ int MainWindow::Waifu2xMainThread()
         if (!CustRes_isContained(path)) return true;
         const QMap<QString, QString> target = CustRes_getResMap(path);
         const QMap<QString, int> source = video ? video_get_Resolution(path) : Image_Gif_Read_Resolution(path);
+        if (source.value(QStringLiteral("width")) <= 0 || source.value(QStringLiteral("height")) <= 0)
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to read source dimensions: ") + path);
+            return false;
+        }
         const QJsonObject response = backendClient->runRequestBlocking({
             {QStringLiteral("type"), QStringLiteral("queue_progress")},
             {QStringLiteral("id"), QStringLiteral("auto-skip")},
@@ -839,6 +844,14 @@ int MainWindow::Waifu2xMainThread()
                 )
             {
                 isNeedRemoveFromCustResList = Gif_DoubleScaleRatioPrep(currentRowNumber);
+#ifdef PLATFORM_LINUX
+                if (!isNeedRemoveFromCustResList && !CustRes_isContained(sourceFileFullPath))
+                {
+                    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                    emit Send_progressbar_Add();
+                    continue;
+                }
+#endif
             }
             //=========
 #ifdef PLATFORM_LINUX

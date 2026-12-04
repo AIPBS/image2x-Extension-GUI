@@ -104,6 +104,9 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
         QMap<QString, int> res_map;
         int original_height;
         int original_width;
+#ifdef PLATFORM_LINUX
+        bool inspectedFrame = false;
+#endif
         for (int i = 0; i < SourceImagesNames.size(); i++)
         {
             ImgName_tmp = SourceImagesNames.at(i);
@@ -115,11 +118,20 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
                 original_width = res_map["width"];
                 if (original_height > 0 && original_width > 0)
                 {
+#ifdef PLATFORM_LINUX
+                    inspectedFrame = true;
+#endif
                     isUhdInput = ((original_height * original_width) >= 8294400);
                     break;
                 }
             }
         }
+#ifdef PLATFORM_LINUX
+        if (!inspectedFrame) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to inspect frame dimensions for UHD detection: ") + SourcePath);
+            return false;
+        }
+#endif
     }
     if (isUhdInput == true)
         emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
@@ -871,10 +883,10 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
         int VideoClipNo = LastVideoClipNo + 1;
         QString video_mp4_scaled_clip_fullpath = VideoClipsFolderPath + "/"
             + QString::number(VideoClipNo, 10) + ".mp4";
-        video_images2video(video_mp4_fullpath, video_mp4_scaled_clip_fullpath,
+        const int assemblyResult = video_images2video(video_mp4_fullpath, video_mp4_scaled_clip_fullpath,
                            SplitFramesFolderPath, "", false, 1, 1, false);
 
-        if (!QFile::exists(video_mp4_scaled_clip_fullpath))
+        if (assemblyResult < 0 || !QFile::exists(video_mp4_scaled_clip_fullpath))
         {
             if (waifu2x_STOP)
             {

@@ -37,6 +37,10 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
         "defaults_complete": first_run,
         "recycle_defaults": first_run,
         "beta_channel_default": request.beta && (first_run || upgrade),
+        "initial_values": {
+            "recycle": if first_run { Some(true) } else { None },
+            "update_channel": if request.beta && (first_run || upgrade) { Some(1) } else { None }
+        },
         "backup_exists": metadata["backup_exists"],
         "values": metadata["values"]
     }))

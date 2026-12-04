@@ -346,13 +346,25 @@ int MainWindow::Settings_Read_Apply()
     }
     if (metadata.value(QStringLiteral("initialize")).toBool())
     {
-        if (metadata.value(QStringLiteral("recycle_defaults")).toBool())
+        const QJsonValue initial = metadata.value(QStringLiteral("initial_values"));
+        const QJsonObject values = initial.toObject();
+        const QJsonValue recycle = values.value(QStringLiteral("recycle"));
+        const QJsonValue channel = values.value(QStringLiteral("update_channel"));
+        if (!initial.isObject() || (!recycle.isNull() && !recycle.isBool())
+            || (!channel.isNull() && !channel.isDouble())
+            || recycle.isUndefined() || channel.isUndefined())
         {
-            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->setChecked(1);
-            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->setChecked(1);
+            qWarning() << "Invalid initial settings values";
+            settingsLoadFailed = true;
+            return 1;
         }
-        if (metadata.value(QStringLiteral("beta_channel_default")).toBool())
-            comboBox_UpdateChannel_setCurrentIndex_self(1);
+        if (recycle.isBool())
+        {
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->setChecked(recycle.toBool());
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->setChecked(recycle.toBool());
+        }
+        if (channel.isDouble())
+            comboBox_UpdateChannel_setCurrentIndex_self(channel.toInt());
         if (Settings_Save(metadata.value(QStringLiteral("defaults_complete")).toBool()) != 0)
         {
             settingsLoadFailed = true;

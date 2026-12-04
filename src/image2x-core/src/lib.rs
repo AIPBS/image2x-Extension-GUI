@@ -7,6 +7,7 @@
 
 mod animation;
 mod animation_flow;
+mod compatibility_plan;
 pub mod component_install;
 mod engine_probe;
 mod file_discovery;
@@ -41,6 +42,7 @@ pub mod runtime;
 pub mod runtime_paths;
 mod settings_store;
 mod ui_progress;
+mod utility_probe;
 mod video_audio;
 mod video_clips;
 mod video_media;
@@ -155,6 +157,29 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
         },
         Request::Supporters { id } => match network_service::supporters(application_directory) {
             Ok(text) => Response::ok(id, "supporters", serde_json::json!({"text": text})),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::ComponentInstallStart {
+            id,
+            application_directory,
+            runtime_directory,
+            model_directory,
+            mode,
+        } => match component_install::start(
+            Path::new(&application_directory),
+            Path::new(&runtime_directory),
+            Path::new(&model_directory),
+            &mode,
+        ) {
+            Ok(()) => Response::ok(id, "component_install_started", serde_json::json!({})),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::ComponentInstallPoll { id } => match component_install::poll() {
+            Ok(status) => Response::ok(
+                id,
+                "component_install_status",
+                serde_json::to_value(status)?,
+            ),
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::ComponentInventory {
@@ -511,6 +536,33 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             };
             Response::ok(id, "image_result", result.wire_value()?)
         }
+        Request::CompatibilityPrepare { id, test_directory } => {
+            match compatibility_plan::prepare(Path::new(&test_directory)) {
+                Ok(()) => Response::ok(id, "compatibility_prepared", serde_json::json!({})),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
+        Request::CompatibilityPlan {
+            id,
+            application_directory,
+            test_directory,
+        } => Response::ok(
+            id,
+            "compatibility_plan",
+            serde_json::to_value(compatibility_plan::plan(
+                Path::new(&application_directory),
+                Path::new(&test_directory),
+            ))?,
+        ),
+        Request::UtilityProbe {
+            id,
+            utility,
+            directory,
+            input_path,
+        } => match utility_probe::probe(&utility, Path::new(&directory), Path::new(&input_path)) {
+            Ok(passed) => Response::ok(id, "utility_probe", serde_json::json!({"passed": passed})),
+            Err(error) => Response::error(id, error),
+        },
         Request::CompatibilityProbe {
             id,
             program,

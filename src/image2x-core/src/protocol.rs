@@ -144,6 +144,16 @@ pub enum Request {
     Supporters {
         id: String,
     },
+    ComponentInstallStart {
+        id: String,
+        application_directory: String,
+        runtime_directory: String,
+        model_directory: String,
+        mode: String,
+    },
+    ComponentInstallPoll {
+        id: String,
+    },
     ComponentInventory {
         id: String,
         runtime_directory: String,
@@ -324,6 +334,21 @@ pub enum Request {
         stages: Vec<ImageJobStage>,
         #[serde(default)]
         retry_count: u32,
+    },
+    CompatibilityPrepare {
+        id: String,
+        test_directory: String,
+    },
+    CompatibilityPlan {
+        id: String,
+        application_directory: String,
+        test_directory: String,
+    },
+    UtilityProbe {
+        id: String,
+        utility: String,
+        directory: String,
+        input_path: String,
     },
     CompatibilityProbe {
         id: String,

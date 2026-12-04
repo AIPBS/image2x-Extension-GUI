@@ -29,6 +29,8 @@
 - Move progress, frame validation, and service decisions into the Rust backend.
 - Move Linux settings upgrade and reset decisions into the Rust backend.
 - Move compatibility GPU and CPU fallback decisions into the Rust backend.
+- Move Linux compatibility planning, utility checks, and component installation
+  coordination into the Rust backend.
 - Move resolution selection and progress counting into the Rust backend.
 - Move platform file handling and finish-action policy into the Rust backend.
 
@@ -42,6 +44,7 @@
 - Stop video assembly when required frame inspection fails.
 - Report video assembly errors instead of treating an old output as successful.
 - Keep apply-to-all resolution changes consistent when the file list changes.
+- Show untested compatibility fallbacks as not tested.
 
 ## v1.6.1 (2026-10-14)
 

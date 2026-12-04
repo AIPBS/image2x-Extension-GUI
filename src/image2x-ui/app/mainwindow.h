@@ -523,6 +523,7 @@ public:
     //拆分视频
     void video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath);
     //组装视频
+    // Negative means assembly failed; callers must not trust an existing output.
     int video_images2video(QString VideoPath,QString video_mp4_scaled_fullpath,QString ScaledFrameFolderPath,QString AudioPath,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled);
     //读取输出视频的设定参数
     QString video_ReadSettings_OutputVid(QString AudioPath);

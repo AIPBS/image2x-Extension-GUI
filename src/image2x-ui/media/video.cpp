@@ -1464,7 +1464,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     if (!VideoRequest::policySucceeded(policy))
     {
         emit Send_TextBrowser_NewMessage(policy.value("data").toObject().value("message").toString());
-        return 0;
+        return -1;
     }
     for (const QJsonValue &option : policy.value("data").toObject().value("options").toArray())
         policyOptions.append(option.toString());
@@ -1536,7 +1536,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
 #endif
     QString ffmpeg_path = Current_Path+"/ffmpeg_waifu2xEX.exe";
     int FrameNumDigits = video_get_frameNumDigits(VideoPath);
-    if(FrameNumDigits==0)return 0;
+    if(FrameNumDigits==0)return -1;
     QFileInfo vfinfo(VideoPath);
     QString video_dir = file_getFolderPath(vfinfo);
     QString video_filename = file_getBaseName(VideoPath);
@@ -1546,7 +1546,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     if(fps == "0.0")
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+VideoPath+tr("]. Error: [Unable to get video frame rate.]"));
-        return 0;
+        return -1;
     }
     //=============== 补帧 ===============
     QString VFI_FolderPath_tmp = video_dir+"/"+video_filename+"_PostVFI_W2xEX";
@@ -1576,7 +1576,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                 //==========
 #ifdef PLATFORM_LINUX
                 fps = VideoRequest::multiplyFps(backendClient, fps, Old_MultipleOfFPS);
-                if (fps.isEmpty()) { emit Send_TextBrowser_NewMessage(tr("Unable to calculate interpolated frame rate.")); return 0; }
+                if (fps.isEmpty()) { emit Send_TextBrowser_NewMessage(tr("Unable to calculate interpolated frame rate.")); return -1; }
 #else
                 QStringList FPS_Nums = fps.split("/");
                 fps = QString("%1/%2").arg(FPS_Nums.at(0).toDouble() * Old_MultipleOfFPS).arg(FPS_Nums.at(1).toDouble());
@@ -1592,7 +1592,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                 ScaledFrameFolderPath = VFI_FolderPath_tmp;
 #ifdef PLATFORM_LINUX
                 fps = VideoRequest::multiplyFps(backendClient, fps, ui->spinBox_MultipleOfFPS_VFI->value());
-                if (fps.isEmpty()) { emit Send_TextBrowser_NewMessage(tr("Unable to calculate interpolated frame rate.")); return 0; }
+                if (fps.isEmpty()) { emit Send_TextBrowser_NewMessage(tr("Unable to calculate interpolated frame rate.")); return -1; }
 #else
                 QStringList FPS_Nums = fps.split("/");
                 fps = QString("%1/%2").arg(FPS_Nums.at(0).toDouble() * ui->spinBox_MultipleOfFPS_VFI->value()).arg(FPS_Nums.at(1).toDouble());
@@ -1607,7 +1607,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                     ScaledFrameFolderPath = VFI_FolderPath_tmp;
 #ifdef PLATFORM_LINUX
                     fps = VideoRequest::multiplyFps(backendClient, fps, ui->spinBox_MultipleOfFPS_VFI->value());
-                    if (fps.isEmpty()) { emit Send_TextBrowser_NewMessage(tr("Unable to calculate interpolated frame rate.")); return 0; }
+                    if (fps.isEmpty()) { emit Send_TextBrowser_NewMessage(tr("Unable to calculate interpolated frame rate.")); return -1; }
 #else
                     QStringList FPS_Nums = fps.split("/");
                     fps = QString("%1/%2").arg(FPS_Nums.at(0).toDouble() * ui->spinBox_MultipleOfFPS_VFI->value()).arg(FPS_Nums.at(1).toDouble());
@@ -1620,7 +1620,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                     {
                         file_DelDir(VFI_FolderPath_tmp);
                         if(waifu2x_STOP==false)emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+"]");
-                        return 0;
+                        return -1;
                     }
                     //如果插帧失败但是已经超分辨率且没分段
                     else
@@ -1667,7 +1667,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     {
         emit Send_TextBrowser_NewMessage(assembly.value("data").toObject().value("message").toString());
         if (Del_DenoisedAudio) QFile::remove(AudioPath);
-        return 0;
+        return -1;
     }
     const QString warning = assembly.value("data").toObject().value("warning").toString();
     if (!warning.isEmpty()) emit Send_TextBrowser_NewMessage(warning);
@@ -1693,7 +1693,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
             QFile::remove(video_mp4_scaled_fullpath);
             file_DelDir(VFI_FolderPath_tmp);
             if(Del_DenoisedAudio)QFile::remove(AudioPath);
-            return 0;
+            return -1;
         }
     }
     //============== 尝试在Win7下可能兼容的指令 ================================
@@ -1718,7 +1718,7 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                 QFile::remove(video_mp4_scaled_fullpath);
                 file_DelDir(VFI_FolderPath_tmp);
                 if(Del_DenoisedAudio)QFile::remove(AudioPath);
-                return 0;
+                return -1;
             }
         }
     }

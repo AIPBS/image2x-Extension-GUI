@@ -36,6 +36,7 @@
 - Preserve disabled transparency detection and report missing image dimensions.
 - Correct image-dimension error handling and restore the Linux application build.
 - Stop video assembly when required frame inspection fails.
+- Report video assembly errors instead of treating an old output as successful.
 
 ## v1.6.1 (2026-10-14)
 

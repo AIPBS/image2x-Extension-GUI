@@ -250,7 +250,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
                 failure = tr("Unable to replace the previous video segment.");
             if (failure.isEmpty()
                 && video_images2video(video_mp4_fullpath, clip, SplitFramesFolderPath, "", false, 1, 1, false) < 0)
-                failure = tr("Unable to inspect video frame dimensions.");
+                failure = tr("Unable to assemble video segment.");
             if (failure.isEmpty() && !QFileInfo(clip).isFile()) failure = tr("Unable to assemble video segment.");
             else if (failure.isEmpty() && ui->checkBox_ShowInterPro->isChecked())
                 emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(action.value("duration").toInt());

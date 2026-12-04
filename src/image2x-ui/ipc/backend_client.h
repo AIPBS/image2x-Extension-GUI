@@ -62,6 +62,7 @@ public:
     void listModels();
     void validateRuntime();
     bool isConnected() const;
+    QString socketName() const { return socketPath; }
     bool hasRuntimeRecords() const;
     bool runtimeAvailable(const QString &engine) const;
     QString runtimeDirectory(const QString &engine) const;

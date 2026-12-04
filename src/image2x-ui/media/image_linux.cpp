@@ -1,0 +1,53 @@
+#include "mainwindow.h"
+#include "ui_mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "image_request.h"
+
+void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
+{
+    ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", ImageRequest::aspect(CustRes_AspectRatioMode)}}, [this] { return waifu2x_STOP || QProcess_stop; });
+}
+
+QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
+{
+    const QJsonObject response = ImageRequest::inspect(backendClient, SourceFileFullPath);
+    const QJsonObject data = response.value("data").toObject();
+    if (!response.value("ok").toBool())
+        emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to read the resolution of the image. [") + SourceFileFullPath + "]");
+    return {{"width", data.value("width").toInt()}, {"height", data.value("height").toInt()}};
+}
+
+QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
+{
+    const QString scale = CustRes_isContained(OriginalSourceImage_fullPath)
+        ? CustRes_getResMap(OriginalSourceImage_fullPath).value("width") + "x" + CustRes_getResMap(OriginalSourceImage_fullPath).value("height")
+        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    QJsonObject request{{"action", "save"}, {"original_path", OriginalSourceImage_fullPath}, {"input_path", ScaledImage_fullPath},
+                        {"format", ui->comboBox_ImageSaveFormat->currentText()}, {"quality", ui->spinBox_ImageQualityLevel->value()},
+                        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()}, {"scale_label", scale}};
+    if (isDenoiseLevelEnabled) request.insert("denoise", DenoiseLevel);
+    const QJsonObject response = ImageRequest::run(backendClient, request, [this] { return waifu2x_STOP || QProcess_stop; });
+    if (!response.value("ok").toBool()) {
+        emit Send_TextBrowser_NewMessage(tr("Error: Can't convert [") + ScaledImage_fullPath + "].");
+        return ScaledImage_fullPath;
+    }
+    return response.value("data").toObject().value("output_path").toString();
+}
+
+bool MainWindow::Imgae_hasAlphaChannel(int rowNum)
+{
+    return ImageRequest::alpha(backendClient, Table_model_image->item(rowNum,2)->text());
+}
+
+QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel)
+{
+    const QJsonObject response = ImageRequest::run(backendClient, {{"action", "preprocess"}, {"input_path", ImagePath},
+        {"alpha", ReProcess_AlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"enabled", ui->checkBox_PreProcessImage->isChecked()}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    if (!response.value("ok").toBool()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to pre-process image; using the original: ") + ImagePath);
+        return ImagePath;
+    }
+    return response.value("data").toObject().value("output_path").toString();
+}
+#endif

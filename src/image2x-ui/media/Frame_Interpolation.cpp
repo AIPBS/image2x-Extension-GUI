@@ -23,6 +23,8 @@
 #include "../test_support/frame_gpu_probe.h"
 #include <chrono>
 #include <future>
+#include <QUuid>
+#include <QThread>
 #endif
 /*
 对视频进行仅插帧(分段)
@@ -138,6 +140,15 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
     int LastVideoClipNo = -1;
+#ifdef PLATFORM_LINUX
+    QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+    if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+    StartTime = segmentState.value("start_time").toInt();
+    isSplitComplete = segmentState.value("split_complete").toBool();
+    isScaleComplete = segmentState.value("scale_complete").toBool();
+    OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
+    LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+#else
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -149,6 +160,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
         LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
     }
+#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -178,13 +190,115 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
                     正式开始处理
     ============================================
     */
+#ifdef PLATFORM_LINUX
+    const QString workflowId = QStringLiteral("video-workflow-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QString workflowOutput = SourceFile_FolderPath+"/"+SourceFile_BaseName
+        +"_W2xEX_VFI_"+SourceFile_Suffix+".mp4";
+    auto workflowRequest = [this, &workflowId](QJsonObject request) {
+        request.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
+        request.insert("job_id", workflowId);
+        return backendClient->runRequestBlocking(request, 10000);
+    };
+    const QJsonObject started = workflowRequest({
+        {"type", "video_workflow_start"}, {"path", VideoConfiguration_fullPath},
+        {"duration", VideoDuration}, {"segment_duration", SegmentDuration}, {"timeout_ms", 3600000}
+    });
+    if (!started.value("ok").toBool())
+    {
+        emit Send_TextBrowser_NewMessage(started.value("data").toObject().value("message").toString());
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    while (true)
+    {
+        if (waifu2x_STOP || QProcess_stop)
+        {
+            workflowRequest({{"type", "video_workflow_cancel"}});
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+            return 0;
+        }
+        const QJsonObject response = workflowRequest({{"type", "video_workflow_poll"}});
+        if (!response.value("ok").toBool())
+        {
+            emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
+        const QJsonObject action = response.value("data").toObject();
+        const QString stage = action.value("stage").toString();
+        if (stage == "finished") break;
+        if (stage == "waiting") { QThread::msleep(100); continue; }
+        QString failure;
+        if (stage == "extract")
+        {
+            file_DelDir(SplitFramesFolderPath);
+            file_mkDir(SplitFramesFolderPath);
+            video_video2images_ProcessBySegment(video_mp4_fullpath, SplitFramesFolderPath,
+                action.value("start").toInt(), action.value("duration").toInt());
+            if (file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath).isEmpty())
+                failure = tr("Unable to extract video frames.");
+        }
+        else if (stage == "assemble")
+        {
+            if (!file_isDirExist(VideoClipsFolderPath)) file_mkDir(VideoClipsFolderPath);
+            const QString clip = VideoClipsFolderPath + "/" + QString::number(action.value("clip").toInt()) + ".mp4";
+            if (QFile::exists(clip) && !QFile::remove(clip))
+                failure = tr("Unable to replace the previous video segment.");
+            if (failure.isEmpty())
+                video_images2video(video_mp4_fullpath, clip, SplitFramesFolderPath, "", false, 1, 1, false);
+            if (failure.isEmpty() && !QFileInfo(clip).isFile()) failure = tr("Unable to assemble video segment.");
+            else if (failure.isEmpty() && ui->checkBox_ShowInterPro->isChecked())
+                emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(action.value("duration").toInt());
+        }
+        else if (stage == "finalize")
+        {
+            QFile::remove(workflowOutput);
+            video_AssembleVideoClips(VideoClipsFolderPath, VideoClipsFolderName, workflowOutput, AudioPath);
+            if (!QFileInfo(workflowOutput).isFile()) failure = tr("Unable to assemble video clips.");
+        }
+        else failure = tr("Unknown video workflow stage.");
+        if (waifu2x_STOP || QProcess_stop) failure = tr("Video workflow interrupted.");
+        QJsonObject acknowledgment{{"type", "video_workflow_respond"},
+                                   {"sequence", action.value("sequence")}};
+        if (!failure.isEmpty()) acknowledgment.insert("error", failure);
+        const QJsonObject ack = workflowRequest(acknowledgment);
+        if (!ack.value("ok").toBool())
+        {
+            workflowRequest({{"type", "video_workflow_cancel"}});
+            emit Send_TextBrowser_NewMessage(ack.value("data").toObject().value("message").toString());
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
+    }
+#else
     int SegmentDuration_tmp=0;
+#ifndef PLATFORM_LINUX
     int TimeLeft_tmp=0;
+#endif
+#ifdef PLATFORM_LINUX
+    while(true)
+#else
     while(VideoDuration>StartTime)
+#endif
     {
         /*==========================
                 计算视频片段时间
         ==========================*/
+#ifdef PLATFORM_LINUX
+        segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
+        if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+        if (segmentState.value("stage").toString() == "finished") break;
+        StartTime = segmentState.value("start_time").toInt();
+        SegmentDuration_tmp = segmentState.value("duration").toInt();
+        isSplitComplete = segmentState.value("split_complete").toBool();
+        isScaleComplete = segmentState.value("scale_complete").toBool();
+        LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
+        read_OLD_SegmentDuration = false;
+#else
         TimeLeft_tmp = VideoDuration-StartTime;
         if((TimeLeft_tmp)>=SegmentDuration)
         {
@@ -199,6 +313,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
             SegmentDuration_tmp = OLD_SegmentDuration;
             read_OLD_SegmentDuration=false;
         }
+#endif
         /*==========================
                  拆分视频片段
         ==========================*/
@@ -267,20 +382,30 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         {
             emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
         }
+#ifdef PLATFORM_LINUX
+        StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
+        if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
+#else
         StartTime+=SegmentDuration_tmp;
+#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo=VideoClipNo;
+#ifndef PLATFORM_LINUX
         emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
+#endif
     }
+#endif
     emit Send_CurrentFileProgress_Stop();
     //======================================================
     //                    组装(片段到成片)
     //======================================================
     QString video_mp4_scaled_fullpath = "";
     video_mp4_scaled_fullpath = SourceFile_FolderPath+"/"+SourceFile_BaseName+"_W2xEX_VFI_"+SourceFile_Suffix+".mp4";
+#ifndef PLATFORM_LINUX
     QFile::remove(video_mp4_scaled_fullpath);
     video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
+#endif
     if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
     {
         if(waifu2x_STOP)
@@ -479,11 +604,23 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     //=======
     emit Send_TextBrowser_NewMessage(tr("Starting to interpolate frames in:[")+SourcePath+"]");
     //==== 检测是否启用了自动调整线程数量,若启用则强制设定重试次数大于6 ====
+#ifdef PLATFORM_LINUX
+    int retryCount = 0;
+    QString retryError;
+    if (!backendClient || !FrameRequest::retryCount(backendClient, ui->spinBox_retry->value(),
+            ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked(),
+            ui->checkBox_MultiThread_VFI->isChecked(), &retryCount, &retryError))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan frame retries: ") + retryError);
+        return false;
+    }
+#else
     int retry_add = 0;
     if(ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()==true && ui->spinBox_retry->value()<6 && ui->checkBox_MultiThread_VFI->isChecked())
     {
         retry_add = 6-ui->spinBox_retry->value();
     }
+#endif
 #ifdef PLATFORM_LINUX
     // Capture values once. Later widget edits must not change an active job's
     // backend route, model, CLI settings, frame multiplier, or retry budget.
@@ -493,7 +630,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
         selectedEngineIndex, FrameRequest::modelForEngine(selectedEngineIndex, ui->comboBox_Model_VFI->currentText().trimmed()),
         QProcess::splitCommand(FrameInterpolation_ReadConfig(false, targetFrames)),
         selectedFpsMultiple,
-        qMax(0, ui->spinBox_retry->value() + retry_add - 1),
+        retryCount,
         ui->checkBox_ShowInterPro->isChecked()};
 #endif
     //==== 检查是否正在使用rife,若使用则检测是否需要启用uhd模式 ====

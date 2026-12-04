@@ -11,6 +11,28 @@
 
 namespace FrameRequest
 {
+inline bool retryCount(BackendClient *backend, int attempts, bool autoAdjust,
+                       bool multiThread, int *count, QString *error)
+{
+    const QJsonObject response = backend->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("queue_frame_retries")},
+        {QStringLiteral("id"), QStringLiteral("frame-retries")},
+        {QStringLiteral("attempts"), attempts},
+        {QStringLiteral("auto_adjust"), autoAdjust},
+        {QStringLiteral("multi_thread"), multiThread}
+    }, 3000);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || !data.value(QStringLiteral("retry_count")).isDouble())
+    {
+        *error = data.value(QStringLiteral("message")).toString();
+        if (error->isEmpty()) *error = QStringLiteral("Invalid retry planning response.");
+        return false;
+    }
+    *count = data.value(QStringLiteral("retry_count")).toInt(-1);
+    return *count >= 0;
+}
+
 inline QString modelForEngine(int engineIndex, const QString &selectedModel)
 {
     if (engineIndex == 1) return QStringLiteral("cain");

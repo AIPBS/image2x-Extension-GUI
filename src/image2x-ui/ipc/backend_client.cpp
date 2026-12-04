@@ -25,6 +25,7 @@
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QThread>
+#include <QTimer>
 #include <limits>
 
 BackendClient::BackendClient(QObject *parent)
@@ -158,8 +159,19 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
     }
 
     QLocalSocket requestSocket;
-    requestSocket.connectToServer(socketPath);
-    if (!requestSocket.waitForConnected(1000))
+    QElapsedTimer connectionTimer;
+    connectionTimer.start();
+    while (true)
+    {
+        requestSocket.abort();
+        requestSocket.connectToServer(socketPath);
+        if (requestSocket.waitForConnected(100))
+            break;
+        if (connectionTimer.elapsed() >= 3000)
+            break;
+        QThread::msleep(20);
+    }
+    if (requestSocket.state() != QLocalSocket::ConnectedState)
     {
         return QJsonObject{{QStringLiteral("ok"), false},
                            {QStringLiteral("event"), QStringLiteral("error")},
@@ -348,7 +360,11 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
         {QStringLiteral("retry_count"), retryCount},
         {QStringLiteral("timeout_ms"), timeoutMs},
     };
-    const QJsonObject response = runRequestBlocking(request, timeoutMs + 5000);
+    const qint64 maximum = std::numeric_limits<int>::max();
+    qint64 waitMs = qMax(1, timeoutMs);
+    for (qint64 factor : {qMax<qint64>(1, stages.size()), qint64(qMax(0, retryCount)) + 1})
+        waitMs = waitMs > (maximum - 5000) / factor ? maximum - 5000 : waitMs * factor;
+    const QJsonObject response = runRequestBlocking(request, int(waitMs + 5000));
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
     result.started = data.value(QStringLiteral("started")).toBool();
@@ -424,10 +440,15 @@ void BackendClient::listModels()
 
 void BackendClient::connectSocket()
 {
+    if (socket.state() != QLocalSocket::UnconnectedState)
+        return;
     socket.connectToServer(socketPath);
     if (!socket.waitForConnected(1000))
     {
-        emit unavailable(socket.errorString());
+        if (backendProcess.state() != QProcess::NotRunning)
+            QTimer::singleShot(100, this, &BackendClient::connectSocket);
+        else
+            emit unavailable(socket.errorString());
     }
 }
 

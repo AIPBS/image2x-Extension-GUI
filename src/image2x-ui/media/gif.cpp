@@ -19,6 +19,9 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "animation_request.h"
+#endif
 /*
 根据行数从自定义分辨率列表移除gif文件
 */
@@ -66,6 +69,10 @@ bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
 */
 int MainWindow::Gif_getDuration(QString gifPath)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "duration"}, {"input", gifPath}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    return response.value("data").toObject().value("duration").toInt();
+#else
     //========================= 调用ffprobe读取GIF信息 ======================
     QProcess *Get_GifAvgFPS_process = new QProcess();
     QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+gifPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
@@ -127,21 +134,31 @@ int MainWindow::Gif_getDuration(QString gifPath)
         Duration = ((movie.nextFrameDelay()/100)+1)/10;
     }
     return Duration;
+#endif
 }
 /*
 获取gif帧数量的位数
 */
 int MainWindow::Gif_getFrameDigits(QString gifPath)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "frame_digits"}, {"input", gifPath}});
+    return response.value("data").toObject().value("digits").toInt();
+#else
     QMovie movie(gifPath);
     int FrameCount=1+(int)log10(movie.frameCount());//获取frame位数
     return FrameCount;
+#endif
 }
 /*
 拆分gif
 */
 void MainWindow::Gif_splitGif(QString gifPath,QString SplitFramesFolderPath)
 {
+#ifdef PLATFORM_LINUX
+    emit Send_TextBrowser_NewMessage(tr("Start splitting GIF:[")+gifPath+"]");
+    AnimationRequest::run(backendClient, {{"operation", "split"}, {"input", gifPath}, {"folder", SplitFramesFolderPath}, {"format", "gif"}}, [this] { return waifu2x_STOP || QProcess_stop; });
+#else
     emit Send_TextBrowser_NewMessage(tr("Start splitting GIF:[")+gifPath+"]");
     int FrameDigits = Gif_getFrameDigits(gifPath);
     //删除并新建帧文件夹
@@ -163,12 +180,25 @@ void MainWindow::Gif_splitGif(QString gifPath,QString SplitFramesFolderPath)
         while(!SplitGIF->waitForFinished(100)&&!QProcess_stop) {}
     }
     emit Send_TextBrowser_NewMessage(tr("Finish splitting GIF:[")+gifPath+"]");
+#endif
 }
 /*
 组装gif
 */
-void MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int Duration,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled,QString SourceGifFullPath)
+bool MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int Duration,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled,QString SourceGifFullPath)
 {
+#ifdef PLATFORM_LINUX
+    const QString aspect = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? "ignore"
+        : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? "fit" : "expand";
+    const QJsonObject policy = AnimationRequest::flow(backendClient, {{"action", "geometry"}, {"source", SourceGifFullPath},
+        {"scale", int(ui->doubleSpinBox_ScaleRatio_gif->value())}, {"overscaled", isOverScaled}, {"gif", true}, {"aspect", aspect},
+        {"custom_width", CustRes_isEnabled ? QJsonValue(CustRes_width) : QJsonValue()},
+        {"custom_height", CustRes_isEnabled ? QJsonValue(CustRes_height) : QJsonValue()}});
+    if (!policy.value("ok").toBool()) return false;
+    const QString geometry = policy.value("data").toObject().value("geometry").toString();
+    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "assemble_gif"}, {"input", SourceGifFullPath}, {"folder", ScaledFramesPath}, {"output", ResGifPath}, {"delay", Duration}, {"geometry", geometry}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    return response.value("ok").toBool();
+#else
     emit Send_TextBrowser_NewMessage(tr("Start to assemble GIF:[")+ResGifPath+"]");
     //===============================
     QString resize_cmd ="";
@@ -224,7 +254,7 @@ void MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int
         if(QFile::exists(ResGifPath))
         {
             emit Send_TextBrowser_NewMessage(tr("Finish assembling GIF:[")+ResGifPath+"]");
-            return;
+            return true;
         }
         AssembleGIF->kill();
     }
@@ -271,13 +301,18 @@ void MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int
         emit Send_TextBrowser_NewMessage(tr("Finish assembling GIF:[")+ResGifPath+"]");
         if(ui->checkBox_DisableResize_gif->isChecked()==false)emit Send_Set_checkBox_DisableResize_gif_Checked();
     }
-    return;
+    return QFile::exists(ResGifPath);
+#endif
 }
 /*
 压缩gif
 */
 QString MainWindow::Gif_compressGif(QString gifPath,QString gifPath_compressd)
 {
+#ifdef PLATFORM_LINUX
+    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "optimize"}, {"input", gifPath}, {"output", gifPath_compressd}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    return response.value("ok").toBool() ? response.value("data").toObject().value("output").toString() : gifPath;
+#else
     emit Send_TextBrowser_NewMessage(tr("Starting to optimize GIF:[")+gifPath+"]");
     //=====
     QString program = Current_Path+"/gifsicle_waifu2xEX.exe";
@@ -307,4 +342,5 @@ QString MainWindow::Gif_compressGif(QString gifPath,QString gifPath_compressd)
     QFile::remove(gifPath);
     emit Send_TextBrowser_NewMessage(tr("Finish optimizing GIF:[")+gifPath+"]");
     return gifPath_compressd;//返回处理完成的文件路径
+#endif
 }

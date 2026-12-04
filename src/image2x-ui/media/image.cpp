@@ -21,6 +21,7 @@
 /*
 多线程调整文件夹内图片大小
 */
+#ifndef PLATFORM_LINUX
 void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
 {
     if(file_isDirExist(ImagesFolderPath)==false)return;
@@ -56,7 +57,9 @@ void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QS
     }
     return;
 }
+#endif
 
+#ifndef PLATFORM_LINUX
 void MainWindow::ResizeImage_MultiThread(int New_width,int New_height,QString ImagesPath)
 {
     QImage qimage_adj(ImagesPath);
@@ -73,6 +76,7 @@ void MainWindow::ResizeImage_MultiThread(int New_width,int New_height,QString Im
     QMutex_ResizeImage_MultiThread.unlock();
     return;
 }
+#endif
 
 /*
 根据分辨率判断是否跳过
@@ -121,6 +125,7 @@ bool MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
 /*
 读取图片和GIF的分辨率
 */
+#ifndef PLATFORM_LINUX
 QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
     QString program = Current_Path+"/identify_waifu2xEX.exe";
@@ -163,10 +168,12 @@ QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPa
         return res_map;
     }
 }
+#endif
 /*
 修改图片的 格式 与 图像质量
 返回修改完成后文件的路径
 */
+#ifndef PLATFORM_LINUX
 QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
 {
     QString FinalFile_FullName = "";
@@ -261,6 +268,7 @@ QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_ful
     return FinalFile_FullPath;
 #endif
 }
+#endif
 /*
 根据保存的格式判断是否要启用 质量等级 调整
 */
@@ -279,6 +287,7 @@ void MainWindow::on_comboBox_ImageSaveFormat_currentIndexChanged(int)
 /*
 判断图片是否含有透明通道
 */
+#ifndef PLATFORM_LINUX
 bool MainWindow::Imgae_hasAlphaChannel(int rowNum)
 {
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
@@ -286,9 +295,11 @@ bool MainWindow::Imgae_hasAlphaChannel(int rowNum)
     QImage QImage_SourceFile_fullPath(SourceFile_fullPath);
     return QImage_SourceFile_fullPath.hasAlphaChannel();
 }
+#endif
 /*
 预处理图片
 */
+#ifndef PLATFORM_LINUX
 QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel)
 {
     if(QFile::exists(ImagePath)==false)
@@ -383,3 +394,4 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     return OutPut_Path;
 #endif
 }
+#endif

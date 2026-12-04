@@ -48,6 +48,7 @@ BackendClient::BackendClient(QObject *parent)
     connect(&socket, &QLocalSocket::disconnected, this, [this] {
         progressInFlight = false;
         fileEstimatePending = false;
+        fileEstimateRequestId.clear();
         pendingData.clear();
         if (!progressRequests.isEmpty())
             emit unavailable(QStringLiteral("Progress updates are waiting for the backend."));
@@ -479,14 +480,50 @@ void BackendClient::requestSupporters(const QString &requestId)
 
 void BackendClient::queueUiProgress(QJsonObject request)
 {
+    const QString action = request.value(QStringLiteral("action")).toString();
+    if (action == QStringLiteral("reset") || action == QStringLiteral("complete"))
+        invalidateProgressEstimates();
     const quint64 sequence = ++progressSequence;
     request.insert(QStringLiteral("type"), QStringLiteral("ui_progress"));
     request.insert(QStringLiteral("id"), QStringLiteral("ui-progress-%1").arg(sequence));
     request.insert(QStringLiteral("session"), progressSession);
     request.insert(QStringLiteral("sequence"), double(sequence));
+    request.insert(QStringLiteral("generation"), double(progressGenerationValue));
     progressRequests.enqueue(request);
     if (!isConnected())
         emit unavailable(QStringLiteral("Progress updates are waiting for the backend."));
+    sendNextUiProgress();
+}
+
+void BackendClient::invalidateProgressEstimates()
+{
+    ++progressGenerationValue;
+}
+
+void BackendClient::recoverUiProgress()
+{
+    // A rejected operation was not applied. Rebase the remaining ordered work
+    // onto the last acknowledged snapshot instead of blocking the queue.
+    QQueue<QJsonObject> pending = progressRequests;
+    progressRequests.clear();
+    progressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    progressSequence = 0;
+    QJsonObject restore{{QStringLiteral("action"), QStringLiteral("restore")},
+                        {QStringLiteral("current"), acknowledgedCurrent},
+                        {QStringLiteral("finished"), acknowledgedCurrent},
+                        {QStringLiteral("total"), acknowledgedTotal},
+                        {QStringLiteral("generation"), double(progressGenerationValue)}};
+    pending.prepend(restore);
+    while (!pending.isEmpty())
+    {
+        QJsonObject request = pending.dequeue();
+        const quint64 sequence = ++progressSequence;
+        request.insert(QStringLiteral("type"), QStringLiteral("ui_progress"));
+        request.insert(QStringLiteral("id"), QStringLiteral("ui-progress-%1-%2").arg(progressSession).arg(sequence));
+        request.insert(QStringLiteral("session"), progressSession);
+        request.insert(QStringLiteral("sequence"), double(sequence));
+        progressRequests.enqueue(request);
+    }
     sendNextUiProgress();
 }
 
@@ -510,7 +547,8 @@ bool BackendClient::requestFileEstimate(QJsonObject request)
     if (!isConnected() || fileEstimatePending)
         return false;
     request.insert(QStringLiteral("type"), QStringLiteral("queue_progress"));
-    request.insert(QStringLiteral("id"), QStringLiteral("file-progress-estimate"));
+    fileEstimateRequestId = QStringLiteral("file-progress-estimate-%1").arg(nextRequestId++);
+    request.insert(QStringLiteral("id"), fileEstimateRequestId);
     fileEstimateGeneration = request.take(QStringLiteral("generation")).toDouble();
     fileEstimatePending = true;
     send(request);
@@ -557,19 +595,50 @@ void BackendClient::readSocket()
             progressInFlight = false;
             if (event.value(QStringLiteral("ok")).toBool())
             {
-                progressRequests.dequeue();
-                emit uiProgress(event.value(QStringLiteral("data")).toObject());
+                const QJsonObject request = progressRequests.dequeue();
+                QJsonObject data = event.value(QStringLiteral("data")).toObject();
+                const QString action = data.value(QStringLiteral("action")).toString();
+                if (action == QStringLiteral("reset") || action == QStringLiteral("advance")
+                    || action == QStringLiteral("complete") || action == QStringLiteral("restore"))
+                {
+                    acknowledgedCurrent = data.value(QStringLiteral("current")).toInt();
+                    acknowledgedTotal = data.value(QStringLiteral("total")).toInt();
+                }
+                data.insert(QStringLiteral("generation"), request.value(QStringLiteral("generation")));
+                emit uiProgress(data);
                 sendNextUiProgress();
             }
             else
             {
-                emit unavailable(QStringLiteral("Progress update retained: ")
-                    + event.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
+                const QString message = event.value(QStringLiteral("data")).toObject()
+                                            .value(QStringLiteral("message")).toString();
+                if (message == QStringLiteral("progress sequence is out of order"))
+                {
+                    emit unavailable(QStringLiteral("Progress state was lost; restoring queued updates."));
+                    recoverUiProgress();
+                    continue;
+                }
+                const QString action = progressRequests.dequeue().value(QStringLiteral("action")).toString();
+                emit unavailable(QStringLiteral("Progress update failed (%1): ").arg(action)
+                    + message);
+                if (action == QStringLiteral("restore"))
+                {
+                    while (!progressRequests.isEmpty())
+                        emit unavailable(QStringLiteral("Progress update failed (%1): backend state could not be restored.")
+                            .arg(progressRequests.dequeue().value(QStringLiteral("action")).toString()));
+                    progressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                    progressSequence = 0;
+                    acknowledgedCurrent = 0;
+                    acknowledgedTotal = 0;
+                }
+                else
+                    recoverUiProgress();
             }
         }
-        if (id == QStringLiteral("file-progress-estimate"))
+        if (fileEstimatePending && id == fileEstimateRequestId)
         {
             fileEstimatePending = false;
+            fileEstimateRequestId.clear();
             if (event.value(QStringLiteral("ok")).toBool())
             {
                 QJsonObject data = event.value(QStringLiteral("data")).toObject();

@@ -15,6 +15,7 @@ pub struct Request {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
     Reset { total: u64 },
+    Restore { total: u64, finished: u64 },
     Advance,
     Complete { total: u64 },
     Estimate { elapsed: u64 },
@@ -56,6 +57,16 @@ pub fn execute(request: Request) -> Result<Value, String> {
             state.eta = 0;
             json!({"action":"reset", "current":0, "total":total})
         }
+        Action::Restore { total, finished } => {
+            if finished > i32::MAX as u64 || total > i32::MAX as u64 {
+                return Err("progress exceeds display range".into());
+            }
+            state.total = total;
+            state.finished = finished;
+            state.changed = true;
+            state.eta = 0;
+            json!({"action":"restore", "current":finished, "total":total})
+        }
         Action::Advance => {
             state.finished = state
                 .finished
@@ -65,7 +76,13 @@ pub fn execute(request: Request) -> Result<Value, String> {
             state.changed = true;
             json!({"action":"advance", "current":state.finished, "total":state.total})
         }
-        Action::Complete { total } => json!({"action":"complete", "current":total, "total":total}),
+        Action::Complete { total } => {
+            state.total = total;
+            state.finished = total;
+            state.changed = true;
+            state.eta = 0;
+            json!({"action":"complete", "current":total, "total":total})
+        }
         Action::Estimate { elapsed } => {
             if elapsed == 0 || state.finished == 0 || state.total == 0 {
                 json!({"action":"estimate", "available":false})

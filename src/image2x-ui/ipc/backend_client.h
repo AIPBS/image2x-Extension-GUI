@@ -66,6 +66,8 @@ public:
     void requestSupporters(const QString &requestId);
     void queueUiProgress(QJsonObject request);
     void requestUiEstimate(quint64 elapsed);
+    void invalidateProgressEstimates();
+    quint64 progressGeneration() const { return progressGenerationValue; }
     bool requestFileEstimate(QJsonObject request);
     bool isConnected() const;
     QString socketName() const { return socketPath; }
@@ -131,6 +133,7 @@ private slots:
 
 private:
     void send(const QJsonObject &request);
+    void recoverUiProgress();
     QJsonObject runtimeRecord(const QString &engine) const;
 
     QProcess backendProcess;
@@ -140,10 +143,14 @@ private:
     quint64 nextRequestId = 1;
     QString progressSession;
     quint64 progressSequence = 0;
+    quint64 progressGenerationValue = 0;
+    int acknowledgedCurrent = 0;
+    int acknowledgedTotal = 0;
     QQueue<QJsonObject> progressRequests;
     bool progressInFlight = false;
     bool fileEstimatePending = false;
     double fileEstimateGeneration = 0;
+    QString fileEstimateRequestId;
     mutable QMutex runtimeMutex;
     QMap<QString, QJsonObject> runtimeRecords;
     mutable QMutex modelMutex;

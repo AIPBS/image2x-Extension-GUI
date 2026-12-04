@@ -1174,6 +1174,8 @@ void MainWindow::Waifu2x_Finished()
 */
 void MainWindow::Waifu2x_Finished_manual()
 {
+    backendClient->invalidateProgressEstimates();
+    currentFileGeneration++;
     TimeCostTimer->stop();
     //================== 界面恢复 ===============================
     ui->checkBox_EnableVFI_Home->setEnabled(1);

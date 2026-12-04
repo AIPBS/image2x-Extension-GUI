@@ -68,12 +68,13 @@ MainWindow::MainWindow(QWidget *parent)
     backendClient = new BackendClient(this);
     connect(backendClient, &BackendClient::uiProgress, this, [this](const QJsonObject &data) {
         const QString action = data.value("action").toString();
-        if (action == "reset" || action == "advance" || action == "complete") {
+        if (action == "reset" || action == "advance" || action == "complete" || action == "restore") {
             const int current = data.value("current").toInt();
             const int total = data.value("total").toInt();
             ui->progressBar->setValue(current);
             ui->label_progressBar_filenum->setText(QString::number(current) + "/" + QString::number(total));
-        } else if (action == "estimate" && data.value("available").toBool()) {
+        } else if (action == "estimate" && data.value("available").toBool()
+                   && data.value("generation").toDouble() == double(backendClient->progressGeneration())) {
             const unsigned long eta = static_cast<unsigned long>(data.value("eta").toDouble());
             ui->label_TimeRemain->setText(tr("Time remaining:[") + Seconds2hms(eta) + "]");
             ui->label_ETA->setText("ETA:[" + QDateTime::currentDateTime().addSecs(eta).toString("hh:mm:ss") + "]");
@@ -482,6 +483,8 @@ void MainWindow::on_pushButton_ClearList_clicked()
 void MainWindow::on_pushButton_Stop_clicked()
 {
     if(Waifu2xMain.isRunning()==false)return;
+    backendClient->invalidateProgressEstimates();
+    currentFileGeneration++;
     TimeCostTimer->stop();
     pushButton_Stop_setEnabled_self(0);//隐藏stop button
     waifu2x_STOP = true;

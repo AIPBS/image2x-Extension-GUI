@@ -561,7 +561,6 @@ public:
     int Settings_Read_Apply();//读取与apply设置
     bool Settings_isReseted = false;//是否重置设置标记
     QVariant Settings_Read_value(QString Key);
-    bool isReadOldSettings = false;
     QVariantMap loadedSettings;
     bool settingsLoadFailed = false;
     //================================ Other =======================================
@@ -848,7 +847,6 @@ public slots:
 
     int Settings_Save();//保存设置
     QString Settings_FilePath() const;
-    QString Settings_OldFilePath() const;
 
     //存储进度
     void video_write_Progress_ProcessBySegment(QString VideoConfiguration_fullPath,int StartTime,bool isSplitComplete,bool isScaleComplete,int OLDSegmentDuration,int LastVideoClipNo);

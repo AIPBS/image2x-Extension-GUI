@@ -1,26 +1,32 @@
 //! Startup decisions for settings creation and version migration.
 
 use std::io;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::qt_ini::{IniMap, IniValue};
 use crate::settings_store::{self, StorageRequest};
 
 #[derive(Debug, Deserialize)]
 pub struct SettingsPolicy {
     path: String,
     legacy_path: String,
-    backup_path: String,
+    backup_path: Option<String>,
     expected_version: String,
     beta: bool,
 }
 
 pub fn load(request: SettingsPolicy) -> io::Result<Value> {
+    let backup_path = match request.backup_path {
+        Some(path) => path,
+        None => backup_path(&request.path)?,
+    };
     let metadata = settings_store::execute(&StorageRequest::LoadManagedSettings {
         path: request.path,
         legacy_path: request.legacy_path,
-        backup_path: request.backup_path,
+        backup_path,
         expected_version: request.expected_version,
     })?;
     let first_run = metadata["exists"] == false;
@@ -32,6 +38,41 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
         "backup_exists": metadata["backup_exists"],
         "values": metadata["values"]
     }))
+}
+
+fn backup_path(path: &str) -> io::Result<String> {
+    if path.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty settings path",
+        ));
+    }
+    Path::new(path)
+        .with_file_name("settings_old.ini")
+        .into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid settings path"))
+}
+
+pub fn finalize(path: &str, had_backup: bool) -> io::Result<Value> {
+    if had_backup {
+        settings_store::execute(&StorageRequest::RemoveBackup {
+            path: backup_path(path)?,
+        })?;
+    }
+    Ok(json!({}))
+}
+
+pub fn save(path: String, mut values: IniMap) -> io::Result<Value> {
+    values.insert(
+        "/Warning/.".to_owned(),
+        IniValue::String("Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.".to_owned()),
+    );
+    settings_store::execute(&StorageRequest::SaveIni {
+        path,
+        values,
+        utf8: true,
+    })
 }
 
 #[derive(Debug, Deserialize)]

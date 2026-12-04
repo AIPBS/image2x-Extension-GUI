@@ -260,6 +260,18 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Ok(data) => Response::ok(id, "settings_policy", data),
             Err(error) => Response::error(id, error.to_string()),
         },
+        Request::SettingsFinalize {
+            id,
+            path,
+            had_backup,
+        } => match settings_policy::finalize(&path, had_backup) {
+            Ok(data) => Response::ok(id, "settings_finalize", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::SettingsSave { id, path, values } => match settings_policy::save(path, values) {
+            Ok(data) => Response::ok(id, "settings_save", data),
+            Err(error) => Response::error(id, error.to_string()),
+        },
         Request::SettingsGpuOption { id, options, index } => {
             match settings_policy::gpu_option(&options, index) {
                 Ok(data) => Response::ok(id, "settings_gpu_option", data),

@@ -68,11 +68,6 @@ QString MainWindow::Settings_FilePath() const
     return response.value(QStringLiteral("data")).toObject().value(QStringLiteral("path")).toString();
 }
 
-QString MainWindow::Settings_OldFilePath() const
-{
-    return QFileInfo(Settings_FilePath()).dir().filePath("settings_old.ini");
-}
-
 /*
 保存设置
 删除原设置文件,保存设置
@@ -83,8 +78,6 @@ int MainWindow::Settings_Save()
     const QString settings_ini = Settings_FilePath();
     IniCapture capture;
     IniCapture *configIniWrite = &capture;
-    //================= 添加警告 =========================
-    configIniWrite->setValue("/Warning/.", "Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.");
     //==================== 存储版本识别 ==================================
     configIniWrite->setValue("/settings/VERSION", VERSION);
     //=======  存储放大值和降噪值  =================================
@@ -299,12 +292,10 @@ int MainWindow::Settings_Save()
     if (backendClient)
     {
         const QJsonObject response = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("storage")},
+            {QStringLiteral("type"), QStringLiteral("settings_save")},
             {QStringLiteral("id"), QStringLiteral("save-settings")},
-            {QStringLiteral("operation"), QStringLiteral("save_ini")},
             {QStringLiteral("path"), settings_ini},
-            {QStringLiteral("values"), capture.values},
-            {QStringLiteral("utf8"), true}
+            {QStringLiteral("values"), capture.values}
         }, 30000);
         if (!response.value(QStringLiteral("ok")).toBool())
         {
@@ -334,7 +325,6 @@ int MainWindow::Settings_Read_Apply()
         {QStringLiteral("id"), QStringLiteral("load-settings")},
         {QStringLiteral("path"), settings_ini},
         {QStringLiteral("legacy_path"), legacySettingsPath},
-        {QStringLiteral("backup_path"), Settings_OldFilePath()},
         {QStringLiteral("expected_version"), VERSION},
         {QStringLiteral("beta"), isBetaVer}
     }, 30000);
@@ -361,7 +351,6 @@ int MainWindow::Settings_Read_Apply()
         }
         return Settings_Read_Apply();
     }
-    isReadOldSettings = metadata.value(QStringLiteral("backup_exists")).toBool();
     if (!metadata.value(QStringLiteral("values")).isObject()
         || !decodeIniValues(metadata.value(QStringLiteral("values")).toObject(), &loadedSettings))
     {
@@ -676,18 +665,14 @@ int MainWindow::Settings_Read_Apply()
         settingsLoadFailed = true;
         return 1;
     }
-    if (isReadOldSettings)
-    {
-        const QJsonObject response = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("storage")},
-            {QStringLiteral("id"), QStringLiteral("remove-settings-backup")},
-            {QStringLiteral("operation"), QStringLiteral("remove_backup")},
-            {QStringLiteral("path"), Settings_OldFilePath()}
-        }, 30000);
-        if (!response.value(QStringLiteral("ok")).toBool())
-            qWarning() << "Unable to remove settings backup.";
-    }
-    isReadOldSettings = false;
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("settings_finalize")},
+        {QStringLiteral("id"), QStringLiteral("finalize-settings")},
+        {QStringLiteral("path"), settings_ini},
+        {QStringLiteral("had_backup"), metadata.value(QStringLiteral("backup_exists")).toBool()}
+    }, 30000);
+    if (!response.value(QStringLiteral("ok")).toBool())
+        qWarning() << "Unable to remove settings backup.";
     //==================================
     return 0;
 }

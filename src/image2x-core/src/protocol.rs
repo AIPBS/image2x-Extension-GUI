@@ -213,6 +213,16 @@ pub enum Request {
         #[serde(flatten)]
         request: crate::settings_policy::SettingsPolicy,
     },
+    SettingsFinalize {
+        id: String,
+        path: String,
+        had_backup: bool,
+    },
+    SettingsSave {
+        id: String,
+        path: String,
+        values: crate::qt_ini::IniMap,
+    },
     SettingsGpuOption {
         id: String,
         options: Vec<crate::settings_policy::GpuOption>,

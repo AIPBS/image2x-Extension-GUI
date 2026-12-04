@@ -1,6 +1,7 @@
 //! Deferred desktop power actions requested after a completed queue.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -21,6 +22,18 @@ pub enum FinishAction {
     Countdown {
         action: u8,
     },
+    TransactionCountdown {
+        action: u8,
+        job_id: String,
+    },
+    TransactionComplete {
+        job_id: String,
+        commit_token: String,
+        queue: Option<FinishQueue>,
+    },
+    TransactionCancel {
+        job_id: String,
+    },
     Execute {
         action: u8,
         marker: Option<String>,
@@ -40,6 +53,7 @@ struct Reservation {
 }
 
 static RESERVATIONS: OnceLock<Mutex<HashMap<String, Reservation>>> = OnceLock::new();
+static POWER_GATE: Mutex<()> = Mutex::new(());
 
 fn reservations() -> Result<std::sync::MutexGuard<'static, HashMap<String, Reservation>>, String> {
     RESERVATIONS
@@ -50,9 +64,10 @@ fn reservations() -> Result<std::sync::MutexGuard<'static, HashMap<String, Reser
 
 #[derive(Debug, Deserialize)]
 pub struct FinishQueue {
-    path: String,
-    tables: Vec<Vec<crate::queue::SavedRow>>,
-    resolutions: Vec<crate::settings_store::QueueResolution>,
+    pub(crate) path: String,
+    pub(crate) tables: Vec<Vec<crate::queue::SavedRow>>,
+    pub(crate) session: String,
+    pub(crate) revision: u64,
 }
 
 pub fn execute(
@@ -60,7 +75,39 @@ pub fn execute(
     request: FinishAction,
     application_directory: &Path,
 ) -> Result<Value, String> {
+    execute_with_connection(id, request, application_directory, None)
+}
+
+pub(crate) fn execute_with_connection(
+    id: &str,
+    request: FinishAction,
+    application_directory: &Path,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value, String> {
+    let connection_gone =
+        || disconnected.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+    if connection_gone() {
+        return Err("finish request disconnected".into());
+    }
     let (action, countdown, marker, queue, reserved) = match request {
+        FinishAction::TransactionCountdown { action, job_id } => {
+            return crate::finish_transaction::countdown(&job_id, action, application_directory);
+        }
+        FinishAction::TransactionComplete {
+            job_id,
+            commit_token,
+            queue,
+        } => {
+            return crate::finish_transaction::complete(
+                &job_id,
+                &commit_token,
+                queue,
+                application_directory,
+            );
+        }
+        FinishAction::TransactionCancel { job_id } => {
+            return crate::finish_transaction::cancel(&job_id);
+        }
         FinishAction::Reserve { target_id } => {
             if target_id.is_empty() || target_id.len() > 128 {
                 return Err("invalid finish reservation".into());
@@ -92,36 +139,13 @@ pub fn execute(
             reserved,
         } => (action, false, marker, queue, reserved),
         FinishAction::Recover { marker, queue } => {
-            if marker.is_empty() || queue.is_empty() {
-                return Err("empty recovery path".into());
+            if Path::new(&marker) != application_directory.join("AutoShutDown_W2xEX")
+                || Path::new(&queue)
+                    != application_directory.join("FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini")
+            {
+                return Err("invalid recovery paths".into());
             }
-            let bytes = match std::fs::read(&marker) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.to_string()),
-            };
-            let (notify, uncertain) = if let Some(bytes) = bytes {
-                let queue_exists = Path::new(&queue)
-                    .try_exists()
-                    .map_err(|error| error.to_string())?;
-                let prefix = b"image2x-shutdown-v1\n";
-                if let Some(saved) = bytes.strip_prefix(prefix) {
-                    let saved = std::str::from_utf8(saved).map_err(|error| error.to_string())?;
-                    let current =
-                        crate::boot_identity::current().map_err(|error| error.to_string())?;
-                    (saved != current && queue_exists, false)
-                } else {
-                    (false, queue_exists)
-                }
-            } else {
-                (false, false)
-            };
-            match std::fs::remove_file(marker) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.to_string()),
-            }
-            return Ok(json!({"notify": notify, "uncertain": uncertain}));
+            return crate::finish_recovery::inspect(Path::new(&marker), Path::new(&queue));
         }
     };
     if !(1..=4).contains(&action) {
@@ -129,6 +153,9 @@ pub fn execute(
     }
     if countdown {
         let cancellation = crate::frame_cancel::Cancellation::register(id)?;
+        if connection_gone() {
+            return Err("finish request disconnected".into());
+        }
         // The request owns its reservation for the entire cancellable countdown.
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
@@ -150,26 +177,76 @@ pub fn execute(
     } else {
         crate::frame_cancel::Cancellation::register(id)?
     };
+    if cancellation.is_cancelled() || connection_gone() {
+        return Err("finish action cancelled".into());
+    }
+    let guard = crate::finish_legacy::register(id)?;
+    if connection_gone() {
+        return Err("finish request disconnected".into());
+    }
+    perform(
+        action,
+        marker,
+        queue,
+        application_directory,
+        &cancellation,
+        Some(guard.cleanup()),
+        Some(guard.dispatch()),
+    )
+}
+
+/// Save the queue and marker before invoking a supervised power operation.
+pub(crate) fn perform(
+    action: u8,
+    marker: Option<String>,
+    queue: Option<FinishQueue>,
+    application_directory: &Path,
+    cancellation: &crate::frame_cancel::Cancellation,
+    cleanup_confirmed: Option<&std::sync::atomic::AtomicBool>,
+    dispatch_state: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value, String> {
     if cancellation.is_cancelled() {
         return Err("finish action cancelled".into());
     }
+    // Serialize the save, marker, and supervised child as one power action.
+    // Cancellation uses its own flag and never needs this lock.
+    let _power = POWER_GATE.try_lock().map_err(|error| match error {
+        std::sync::TryLockError::WouldBlock => "another finish action is active",
+        std::sync::TryLockError::Poisoned(_) => "finish action lock poisoned",
+    })?;
+    if crate::finish_guard::cleanup_is_unconfirmed() {
+        return Err("previous finish child cleanup was not confirmed".into());
+    }
+    crate::finish_gate::check_ready()
+        .map_err(|error| format!("finish action gate unavailable: {error}"))?;
     if (action == 1 || action == 4) && (marker.is_none() || queue.is_none()) {
         return Err("shutdown or restart requires a queue snapshot and marker".into());
     }
-    if marker
-        .as_deref()
-        .is_some_and(|path| path.is_empty() || (action != 1 && action != 4))
-    {
+    if marker.as_deref().is_some_and(|path| {
+        Path::new(path) != application_directory.join("AutoShutDown_W2xEX")
+            || (action != 1 && action != 4)
+    }) {
         return Err("invalid shutdown marker".into());
+    }
+    match std::fs::symlink_metadata(application_directory.join("AutoShutDown_W2xEX")) {
+        Ok(_) => return Err("shutdown marker already exists; previous recovery was not completed".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("unable to inspect shutdown marker: {error}")),
     }
     if let Some(queue) = queue {
         if marker.is_none() {
             return Err("queue snapshot requires shutdown or restart".into());
         }
+        if Path::new(&queue.path)
+            != application_directory.join("FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini")
+        {
+            return Err("invalid shutdown queue path".into());
+        }
         crate::settings_store::execute(&crate::settings_store::StorageRequest::SaveQueue {
             path: queue.path,
             tables: queue.tables,
-            resolutions: Some(queue.resolutions),
+            session: queue.session,
+            revision: queue.revision,
         })
         .map_err(|error| format!("unable to save file list; power action cancelled: {error}"))?;
     }
@@ -180,15 +257,43 @@ pub fn execute(
         let boot = crate::boot_identity::current()
             .map_err(|error| format!("unable to identify current boot: {error}"))?;
         let marker = format!("image2x-shutdown-v1\n{boot}");
-        crate::file_service::persist_bytes(Path::new(path), marker.as_bytes())
-            .map_err(|error| format!("unable to write shutdown marker: {error}"))?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+        let mut file = options
+            .open(path)
+            .map_err(|error| format!("unable to create shutdown marker: {error}"))?;
+        if let Err(error) = file
+            .write_all(marker.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            return match std::fs::remove_file(path) {
+                Ok(()) => Err(format!("unable to write shutdown marker: {error}")),
+                Err(cleanup) => Err(format!(
+                    "unable to write shutdown marker: {error}; cleanup failed: {cleanup}"
+                )),
+            };
+        }
     }
+    let local = std::sync::atomic::AtomicBool::new(true);
+    let local_dispatch = std::sync::atomic::AtomicBool::new(false);
+    let dispatch_may_have_started = dispatch_state.unwrap_or(&local_dispatch);
+    let cleanup = cleanup_confirmed.unwrap_or(&local);
     let outcome = if cancellation.is_cancelled() {
         Err("finish action cancelled".into())
     } else {
-        run_action(action, application_directory, &cancellation)
+        crate::finish_guard::run(action, application_directory, cancellation, cleanup, dispatch_may_have_started)
     };
     if let (Err(message), Some(marker)) = (outcome.as_ref(), marker) {
+        if !cleanup.load(std::sync::atomic::Ordering::Acquire)
+            || dispatch_may_have_started.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(format!(
+                "{message}; shutdown marker retained because the power request may have been accepted"
+            ));
+        }
         if let Err(error) = std::fs::remove_file(marker) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 return Err(format!(
@@ -200,46 +305,10 @@ pub fn execute(
     outcome
 }
 
-fn run_action(
+pub(crate) fn power_command(
     action: u8,
-    application_directory: &Path,
-    cancellation: &crate::frame_cancel::Cancellation,
-) -> Result<Value, String> {
-    #[cfg(windows)]
-    let (program, args) = match action {
-        1 | 4 => {
-            let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
-            (
-                Path::new(&root).join("System32").join("shutdown.exe"),
-                vec![
-                    if action == 1 { "/s" } else { "/r" }.to_owned(),
-                    "/f".into(),
-                    "/t".into(),
-                    "0".into(),
-                ],
-            )
-        }
-        _ => (
-            application_directory.join("nircmd-x64").join("nircmd.exe"),
-            vec![if action == 2 { "standby" } else { "hibernate" }.to_owned()],
-        ),
-    };
-    #[cfg(target_os = "macos")]
-    let (program, args) = (
-        Path::new("/usr/bin/osascript").to_path_buf(),
-        vec![
-            "-e".to_owned(),
-            match action {
-                1 => "tell application \"System Events\" to shut down",
-                2 => "tell application \"System Events\" to sleep",
-                4 => "tell application \"System Events\" to restart",
-                3 => return Err("hibernate is not supported on macOS".into()),
-                _ => return Err("unknown finish action".into()),
-            }
-            .to_owned(),
-        ],
-    );
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    _application_directory: &Path,
+) -> Result<(std::path::PathBuf, Vec<String>), String> {
     let (program, args) = (
         Path::new("systemctl").to_path_buf(),
         vec![match action {
@@ -251,23 +320,5 @@ fn run_action(
         }
         .to_owned()],
     );
-    // The supervisor owns the child and drains its pipes until exit or timeout.
-    let result = crate::frame_process::run(
-        &program,
-        &args,
-        application_directory,
-        Instant::now() + Duration::from_secs(30),
-        cancellation,
-    );
-    if !result.started
-        || !result.finished
-        || result.exit_code != Some(0)
-        || !result.diagnostic.is_empty()
-    {
-        return Err(format!(
-            "finish action failed: {} {}",
-            result.diagnostic, result.stderr
-        ));
-    }
-    Ok(json!({}))
+    Ok((program, args))
 }

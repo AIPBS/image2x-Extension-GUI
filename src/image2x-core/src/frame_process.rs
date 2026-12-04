@@ -11,15 +11,11 @@ use std::time::{Duration, Instant};
 use crate::frame_cancel::Cancellation;
 use crate::process::ProcessResult;
 
-#[cfg(unix)]
 fn nonblocking(pipe: &impl std::os::fd::AsRawFd) -> io::Result<()> {
     extern "C" {
         fn fcntl(fd: i32, command: i32, ...) -> i32;
     }
-    #[cfg(target_os = "linux")]
     const NONBLOCK: i32 = 0x800;
-    #[cfg(not(target_os = "linux"))]
-    const NONBLOCK: i32 = 0x4;
     // Reader threads must not wait forever if a helper escapes the process
     // group while retaining a pipe writer. O_NONBLOCK makes an empty pipe
     // return WouldBlock, so the reader can enforce its own deadline. Existing
@@ -98,18 +94,7 @@ fn drain(
     Ok((String::from_utf8_lossy(&captured).into_owned(), failed))
 }
 
-#[cfg(unix)]
-fn kill_group(id: u32) {
-    extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    // The negative PID addresses the child's private process group, not ours.
-    // SIGKILL also closes inherited pipe writers in descendants, allowing the
-    // drain threads to finish. Descendants that deliberately leave the group
-    // are outside this supervision contract.
-    // SAFETY: kill accepts integer IDs/signals; no pointers or memory are used.
-    unsafe { kill(-(id as i32), 9) };
-}
+use crate::finish_unix::{cleanup_group, kill_group};
 
 pub(crate) fn run(
     program: &Path,
@@ -121,6 +106,19 @@ pub(crate) fn run(
     run_with_environment(program, args, cwd, deadline, cancellation, &[])
 }
 
+pub(crate) fn run_confirming_tree(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    gate: &mut crate::finish_gate::Gate,
+) -> (ProcessResult, bool) {
+    let mut confirmed = false;
+    let result = run_inner(program, args, cwd, deadline, cancellation, &[], Some((&mut confirmed, gate)));
+    (result, confirmed)
+}
+
 pub(crate) fn run_with_environment(
     program: &Path,
     args: &[String],
@@ -129,7 +127,31 @@ pub(crate) fn run_with_environment(
     cancellation: &Cancellation,
     environment: &[(String, String)],
 ) -> ProcessResult {
+    run_inner(
+        program,
+        args,
+        cwd,
+        deadline,
+        cancellation,
+        environment,
+        None,
+    )
+}
+
+fn run_inner(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    environment: &[(String, String)],
+    mut cleanup: Option<(&mut bool, &mut crate::finish_gate::Gate)>,
+) -> ProcessResult {
+    let check_tree = cleanup.is_some();
     if cancellation.is_cancelled() {
+        if let Some((confirmed, _)) = cleanup.as_mut() {
+            **confirmed = true;
+        }
         return failure("frame job cancelled");
     }
     let mut command = Command::new(program);
@@ -140,24 +162,34 @@ pub(crate) fn run_with_environment(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command.envs(environment.iter().map(|(name, value)| (name, value)));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // The OS assigns a new group before exec, so deadline cleanup cannot
-        // accidentally signal the backend or another concurrent job.
-        command.process_group(0);
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+    if check_tree {
+        // SAFETY: this hook only installs a kernel filter and returns its
+        // error; it does not access parent-owned shared state.
+        unsafe { command.pre_exec(crate::finish_seccomp::contain) };
     }
-    #[cfg(windows)]
-    let (spawned, job) = match crate::windows_job::spawn(&mut command) {
-        Ok((child, job)) => (Ok(child), Some(job)),
-        Err(error) => (Err(error), None),
-    };
-    #[cfg(not(windows))]
     let spawned = command.spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => return failure(error.to_string()),
+        Err(error) => {
+            if let Some((confirmed, _)) = cleanup.as_mut() {
+                **confirmed = true;
+            }
+            return failure(error.to_string());
+        }
     };
+    if let Some((confirmed, gate)) = cleanup.as_mut() {
+        if let Err(error) = gate.record_group(child.id()) {
+            let (status, group_confirmed) = crate::finish_unix::stop_failed_start(&mut child, true);
+            **confirmed = group_confirmed;
+            let mut result = failure(format!("unable to record finish process group: {error}"));
+            result.started = true;
+            result.finished = status.is_ok();
+            result.exit_code = status.ok().and_then(|value| value.code());
+            return result;
+        }
+    }
     // The small cleanup allowance lets killed pipe writers close before the
     // readers stop. It is not another engine attempt or an unbounded pipe join.
     let pipe_deadline = deadline
@@ -168,14 +200,12 @@ pub(crate) fn run_with_environment(
     let stderr_stopped = Arc::clone(&stopped);
     let stdout = child.stdout.take().map(|pipe| {
         thread::Builder::new().spawn(move || {
-            #[cfg(unix)]
             nonblocking(&pipe)?;
             drain(pipe, pipe_deadline, &stdout_stopped)
         })
     });
     let stderr = child.stderr.take().map(|pipe| {
         thread::Builder::new().spawn(move || {
-            #[cfg(unix)]
             nonblocking(&pipe)?;
             drain(pipe, pipe_deadline, &stderr_stopped)
         })
@@ -187,16 +217,12 @@ pub(crate) fn run_with_environment(
         Ok(readers) => readers,
         Err(error) => {
             stopped.store(true, Ordering::Release);
-            #[cfg(windows)]
-            if let Some(job) = &job {
-                let _ = job.terminate();
-            }
             // OS thread creation can fail under resource pressure. Do not leave
             // a newly started engine behind when its output cannot be drained.
-            #[cfg(unix)]
-            kill_group(child.id());
-            let _ = child.kill();
-            let status = child.wait();
+            let (status, confirmed) = crate::finish_unix::stop_failed_start(&mut child, check_tree);
+            if let Some((target, _)) = cleanup {
+                *target = confirmed;
+            }
             let mut result = failure(format!("pipe reader startup failed: {error}"));
             result.started = true;
             result.finished = status.is_ok();
@@ -206,13 +232,48 @@ pub(crate) fn run_with_environment(
     };
     let mut timed_out = false;
     let mut diagnostic = String::new();
+    let mut signal_error = None;
     let status = loop {
         if cancellation.is_cancelled() {
             diagnostic = "frame job cancelled".into();
-            #[cfg(unix)]
-            kill_group(child.id());
+            if let Err(error) = kill_group(child.id()) {
+                signal_error = Some(error);
+            }
             let _ = child.kill();
-            break child.wait().ok();
+            break crate::finish_unix::reap_child(&mut child, check_tree).map_err(|error| {
+                diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+            }).ok();
+        }
+        if check_tree {
+            match crate::finish_unix::exited_without_reaping(child.id()) {
+                Ok(true) => {
+                    if let Err(error) = kill_group(child.id()) {
+                        signal_error = Some(error);
+                    }
+                    break child.wait().ok();
+                }
+                Ok(false) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Ok(false) => {
+                    timed_out = true;
+                    diagnostic = "process exceeded its deadline".into();
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    diagnostic = format!("process observation failed: {error}");
+                    signal_error = Some(error);
+                    break None;
+                }
+            }
+            if let Err(error) = kill_group(child.id()) {
+                signal_error = Some(error);
+            }
+            let _ = child.kill();
+            break crate::finish_unix::reap_child(&mut child, check_tree).map_err(|error| {
+                diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+            }).ok();
         }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -227,8 +288,8 @@ pub(crate) fn run_with_environment(
                         .map(|error| error.to_string())
                         .unwrap_or_default()
                 };
-                #[cfg(unix)]
-                kill_group(child.id());
+                if let Err(error) = kill_group(child.id()) {
+                    signal_error = Some(error);
                 let _ = child.kill();
                 break child.wait().ok();
             }

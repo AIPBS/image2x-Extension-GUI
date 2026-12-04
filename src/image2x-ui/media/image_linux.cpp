@@ -36,8 +36,24 @@ std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString S
 #ifdef PLATFORM_LINUX
 QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
 {
-    const QString scale = CustRes_isContained(OriginalSourceImage_fullPath)
-        ? CustRes_getResMap(OriginalSourceImage_fullPath).value("width") + "x" + CustRes_getResMap(OriginalSourceImage_fullPath).value("height")
+    QString format = ui->comboBox_ImageSaveFormat->currentText();
+    bool alphaKnown = true;
+    if ((format == "jpg" || format == "tga")
+        && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
+        const QImage original(OriginalSourceImage_fullPath);
+        alphaKnown = !original.isNull();
+        if (original.hasAlphaChannel()) format = "png";
+    }
+    if (alphaKnown && format == QFileInfo(ScaledImage_fullPath).suffix()
+        && ui->spinBox_ImageQualityLevel->value() == 100)
+        return ScaledImage_fullPath;
+    const auto resolution = CustRes_lookup(OriginalSourceImage_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        return {};
+    }
+    const QString scale = resolution.status == ResolutionLookup::Status::Found
+        ? resolution.record.value("width") + "x" + resolution.record.value("height")
         : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
     QJsonObject request{{"action", "save"}, {"original_path", OriginalSourceImage_fullPath}, {"input_path", ScaledImage_fullPath},
                         {"format", ui->comboBox_ImageSaveFormat->currentText()}, {"quality", ui->spinBox_ImageQualityLevel->value()},

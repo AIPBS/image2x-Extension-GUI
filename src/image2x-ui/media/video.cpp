@@ -18,9 +18,8 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
+#include "processing_names.h"
 #include "../ipc/video_request.h"
-#endif
 #ifdef PLATFORM_LINUX
 #include <QImageReader>
 #include <QJsonArray>
@@ -39,19 +38,30 @@ static bool replaceFrameDirectory(BackendClient *backend, const QString &source,
 /*
 根据行数从自定义分辨率列表移除视频文件
 */
-void MainWindow::video_RemoveFromCustResList(int RowNumber)
+bool MainWindow::video_RemoveFromCustResList(int RowNumber)
 {
     QString SourceFile_fullPath = Table_model_video->item(RowNumber,2)->text();
-    CustRes_remove(SourceFile_fullPath);
+    QString error;
+    if (!CustRes_removeTemporary(SourceFile_fullPath, &error)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to remove temporary resolution: ") + error);
+        return false;
+    }
+    return true;
 }
 
 /*
 当视频没有自定义分辨率且此时放大倍率为double,则计算一个添加到自定义列表里
 */
-bool MainWindow::video_DoubleScaleRatioPrep(int RowNumber)
+std::optional<bool> MainWindow::video_DoubleScaleRatioPrep(int RowNumber)
 {
     QString SourceFile_fullPath = Table_model_video->item(RowNumber,2)->text();
-    if(CustRes_isContained(SourceFile_fullPath) == true || ui->checkBox_FrameInterpolationOnly_Video->isChecked())
+    if (ui->checkBox_FrameInterpolationOnly_Video->isChecked()) return false;
+    const auto resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        return std::nullopt;
+    }
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         //如果已经被定义自定义分辨率,或者仅进行插帧
         return false;
@@ -65,7 +75,7 @@ bool MainWindow::video_DoubleScaleRatioPrep(int RowNumber)
     if(Height_new<1 || width_new<1)
     {
         emit Send_TextBrowser_NewMessage("Warning! Unable to read the resolution of ["+SourceFile_fullPath+"]. This file will only be scaled to "+QString::number((int)ScaleRatio_double,10)+"X.");
-        return false;
+        return std::nullopt;
     }
     if(Height_new%2!=0)Height_new++;
     if(width_new%2!=0)width_new++;
@@ -74,7 +84,11 @@ bool MainWindow::video_DoubleScaleRatioPrep(int RowNumber)
     res_map["fullpath"] = SourceFile_fullPath;
     res_map["height"] = QString::number(Height_new,10);
     res_map["width"] = QString::number(width_new,10);
-    Custom_resolution_list.append(res_map);
+    QString error;
+    if (!CustRes_setTemporary(res_map, &error)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to set temporary resolution: ") + error);
+        return std::nullopt;
+    }
     //=========
     return true;
 }
@@ -90,80 +104,35 @@ int MainWindow::CalNumDigits(int input_num)
 /*
 判断视频是否是可变帧率的
 */
-bool MainWindow::video_isVFR(QString videoPath)
+std::optional<bool> MainWindow::video_isVFR(QString videoPath)
 {
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, videoPath);
     if (!VideoRequest::succeeded(response))
     {
         emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
-        return true;
+        return std::nullopt;
     }
     const QJsonObject data = response.value("data").toObject();
     const QString average = data.value("avg_frame_rate").toString();
     const QString nominal = data.value("r_frame_rate").toString();
     return average.isEmpty() || nominal.isEmpty() || average != nominal;
-#else
-    //========================= 调用ffprobe读取视频信息 ======================
-    QProcess *Get_VideoFPS_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+videoPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_VideoFPS_process, cmd);
-    while(!Get_VideoFPS_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_VideoFPS_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_VideoFPS_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    QFileInfo videoFileInfo(videoPath);
-    QString Path_video_info_ini = "";
-    QString video_dir = file_getFolderPath(videoPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_video_info_ini = video_dir+"/"+file_getBaseName(videoPath)+"_videoInfo_"+QString::number(FileNo,10)+"_Waifu2xEX.ini";
-    }
-    while(QFile::exists(Path_video_info_ini));
-    //=========
-    QFile video_info_ini(Path_video_info_ini);
-    video_info_ini.remove();
-    if (video_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&video_info_ini);
-        stream << ffprobe_output_str;
-    }
-    video_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    QString avg_frame_rate = "";
-    QString r_frame_rate = "";
-    QSettings *configIniRead_videoInfo = new QSettings(Path_video_info_ini, QSettings::IniFormat);
-    if(configIniRead_videoInfo->value("/streams.stream.0/avg_frame_rate") != QVariant() && configIniRead_videoInfo->value("/streams.stream.0/r_frame_rate") != QVariant())
-    {
-        avg_frame_rate = configIniRead_videoInfo->value("/streams.stream.0/avg_frame_rate").toString().trimmed();
-        r_frame_rate = configIniRead_videoInfo->value("/streams.stream.0/r_frame_rate").toString().trimmed();
-    }
-    video_info_ini.remove();
-    //=====
-    if(avg_frame_rate!=""&&r_frame_rate!="")
-    {
-        return (avg_frame_rate!=r_frame_rate);
-    }
-    else
-    {
-        return true;
-    }
- #endif
 }
 /*
 根据分辨率判断是否跳过
 true = 跳过
 */
-bool MainWindow::Video_AutoSkip_CustRes(int rowNum)
+std::optional<bool> MainWindow::Video_AutoSkip_CustRes(int rowNum)
 {
     if(ui->checkBox_AutoSkip_CustomRes->isChecked()==false || ui->checkBox_FrameInterpolationOnly_Video->isChecked()==true)return false;
     QString SourceFile_fullPath = Table_model_video->item(rowNum,2)->text();
-    if(CustRes_isContained(SourceFile_fullPath))
+    const auto resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        return std::nullopt;
+    }
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;
         int CustRes_height=Res_map["height"].toInt();
         int CustRes_width=Res_map["width"].toInt();
         //=========================
@@ -195,40 +164,11 @@ bool MainWindow::Video_AutoSkip_CustRes(int rowNum)
 */
 QMap<QString,int> MainWindow::video_get_Resolution(QString VideoFileFullPath)
 {
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
     const QJsonObject response = VideoRequest::probe(backendClient, VideoFileFullPath);
     const QJsonObject data = response.value("data").toObject();
     if (!VideoRequest::succeeded(response))
         emit Send_TextBrowser_NewMessage(data.value("message").toString());
     return {{"width", data.value("width").toInt()}, {"height", data.value("height").toInt()}};
-#else
-    emit Send_TextBrowser_NewMessage(tr("Get resolution of the video:[")+VideoFileFullPath+"]");
-    //========================= 调用ffprobe读取视频信息 ======================
-    QProcess *Get_resolution_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+VideoFileFullPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_resolution_process, cmd);
-    while(!Get_resolution_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_resolution_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_resolution_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    QFileInfo videoFileInfo(VideoFileFullPath);
-    QString Path_video_info_ini = "";
-    QString video_dir = file_getFolderPath(VideoFileFullPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_video_info_ini = video_dir+"/"+file_getBaseName(VideoFileFullPath)+"_videoInfo_"+QString::number(FileNo,10)+"_Waifu2xEX.ini";
-    }
-    while(QFile::exists(Path_video_info_ini));
-    //=========
-    QFile video_info_ini(Path_video_info_ini);
-    video_info_ini.remove();
-    if (video_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&video_info_ini);
-        stream << ffprobe_output_str;
     }
     video_info_ini.close();
     //================== 读取ini获得参数 =====================

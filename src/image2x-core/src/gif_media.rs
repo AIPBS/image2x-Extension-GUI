@@ -1,8 +1,9 @@
 //! Bounded GIF probing and frame extraction for the Linux media pipeline.
 //!
-//! This module is not wired into the protocol. Loop metadata is not read.
+//! Loop metadata is not read; the caller chooses the output loop policy.
 
 use std::fs::{self, DirBuilder};
+use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ pub(crate) struct GifMetadata {
 /// A private workspace. Its owner must keep it alive while consuming the frames.
 pub(crate) struct ExtractedGif {
     directory: PathBuf,
+    retain_workspace: bool,
     pub(crate) metadata: GifMetadata,
 }
 
@@ -37,11 +39,25 @@ impl ExtractedGif {
     pub(crate) fn frames(&self) -> PathBuf {
         self.directory.join("frames")
     }
+
+    /// Retain the private workspace when a child may still be using it.
+    pub(crate) fn retain(&mut self) {
+        self.retain_workspace = true;
+    }
+
+    pub(crate) fn retain_if_unconfirmed(&mut self, error: String) -> String {
+        if error.contains("process cleanup unconfirmed") {
+            self.retain();
+            format!("{error}; workspace retained at {}", self.directory.display())
+        } else {
+            error
+        }
+    }
 }
 
 impl Drop for ExtractedGif {
     fn drop(&mut self) {
-        if !self.directory.as_os_str().is_empty() {
+        if !self.retain_workspace && !self.directory.as_os_str().is_empty() {
             // Children have already exited before this owner is returned or dropped.
             let _ = fs::remove_dir_all(&self.directory);
         }
@@ -96,6 +112,12 @@ pub(crate) fn command(
     // The shared supervisor owns and reaps the process group and its pipe
     // readers before returning, including on cancellation or deadline expiry.
     let result = frame_process::run(executable, args, cwd, deadline, cancellation);
+    if result.started && !result.finished {
+        return Err(format!(
+            "process cleanup unconfirmed for {}: {} {}",
+            executable.display(), result.diagnostic, result.stderr
+        ));
+    }
     if !result.started
         || !result.finished
         || result.exit_code != Some(0)
@@ -112,6 +134,60 @@ pub(crate) fn command(
         return Err("GIF processing cancelled".into());
     }
     Ok(result.stdout)
+}
+
+/// Restore the composited source alpha after an engine pass.
+///
+/// Some upscalers discard alpha. The pass input supplies the composited mask,
+/// resized to the actual engine output dimensions.
+pub(crate) fn restore_alpha(
+    source: &Path,
+    scaled: &Path,
+    output: &Path,
+    count: usize,
+    deadline: Instant,
+    cancellation: &Cancellation,
+) -> Result<(), String> {
+    fs::create_dir(output).map_err(|e| format!("alpha frame directory: {e}"))?;
+    for number in 1..=count {
+        let name = format!("{number:08}.png");
+        let scaled_frame = scaled.join(&name);
+        let mut header = [0; 24];
+        fs::File::open(&scaled_frame)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .map_err(|e| format!("scaled PNG header: {e}"))?;
+        if header[..8] != *b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
+            return Err("invalid scaled PNG header".into());
+        }
+        let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+        let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+        if width == 0 || height == 0 {
+            return Err("invalid scaled PNG dimensions".into());
+        }
+        let path = |path: &Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "path is not UTF-8".to_owned())
+        };
+        let args = vec![
+            path(&scaled_frame)?,
+            "(".into(),
+            path(&source.join(&name))?,
+            "-alpha".into(),
+            "extract".into(),
+            "-resize".into(),
+            format!("{width}x{height}!"),
+            ")".into(),
+            "-alpha".into(),
+            "off".into(),
+            "-compose".into(),
+            "CopyOpacity".into(),
+            "-composite".into(),
+            path(&output.join(&name))?,
+        ];
+        command(Path::new("convert"), &args, output, deadline, cancellation)?;
+    }
+    Ok(())
 }
 
 /// Probe GIF packet durations and extract one composited PNG per packet.
@@ -131,6 +207,7 @@ pub(crate) fn extract(
     let directory = workspace()?;
     let mut result = ExtractedGif {
         directory,
+        retain_workspace: false,
         metadata: GifMetadata {
             width: 0,
             height: 0,
@@ -174,7 +251,7 @@ pub(crate) fn extract(
         &result.directory,
         deadline,
         cancellation,
-    )?;
+    ).map_err(|error| result.retain_if_unconfirmed(error))?;
     let probe: Probe = serde_json::from_str(&output).map_err(|e| format!("GIF metadata: {e}"))?;
     if probe.streams.len() != 1 || probe.packets.is_empty() || probe.packets.len() > MAX_FRAMES {
         return Err("GIF must have one video stream and 1 to 4096 frames".into());
@@ -238,7 +315,7 @@ pub(crate) fn extract(
         &result.directory,
         deadline,
         cancellation,
-    )?;
+    ).map_err(|error| result.retain_if_unconfirmed(error))?;
     let frames = fs::read_dir(result.frames())
         .map_err(|e| format!("frame directory: {e}"))?
         .collect::<Result<Vec<_>, _>>()

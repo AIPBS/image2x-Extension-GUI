@@ -6,6 +6,11 @@
 // (at your option) any later version.
 
 mod animation;
+mod animation_engine;
+mod apng_job;
+mod apng_codec;
+mod apng_metadata;
+mod apng_progress;
 mod animation_flow;
 mod anime4k_image;
 mod anime4k_still_job;
@@ -44,6 +49,9 @@ mod frame_process;
 mod frame_transfer;
 mod gif_job;
 mod gif_media;
+mod gif_policy;
+mod gif_engine;
+mod gif_progress;
 mod gpu_support;
 mod image_media;
 mod image_media_request;
@@ -276,7 +284,7 @@ pub fn handle_line_with_disconnect(
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "waifu_force_retry", "srmd_gpu_poll", "srmd_gpu_supply", "srmd_force_retry", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "realesrgan_gpu_selection", "realesrgan_force_retry", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "real_image_force_retry", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "waifu_force_retry", "srmd_gpu_poll", "srmd_gpu_supply", "srmd_force_retry", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "realesrgan_gpu_selection", "realesrgan_force_retry", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "real_image_force_retry", "process_gif", "gif_progress", "process_apng", "apng_progress", "animation_force_retry", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {
@@ -550,14 +558,22 @@ pub fn handle_line_with_disconnect(
         },
         Request::ProcessGif { id, job } => {
             match gif_job::run_request(application_directory, &id, &job) {
-                Ok(output_path) => Response::ok(
-                    id,
-                    "gif_result",
-                    serde_json::json!({ "output_path": output_path }),
-                ),
+                Ok(data) => Response::ok(id, "gif_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
+        Request::ProcessApng { id, job } => match apng_job::run_request(application_directory, &id, &job) {
+            Ok(data) => Response::ok(id, "apng_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::ApngProgress { id, target_id } => match apng_progress::poll(&target_id) {
+            Ok(data) => Response::ok(id, "apng_progress", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::GifProgress { id, target_id } => match gif_progress::poll(&target_id) {
+            Ok(data) => Response::ok(id, "gif_progress", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::VideoResolution { id, height, width } => {
             match resolution::video_resolution(height, width) {
                 Ok((height, width, corrected)) => Response::ok(
@@ -630,6 +646,10 @@ pub fn handle_line_with_disconnect(
         },
         Request::WaifuForceRetry { id } => match waifu2x_retry::force_all() {
             Ok(count) => Response::ok(id, "waifu_force_retry", serde_json::json!({"jobs": count})),
+            Err(message) => Response::error(id, message),
+        },
+        Request::AnimationForceRetry { id, job_id } => match waifu2x_retry::force_job(&job_id) {
+            Ok(accepted) => Response::ok(id, "animation_force_retry", serde_json::json!({"accepted": accepted})),
             Err(message) => Response::error(id, message),
         },
         Request::RealesrganForceRetry { id } => match waifu2x_retry::force_for("realesrgan-ncnn-vulkan") {

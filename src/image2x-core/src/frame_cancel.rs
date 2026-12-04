@@ -120,6 +120,16 @@ pub(crate) fn cancel(target_id: &str) -> bool {
     true
 }
 
+pub(crate) fn while_active<T>(id: &str, action: impl FnOnce() -> Result<T, String>) -> Result<Option<T>, String> {
+    // Serialize retry signalling with cancellation without holding the lock over process work.
+    let active = ACTIVE.get_or_init(Default::default).lock()
+        .map_err(|_| "frame cancellation registry is poisoned")?;
+    match active.get(id) {
+        Some(flag) if !flag.load(Ordering::Acquire) => action().map(Some),
+        _ => Ok(None),
+    }
+}
+
 pub(crate) fn check_registry() -> Result<(), String> {
     if let Some(registry) = ACTIVE.get() {
         drop(registry.lock().map_err(|_| "frame cancellation registry is poisoned")?);

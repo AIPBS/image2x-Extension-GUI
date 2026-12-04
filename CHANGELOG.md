@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Move Linux GIF and APNG processing workflows into the Rust backend.
 - Route still-image Force Retry through the Rust processing jobs.
 - Add Real-CUGAN still-image multi-GPU selection and Linux Waifu force retry.
 - Keep SRMD still-image staging when cleanup cannot be confirmed.

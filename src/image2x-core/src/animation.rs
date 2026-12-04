@@ -80,43 +80,10 @@ fn animated_png(path: &Path) -> Result<bool, String> {
         }
     }
 }
-fn apng_timing(path: &Path) -> Result<Vec<(u16, u16)>, String> {
-    let mut f = File::open(path).map_err(|e| format!("APNG open: {e}"))?;
-    let mut header = [0; 8];
-    f.read_exact(&mut header)
-        .map_err(|e| format!("APNG header: {e}"))?;
-    if header != *b"\x89PNG\r\n\x1a\n" {
-        return Err("not a PNG".into());
-    }
-    let mut delays = Vec::new();
-    loop {
-        f.read_exact(&mut header)
-            .map_err(|e| format!("APNG chunk: {e}"))?;
-        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-        if &header[4..] == b"IEND" {
-            break;
-        }
-        if &header[4..] == b"fcTL" {
-            if size != 26 {
-                return Err("invalid APNG frame control".into());
-            }
-            let mut data = [0; 26];
-            f.read_exact(&mut data)
-                .map_err(|e| format!("APNG frame control: {e}"))?;
-            let numerator = u16::from_be_bytes([data[20], data[21]]);
-            let denominator = u16::from_be_bytes([data[22], data[23]]);
-            delays.push((numerator, if denominator == 0 { 100 } else { denominator }));
-            f.seek(SeekFrom::Current(4))
-                .map_err(|e| format!("APNG chunk: {e}"))?;
-        } else {
-            f.seek(SeekFrom::Current(i64::from(size) + 4))
-                .map_err(|e| format!("APNG chunk: {e}"))?;
-        }
-    }
-    if delays.is_empty() {
-        return Err("APNG has no frame controls".into());
-    }
-    Ok(delays)
+pub(crate) fn apng_timing(path: &Path) -> Result<Vec<(u16, u16)>, String> {
+    Ok(crate::apng_metadata::read(path, || Ok(()))?.delays.into_iter()
+        .map(|(numerator, denominator)| (numerator, if denominator == 0 { 100 } else { denominator }))
+        .collect())
 }
 fn gif_delays(
     input: &str,

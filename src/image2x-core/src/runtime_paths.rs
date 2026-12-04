@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub struct Layout {
@@ -15,6 +16,31 @@ pub struct Layout {
     missing: Vec<PathBuf>,
     available: bool,
     install_instruction: String,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    layouts: BTreeMap<&'static str, Layout>,
+    inventory: crate::component_install::Inventory,
+}
+
+pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
+    let mut layouts = BTreeMap::new();
+    for engine in [
+        "waifu2x-ncnn-vulkan",
+        "srmd-ncnn-vulkan",
+        "realsr-ncnn-vulkan",
+        "realesrgan-ncnn-vulkan",
+        "realcugan-ncnn-vulkan",
+    ] {
+        layouts.insert(engine, layout(application, engine, None)?);
+    }
+    let base = layouts
+        .get("waifu2x-ncnn-vulkan")
+        .ok_or_else(|| io::Error::other("runtime layout unavailable"))?;
+    let inventory =
+        crate::component_install::inventory(&base.runtime_directory, &base.model_directory);
+    Ok(Snapshot { layouts, inventory })
 }
 
 pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Result<Layout> {
@@ -56,19 +82,7 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| application.join("dependencies/non-free"));
-    let mut roots = Vec::new();
-    if let Some(configured) =
-        std::env::var_os("IMAGE2X_PROPRIETARY_MODEL_ROOT").filter(|value| !value.is_empty())
-    {
-        roots.push(PathBuf::from(configured));
-    }
-    roots.extend([
-        application.join("vendor/models-non-free"),
-        application.join("../vendor/models-non-free"),
-        application.join("../../vendor/models-non-free"),
-        application.join("dependencies/non-free"),
-    ]);
-    let installed_model_directory = roots
+    let installed_model_directory = crate::manifest::proprietary_model_roots(application)
         .into_iter()
         .find(|root| root.join("realesrgan-ncnn-vulkan/models").is_dir());
     #[cfg(target_os = "linux")]

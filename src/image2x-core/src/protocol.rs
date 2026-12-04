@@ -65,6 +65,14 @@ pub struct ImageJobStage {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    RuntimeSnapshot {
+        id: String,
+        application_directory: String,
+    },
+    PromotionDecision {
+        id: String,
+        first_start: bool,
+    },
     CheckConnectivity {
         id: String,
     },

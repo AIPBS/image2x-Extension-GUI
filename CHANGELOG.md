@@ -31,6 +31,8 @@
 ### Fixed
 - Keep progress updates and remaining-time estimates consistent across runs.
 - Stop processing when image transparency inspection fails.
+- Keep runtime discovery responsive and preserve valid cached donation images.
+- Use consistent proprietary model locations for compatibility checks.
 
 ## v1.6.1 (2026-10-14)
 

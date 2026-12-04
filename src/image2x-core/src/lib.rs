@@ -73,6 +73,19 @@ pub enum CoreError {
 pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
     let response = match request {
+        Request::RuntimeSnapshot {
+            id,
+            application_directory,
+        } => match runtime_paths::snapshot(Path::new(&application_directory)) {
+            Ok(snapshot) => Response::ok(id, "runtime_snapshot", serde_json::to_value(snapshot)?),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::PromotionDecision { id, first_start } => {
+            match network_service::promotion_decision(first_start) {
+                Ok(data) => Response::ok(id, "promotion_decision", data),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
         Request::CheckConnectivity { id } => {
             match network_service::check_connectivity(application_directory) {
                 Ok(()) => Response::ok(id, "connectivity_result", serde_json::json!({})),
@@ -147,7 +160,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {

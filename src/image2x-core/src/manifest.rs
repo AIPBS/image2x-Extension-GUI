@@ -29,6 +29,8 @@ pub struct ModelRecord {
     pub model: &'static str,
     pub distribution: &'static str,
     pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathBuf>,
 }
 
 pub fn public_model_records() -> Vec<ModelRecord> {
@@ -39,6 +41,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: "models-cunet",
             distribution: "open-weight",
             available: false,
+            root: None,
         },
         ModelRecord {
             name: "waifu2x-upconv-anime",
@@ -46,6 +49,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: "models-upconv_7_anime_style_art_rgb",
             distribution: "open-weight",
             available: false,
+            root: None,
         },
         ModelRecord {
             name: "waifu2x-upconv-photo",
@@ -53,6 +57,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: "models-upconv_7_photo",
             distribution: "open-weight",
             available: false,
+            root: None,
         },
         ModelRecord {
             name: "srmd",
@@ -60,6 +65,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: "models-srmd",
             distribution: "open-weight",
             available: false,
+            root: None,
         },
         ModelRecord {
             name: "realsr-df2k",
@@ -67,6 +73,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: "models-DF2K",
             distribution: "open-weight",
             available: false,
+            root: None,
         },
         ModelRecord {
             name: "realsr-df2k-jpeg",
@@ -74,6 +81,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: "models-DF2K_JPEG",
             distribution: "open-weight",
             available: false,
+            root: None,
         },
     ];
     for name in [
@@ -93,6 +101,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model: name,
             distribution: "open-weight",
             available: false,
+            root: None,
         });
     }
     for (name, model) in [
@@ -121,6 +130,7 @@ pub fn public_model_records() -> Vec<ModelRecord> {
             model,
             distribution: "open-weight",
             available: false,
+            root: None,
         });
     }
     records
@@ -129,12 +139,14 @@ pub fn public_model_records() -> Vec<ModelRecord> {
 pub fn model_records(application_directory: &Path) -> Vec<ModelRecord> {
     let mut records = public_model_records();
     for &name in PROPRIETARY_MODELS {
+        let root = proprietary_model_root(application_directory, name);
         records.push(ModelRecord {
             name,
             engine: "realesrgan-ncnn-vulkan",
             model: name,
             distribution: "proprietary",
-            available: proprietary_model_available(application_directory, name),
+            available: root.is_some(),
+            root,
         });
     }
     for record in &mut records {
@@ -157,7 +169,7 @@ fn public_model_available(application_directory: &Path, record: &ModelRecord) ->
             && model_path.with_extension("bin").is_file())
 }
 
-fn proprietary_model_available(application_directory: &Path, model: &str) -> bool {
+pub(crate) fn proprietary_model_roots(application_directory: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::<PathBuf>::new();
     if let Ok(root) = std::env::var("IMAGE2X_PROPRIETARY_MODEL_ROOT") {
         if !root.is_empty() {
@@ -171,13 +183,19 @@ fn proprietary_model_available(application_directory: &Path, model: &str) -> boo
         application_directory.join("dependencies/non-free"),
         PathBuf::from("/var/cache/image2x-models/non-free"),
     ]);
-    roots.iter().any(|root| {
-        let model_path = root.join("realesrgan-ncnn-vulkan/models").join(model);
-        model_path
-            .with_file_name(format!("{model}.param"))
-            .is_file()
-            && model_path.with_file_name(format!("{model}.bin")).is_file()
-    })
+    roots
+}
+
+fn proprietary_model_root(application_directory: &Path, model: &str) -> Option<PathBuf> {
+    proprietary_model_roots(application_directory)
+        .into_iter()
+        .find(|root| {
+            let model_path = root.join("realesrgan-ncnn-vulkan/models").join(model);
+            model_path
+                .with_file_name(format!("{model}.param"))
+                .is_file()
+                && model_path.with_file_name(format!("{model}.bin")).is_file()
+        })
 }
 
 #[cfg(test)]

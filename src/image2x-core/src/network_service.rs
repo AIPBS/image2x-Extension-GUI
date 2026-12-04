@@ -19,6 +19,38 @@ const GITHUB_ASSETS: &str =
 const GITEE_ASSETS: &str =
     "https://gitee.com/aaronfeng0711/Waifu2x-Extension-GUI/raw/master/.github";
 
+pub fn promotion_decision(first_start: bool) -> io::Result<Value> {
+    if first_start {
+        return Ok(serde_json::json!({"notify": false, "popup": false}));
+    }
+    let mut random = [0u8; 1];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                algorithm: *mut std::ffi::c_void,
+                buffer: *mut u8,
+                length: u32,
+                flags: u32,
+            ) -> i32;
+        }
+        // SAFETY: the system RNG writes exactly one byte into a live buffer.
+        let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), random.as_mut_ptr(), 1, 2) };
+        if status < 0 {
+            return Err(io::Error::other(format!(
+                "system random generator failed: {status:#x}"
+            )));
+        }
+    }
+    Ok(serde_json::json!({"notify": true, "popup": random[0] < 64}))
+}
+
 fn downloader(url: &str, application: &Path) -> io::Result<(String, Vec<String>)> {
     if !url.starts_with("https://") || url.chars().any(char::is_control) {
         return Err(io::Error::new(
@@ -74,6 +106,15 @@ fn downloader(url: &str, application: &Path) -> io::Result<(String, Vec<String>)
 }
 
 pub fn download(url: &str, destination: &Path, application: &Path) -> io::Result<()> {
+    download_with_minimum(url, destination, application, 1)
+}
+
+fn download_with_minimum(
+    url: &str,
+    destination: &Path,
+    application: &Path,
+    minimum_size: u64,
+) -> io::Result<()> {
     if destination.as_os_str().is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -129,7 +170,14 @@ pub fn download(url: &str, destination: &Path, application: &Path) -> io::Result
                 result.stderr.trim()
             )));
         }
-        if fs::metadata(&temporary)?.len() > 67_108_864 {
+        let size = fs::metadata(&temporary)?.len();
+        if size < minimum_size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "download is too small",
+            ));
+        }
+        if size > 67_108_864 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "download exceeds size limit",
@@ -150,6 +198,7 @@ pub struct DonationResult {
     pub gitee_attempted: bool,
     pub gitee_qr: bool,
     pub diagnostics: Vec<String>,
+    pub qr_path: Option<std::path::PathBuf>,
 }
 
 pub fn donation_assets(directory: &Path, allow_gitee: bool, application: &Path) -> DonationResult {
@@ -175,22 +224,13 @@ pub fn donation_assets(directory: &Path, allow_gitee: bool, application: &Path) 
     };
     let mut valid_qr = |base: &str, name: &str| {
         let path = directory.join(name);
-        match download(
+        match download_with_minimum(
             &format!("{base}/Online_Donate_QRCode.jpg"),
             &path,
             application,
+            100_001,
         ) {
-            Ok(()) => match fs::metadata(path) {
-                Ok(metadata) if metadata.len() > 100_000 => true,
-                Ok(_) => {
-                    diagnostics.push(format!("{name}: image is too small"));
-                    false
-                }
-                Err(error) => {
-                    diagnostics.push(format!("{name}: {error}"));
-                    false
-                }
-            },
+            Ok(()) => true,
             Err(error) => {
                 diagnostics.push(format!("{name}: {error}"));
                 false
@@ -200,12 +240,20 @@ pub fn donation_assets(directory: &Path, allow_gitee: bool, application: &Path) 
     let github_qr = valid_qr(GITHUB_ASSETS, "Online_Donate_QRCode_Github.jpg");
     let gitee_attempted = !github_qr && allow_gitee;
     let gitee_qr = gitee_attempted && valid_qr(GITEE_ASSETS, "Online_Donate_QRCode_Gitee.jpg");
+    let qr_path = if github_qr {
+        Some(directory.join("Online_Donate_QRCode_Github.jpg"))
+    } else if gitee_qr {
+        Some(directory.join("Online_Donate_QRCode_Gitee.jpg"))
+    } else {
+        None
+    };
     DonationResult {
         list_downloaded,
         github_qr,
         gitee_attempted,
         gitee_qr,
         diagnostics,
+        qr_path,
     }
 }
 

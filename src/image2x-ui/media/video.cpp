@@ -1019,7 +1019,7 @@ int MainWindow::video_UseRes2CalculateBitrate(QString VideoFileFullPath)
 #endif
 }
 
-QString MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledFrameFolderPath,QString VideoPath)
+std::optional<QString> MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledFrameFolderPath,QString VideoPath)
 {
     QStringList flist = file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath);
     QString Full_Path_File = "";
@@ -1035,7 +1035,7 @@ QString MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledF
     }
 #ifdef PLATFORM_LINUX
     const auto frameResolution = Image_Gif_Read_Resolution(Full_Path_File);
-    if (!frameResolution) return {};
+    if (!frameResolution) return std::nullopt;
     int original_height = frameResolution->value("height");
     int original_width = frameResolution->value("width");
 #else
@@ -1054,14 +1054,15 @@ QString MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledF
     if (!VideoRequest::policySucceeded(response))
     {
         emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
-        return QString();
+        return std::nullopt;
     }
     const QJsonValue result = response.value("data").toObject().value("bitrate_kbps");
     return result.isNull() || result.isUndefined() ? QString() : QString::number(result.toInt());
 #else
     if(original_height<=0||original_width<=0)
     {
-        return "";
+        emit Send_TextBrowser_NewMessage(tr("Unable to read frame dimensions for video output: ") + VideoPath);
+        return std::nullopt;
     }
     //=========
     double MultipleOfBitrate_OGFR = 1;
@@ -1475,10 +1476,11 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     {
         bitrate_video_cmd=" -b:v "+QString::number(ui->spinBox_bitrate_vid->value(),10)+"k ";
     }
-    else
+    else if (!CustRes_isEnabled && !isOverScaled)
     {
-        QString BitRate = video_get_bitrate_AccordingToRes_FrameFolder(ScaledFrameFolderPath,VideoPath);
-        if(BitRate!="")bitrate_video_cmd=" -b:v "+BitRate+"k ";
+        const auto BitRate = video_get_bitrate_AccordingToRes_FrameFolder(ScaledFrameFolderPath,VideoPath);
+        if (!BitRate) return -1;
+        if (!BitRate->isEmpty()) bitrate_video_cmd=" -b:v "+*BitRate+"k ";
     }
     //================ 自定义分辨率 ======================
     if(CustRes_isEnabled || isOverScaled)

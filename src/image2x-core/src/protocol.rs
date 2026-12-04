@@ -20,9 +20,14 @@ use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+fn default_frame_engine() -> String {
+    "ifrnet-ncnn-vulkan".to_owned()
+}
+
 /// One frame-engine folder pass. Core paths override matching argv options.
 #[derive(Debug, Deserialize)]
 pub struct FrameJob {
+    #[serde(default = "default_frame_engine")]
     pub engine: String,
     pub model: String,
     pub input_path: String,

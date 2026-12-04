@@ -446,7 +446,7 @@ BackendProcessResult BackendClient::runFramesBlocking(
     const QStringList &arguments, int timeoutMs, int expectedFrames, int retryCount,
     const QString &requestId, const std::atomic_bool *stopRequested) const
 {
-    return runFramesBlocking(QStringLiteral("ifrnet-ncnn-vulkan"), model,
+    return runFramesBlocking(QString(), model,
         inputPath, outputPath, arguments, timeoutMs, expectedFrames, retryCount,
         requestId, stopRequested);
 }

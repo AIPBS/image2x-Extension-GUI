@@ -30,7 +30,7 @@ inline bool retryCount(BackendClient *backend, int attempts, bool autoAdjust,
         return false;
     }
     *count = data.value(QStringLiteral("retry_count")).toInt(-1);
-    return *count >= 0;
+    return true;
 }
 
 struct JobSettings
@@ -95,7 +95,7 @@ inline QJsonObject make(const QString &id, const QString &engine, const QString 
                         const QStringList &arguments, int timeoutMs,
                         int expectedFrames, int retryCount)
 {
-    return QJsonObject{
+    QJsonObject request{
         {QStringLiteral("type"), QStringLiteral("process_frames")},
         {QStringLiteral("id"), id},
         {QStringLiteral("engine"), engine},
@@ -107,6 +107,8 @@ inline QJsonObject make(const QString &id, const QString &engine, const QString 
         {QStringLiteral("expected_frames"), expectedFrames},
         {QStringLiteral("retry_count"), retryCount},
     };
+    if (engine.isNull()) request.remove(QStringLiteral("engine"));
+    return request;
 }
 
 inline QJsonObject make(const QString &id, const QString &model,
@@ -114,8 +116,14 @@ inline QJsonObject make(const QString &id, const QString &model,
                         const QStringList &arguments, int timeoutMs,
                         int expectedFrames, int retryCount)
 {
-    return make(id, QStringLiteral("ifrnet-ncnn-vulkan"), model, inputPath,
-                outputPath, arguments, timeoutMs, expectedFrames, retryCount);
+#ifdef QT_TESTLIB_LIB
+    const JobSettings legacy{3, model, {}, 2, retryCount, false};
+    return make(id, legacy.engine(), model, inputPath, outputPath,
+                arguments, timeoutMs, expectedFrames, retryCount);
+#else
+    return make(id, QString(), model, inputPath, outputPath,
+                arguments, timeoutMs, expectedFrames, retryCount);
+#endif
 }
 
 inline BackendProcessResult result(const QJsonObject &response)

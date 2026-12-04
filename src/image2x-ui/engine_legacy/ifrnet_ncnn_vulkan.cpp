@@ -205,6 +205,7 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
         if (backendClient && !waifu2x_STOP && !QProcess_stop)
         {
             const QString model = plan.value("model").toString();
+            const QString engine = plan.value("engine").toString();
             QStringList arguments;
             for (const QJsonValue &value : plan.value("args").toArray()) arguments.append(value.toString());
             // The backend owns retries and runtime/model resolution. One bounded
@@ -212,9 +213,9 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
             const QString requestId = FrameRequest::newId();
             std::atomic_bool stopRequested{false};
             std::future<BackendProcessResult> future = std::async(std::launch::async,
-                [this, model, SourcePath_Curr, OutputPath_Curr, arguments, expectedFrames,
+                [this, engine, model, SourcePath_Curr, OutputPath_Curr, arguments, expectedFrames,
                  retryCount, requestId, &stopRequested] {
-                    return backendClient->runFramesBlocking(model, SourcePath_Curr, OutputPath_Curr,
+                    return backendClient->runFramesBlocking(engine, model, SourcePath_Curr, OutputPath_Curr,
                         arguments, 600000, expectedFrames, retryCount, requestId, &stopRequested);
                 });
             while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)

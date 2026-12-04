@@ -35,6 +35,7 @@
 - Use consistent proprietary model locations for compatibility checks.
 - Preserve disabled transparency detection and report missing image dimensions.
 - Correct image-dimension error handling and restore the Linux application build.
+- Stop video assembly when required frame inspection fails.
 
 ## v1.6.1 (2026-10-14)
 

@@ -260,13 +260,17 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             attempts,
             auto_adjust,
             multi_thread,
-        } => Response::ok(
-            id,
-            "queue_frame_retries",
-            serde_json::json!({
-                "retry_count": queue::frame_retries(attempts, auto_adjust, multi_thread)
-            }),
-        ),
+        } => {
+            let retries = queue::frame_retries(attempts, auto_adjust, multi_thread);
+            match i32::try_from(retries) {
+                Ok(retries) => Response::ok(
+                    id,
+                    "queue_frame_retries",
+                    serde_json::json!({"retry_count": retries}),
+                ),
+                Err(_) => Response::error(id, "frame retry count exceeds client limit".into()),
+            }
+        }
         Request::QueueSummary {
             id,
             statuses,

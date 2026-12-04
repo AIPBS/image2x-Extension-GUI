@@ -1,4 +1,4 @@
-﻿/*
+/*
     Copyright (C) 2021  Aaron Feng
     Copyright (C) 2026 AIPEAC
 
@@ -88,6 +88,13 @@ class QLabel;
 class QProgressBar;
 class QGridLayout;
 
+struct ResolutionLookup {
+    enum class Status { Found, Absent, Error };
+    Status status = Status::Error;
+    QMap<QString, QString> record;
+    QString error;
+};
+
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -146,14 +153,16 @@ public:
     bool AddNew_gif=false;//判断是否有新增文件-gif
     bool AddNew_image=false;//判断是否有新增文件-图片
     bool AddNew_video=false;//判断是否有新增文件-视频
-    int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool duplicate = false);//直接向file list和tableview添加文件
+    int FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind = QString(), bool insert = true);//直接向file list和tableview添加文件
     bool file_isDirExist(QString SourceFile_fullPath);//判断文件夹是否存在
     void file_mkDir(QString SourceFile_fullPath);//创建文件夹
     bool file_isDirEmpty(QString FolderPath);
     bool file_getFileNames_in_Folder_nofilter(QString path, QStringList *names);
     bool file_DelDir(const QString &path);//删除文件夹(无论是否为空,强制删除)
     QString file_getBaseName(QString path);//获取basename
-    void file_MoveToTrash( QString file );//移动到回收站
+    bool file_MoveToTrash( QString file );//移动到回收站
+    bool file_TrashOriginal(const QString &file, const QString &output);
+    bool file_RemoveOriginal(const QString &file, const QString &output);
     void MoveFileToOutputPath(QString Orginal,QString SourceFilePath);//移动文件
     QMutex MoveFile_QMutex;
     QString file_getFolderPath(QFileInfo fileInfo);//获取文件夹路径(去除末尾的"/")
@@ -191,11 +200,13 @@ public:
 
     int Table_Save_Current_Table_Filelist(QString Table_FileList_ini);//保存当前文件列表(包括table
     QJsonObject Table_QueueSnapshot(const QString &path);
+    QByteArray Table_QueueFingerprint(const QString &path);
 
     int Table_Read_Saved_Table_Filelist(QString path, quint64 generation);
-    void Table_StageLoadedQueue(const QJsonArray &rows, const QString &path);
+    void Table_StageLoadedQueue(const QJsonArray &rows, const QJsonArray &resolutions, const QString &path);
     quint64 queueRestoreGeneration = 0;
     bool queueRestorePending = false;
+    QByteArray queueRestoreBaseline;
     QElapsedTimer queueRestoreTimer;
     QList<QFuture<int>> queueRestoreFutures;
     QList<bool> queueRestoreControls;
@@ -502,16 +513,16 @@ public:
     //=============================== textbrowser===============================
     void TextBrowser_StartMes();//输出启动信息
     //================================ gif ====================================
-    void Gif_RemoveFromCustResList(int RowNumber);
-    bool Gif_DoubleScaleRatioPrep(int RowNumber);
+    bool Gif_RemoveFromCustResList(int RowNumber);
+    std::optional<bool> Gif_DoubleScaleRatioPrep(int RowNumber);
     int Gif_getDuration(QString gifPath);//获取帧间隔时长
     int Gif_getFrameDigits(QString gifPath);//获取帧数量的位数
     void Gif_splitGif(QString gifPath,QString SplitFramesFolderPath);//拆分gif
     bool Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int Duration,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled,QString SourceGifFullPath);//组装gif
     QString Gif_compressGif(QString gifPath,QString gifPath_compressd);//压缩gif
     //================================= video ===============================
-    void video_RemoveFromCustResList(int RowNumber);
-    bool video_DoubleScaleRatioPrep(int RowNumber);
+    bool video_RemoveFromCustResList(int RowNumber);
+    std::optional<bool> video_DoubleScaleRatioPrep(int RowNumber);
     QString isPreVFIDone_MarkFilePath(QString VideoPath);
     int CalNumDigits(int input_num);
     bool isSuccessiveFailuresDetected_VFI=false;
@@ -520,14 +531,14 @@ public:
     int Old_FrameInterpolation_Engine_Index=0;
     QString FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrames);
     std::optional<bool> FrameInterpolation(QString SourcePath,QString OutputPath);
-    bool Video_AutoSkip_CustRes(int rowNum);
+    std::optional<bool> Video_AutoSkip_CustRes(int rowNum);
     QMap<QString,int> video_get_Resolution(QString VideoFileFullPath);//获取视频的帧率
-    QString video_get_fps(QString videoPath);//获取视频fps
+    std::optional<QString> video_get_fps(QString videoPath);
     int video_get_frameNumDigits(QString videoPath);//获取帧数量的位数
     int video_get_frameNum(QString videoPath);//获取帧数量
 
     //判断视频是否可变帧率
-    bool video_isVFR(QString videoPath);
+    std::optional<bool> video_isVFR(QString videoPath);
     //拆分视频
     bool video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath);
     //组装视频
@@ -536,10 +547,10 @@ public:
     //读取输出视频的设定参数
     QString video_ReadSettings_OutputVid(QString AudioPath);
     //获取视频比特率
-    QString video_get_bitrate(QString videoPath,bool isReturnFullCMD,bool isVidOnly);
+    std::optional<QString> video_get_bitrate(QString videoPath,bool isReturnFullCMD,bool isVidOnly);
     //获取视频比特率(根据分辨率计算)
     std::optional<QString> video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledFrameFolderPath,QString VideoPath);
-    int video_UseRes2CalculateBitrate(QString VideoFileFullPath);//根据视频的分辨率计算他应该被分配的比特率
+    std::optional<int> video_UseRes2CalculateBitrate(QString VideoFileFullPath);
     //音频降噪
     QString video_AudioDenoise(QString OriginalAudioPath);
     //获取时长(秒)
@@ -563,10 +574,20 @@ public:
     void DelVfiDir(QString VideoPath);
     //============================   custom res  ====================================
     //自定义分辨率列表
-    QList<QMap<QString, QString>> Custom_resolution_list;//res_map["fullpath"],["height"],["width"]
-    void CustRes_remove(QString fullpath);//根据完整路径,移除自定义分辨率内条目
-    bool CustRes_isContained(QString fullpath);//检查是否包括某文件
-    QMap<QString, QString> CustRes_getResMap(QString fullpath);//读取指定文件的自定义分辨率值
+    ResolutionLookup CustRes_lookup(const QString &path);
+    bool CustRes_mutate(const QJsonObject &operation, QString *error);
+    bool CustRes_snapshot(QJsonObject *snapshot, QString *error);
+    bool CustRes_request(const QJsonObject &operation, bool mutation, QJsonObject *data, QString *error);
+    bool CustRes_reconcile(QString *error);
+    void CustRes_renderPaths(const QJsonArray &records, bool cancel);
+    bool CustRes_setTemporary(const QMap<QString, QString> &record, QString *error);
+    bool CustRes_removeTemporary(const QString &path, QString *error);
+    QMutex resolutionStateMutex;
+    QString resolutionSession;
+    bool resolutionOutcomeUnknown = false;
+    QJsonObject resolutionPending;
+    QJsonObject resolutionRollback;
+    bool CustRes_remove(QString fullpath);//根据完整路径,移除自定义分辨率内条目
     int CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int width_new);//计算新的放大倍数
     int CustRes_SetCustRes();//设定自定义分辨率
     int CustRes_CancelCustRes();//取消自定义分辨率
@@ -576,11 +597,9 @@ public:
     Qt::AspectRatioMode CustRes_AspectRatioMode = Qt::IgnoreAspectRatio;//自定义分辨率的纵横比策略
     //======================== 设置 ===========================================
     int Settings_Read_Apply();//读取与apply设置
-    bool Settings_isReseted = false;//是否重置设置标记
     mutable QString settingsResolvedPath;
     QVariant Settings_Read_value(QString Key);
     QVariantMap loadedSettings;
-    bool settingsLoadFailed = false;
     //================================ Other =======================================
     bool isCustomVideoSettingsClicked=true;
 
@@ -610,9 +629,12 @@ public:
     void AutoFinishAction_Message();
     int SystemShutDown_Countdown(int action);//自动关机倒计时
     std::atomic_bool finishStopRequested{false};
+    bool finishActionPending = false;
+    bool finishCleanupUnknown = false;
     QFuture<int> finishCountdownFuture;
     QFuture<void> finishActionFuture;
     QString finishActionRequestId;
+    bool CancelFinishAction(const QString &requestId);
     int SystemShutDown_isAutoShutDown();//判断之前是否执行过自动关机
     //阻塞延时(安全
     void Delay_sec_sleep(int time);
@@ -624,6 +646,21 @@ public:
     long unsigned int TimeCost = 0;//已消耗时间
     QString Seconds2hms(long unsigned int seconds);//秒 转 时:分:秒
     quint64 currentFileGeneration = 0;
+    std::atomic<quint64> currentFileIssued{0};
+    std::atomic<quint64> currentFileSelected{0};
+    QMutex currentFileParentsMutex;
+    QHash<quint64, quint64> currentFileParents;
+    QSet<quint64> currentFileQueuedItems;
+    bool CurrentFileRelevant(quint64 item);
+    int EnterCurrentFileScope() const;
+    void RestoreCurrentFileScope(int depth);
+    void ReportCurrentFileStart(QString name, int total);
+    void ReportCurrentFileStop();
+    void ReportCurrentFileAdd();
+    void ReportCurrentFileAddDuration(int amount);
+    void ReportCurrentFileSet(int finished);
+    quint64 CurrentFileProducerId() const;
+    void CurrentFileProgress_ForceStop();
 
     int CheckUpadte_Auto();//自动检查更新
 
@@ -648,11 +685,6 @@ public:
     int Force_close();//调用cmd强制关闭自己
     bool isAlreadyClosed=false;
     //================== 处理当前文件的进度 =========================
-    long unsigned int TimeCost_CurrentFile =0;
-    long unsigned int TaskNumTotal_CurrentFile=0;
-    long unsigned int TaskNumFinished_CurrentFile=0;
-    bool NewTaskFinished_CurrentFile=false;
-    long unsigned int ETA_CurrentFile=0;
     bool isStart_CurrentFile=false;
     //=============================================
     void Tip_FirstTimeStart();
@@ -704,7 +736,8 @@ public:
     bool isClicked_comboBox_UpdateChannel=true;
     //===================== 直接替换源文件 =====================
     void checkBox_ReplaceOriginalFile_setEnabled_True_Self();
-    bool ReplaceOriginalFile(QString original_fullpath,QString output_fullpath);
+    enum class ReplacementResult { NotRequested, Replaced, Failed };
+    ReplacementResult ReplaceOriginalFile(QString original_fullpath,QString output_fullpath);
     void Init_ActionsMenu_checkBox_ReplaceOriginalFile();//替换源文件 的右键菜单
     QAction *QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile = new QAction(this);
     //===================== 删除原文件的右键菜单 ===========================
@@ -756,7 +789,7 @@ public:
     void APNG_Main(int rowNum,bool isFromImageList);
     bool APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder, bool *workspaceOwned = nullptr);
     bool APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFramesFolder,QString resultFileFullPath,bool isOverScaled);
-    bool APNG_isAnimatedPNG(int rowNum);
+    std::optional<bool> APNG_isAnimatedPNG(int rowNum);
     //Waifu2x-NCNN-Vulkan
     bool APNG_Waifu2xNCNNVulkan(QString splitFramesFolder,QString scaledFramesFolder,QString sourceFileFullPath,QStringList framesFileName_qStrList,QString resultFileFullPath);
     //Waifu2x-Converter
@@ -863,7 +896,7 @@ public slots:
 
     void on_pushButton_ClearList_clicked();//清空列表
 
-    bool SystemShutDown(int action);//关机
+    bool SystemShutDown(int action, QString commitToken);//关机
 
     int Waifu2x_DumpProcessorList_converter_finished();
 
@@ -874,18 +907,19 @@ public slots:
     void video_write_VideoConfiguration(QString VideoConfiguration_fullPath,int ScaleRatio,int DenoiseLevel,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,QString EngineName,bool isProcessBySegment,QString VideoClipsFolderPath,QString VideoClipsFolderName,bool isVideoFrameInterpolationEnabled,int MultipleOfFPS);
 
     int Settings_Save();//保存设置
-    int Settings_Save(bool migrationComplete);
+    int Settings_Save(bool migrationComplete, const QString &intent);
+    std::optional<bool> Settings_AutoSaveAllowed() const;
     QString Settings_FilePath() const;
 
     //存储进度
     void video_write_Progress_ProcessBySegment(QString VideoConfiguration_fullPath,int StartTime,bool isSplitComplete,bool isScaleComplete,int OLDSegmentDuration,int LastVideoClipNo);
 
     //================== 处理当前文件的进度 =========================
-    void CurrentFileProgress_Start(QString FileName,int FrameNum);
-    void CurrentFileProgress_Stop();
-    void CurrentFileProgress_progressbar_Add();
-    void CurrentFileProgress_progressbar_Add_SegmentDuration(int SegmentDuration);
-    void CurrentFileProgress_progressbar_SetFinishedValue(int FinishedValue);
+    void CurrentFileProgress_Start(QString FileName,int FrameNum, quint64 item, quint64 parent);
+    void CurrentFileProgress_Stop(quint64 item, quint64 parent, QString parentName, int parentTotal);
+    void CurrentFileProgress_progressbar_Add(quint64 item);
+    void CurrentFileProgress_progressbar_Add_SegmentDuration(int SegmentDuration, quint64 item);
+    void CurrentFileProgress_progressbar_SetFinishedValue(int FinishedValue, quint64 item);
     QFuture<void> StartFileProgressWatch(QString path, QString source = QString(), int total = -1);
 
     void Donate_ReplaceQRCode(QString QRCodePath);
@@ -1322,7 +1356,7 @@ signals:
     void Send_Table_gif_CustRes_rowNumInt_HeightQString_WidthQString(int rowNum, QString height, QString width);
     void Send_Table_video_CustRes_rowNumInt_HeightQString_WidthQString(int rowNum, QString height, QString width);
 
-    void Send_SystemShutDown(int action);
+    void Send_SystemShutDown(int action, QString commitToken);
 
     void Send_Waifu2x_DumpProcessorList_converter_finished();
 
@@ -1337,11 +1371,11 @@ signals:
     void Send_video_write_Progress_ProcessBySegment(QString VideoConfiguration_fullPath,int StartTime,bool isSplitComplete,bool isScaleComplete,int OLDSegmentDuration,int LastVideoClipNo);
 
     //================== 处理当前文件的进度 =========================
-    void Send_CurrentFileProgress_Start(QString FileName,int FrameNum);
-    void Send_CurrentFileProgress_Stop();
-    void Send_CurrentFileProgress_progressbar_Add();
-    void Send_CurrentFileProgress_progressbar_Add_SegmentDuration(int SegmentDuration);
-    void Send_CurrentFileProgress_progressbar_SetFinishedValue(int FinishedValue);
+    void CurrentFileStartReported(QString name, int total, quint64 item, quint64 parent);
+    void CurrentFileStopReported(quint64 item, quint64 parent, QString parentName, int parentTotal);
+    void CurrentFileAddReported(quint64 item);
+    void CurrentFileDurationReported(int amount, quint64 item);
+    void CurrentFileSetReported(int finished, quint64 item);
 
     void Send_Donate_ReplaceQRCode(QString QRCodePath);
 
@@ -1349,5 +1383,18 @@ signals:
 
 private:
     Ui::MainWindow *ui;
+};
+
+class CurrentFileProgressScope final
+{
+public:
+    explicit CurrentFileProgressScope(MainWindow *window)
+        : owner(window), depth(window->EnterCurrentFileScope()) {}
+    ~CurrentFileProgressScope() { owner->RestoreCurrentFileScope(depth); }
+    CurrentFileProgressScope(const CurrentFileProgressScope &) = delete;
+    CurrentFileProgressScope &operator=(const CurrentFileProgressScope &) = delete;
+private:
+    MainWindow *owner;
+    int depth;
 };
 #endif // MAINWINDOW_H

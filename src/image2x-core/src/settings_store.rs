@@ -48,16 +48,9 @@ pub enum StorageRequest {
     SaveQueue {
         path: String,
         tables: Vec<Vec<crate::queue::SavedRow>>,
-        #[serde(default)]
-        resolutions: Option<Vec<QueueResolution>>,
+        session: String,
+        revision: u64,
     },
-}
-
-#[derive(Debug, Deserialize)]
-pub struct QueueResolution {
-    pub path: String,
-    pub height: String,
-    pub width: String,
 }
 
 pub fn execute(request: &StorageRequest) -> io::Result<Value> {
@@ -245,7 +238,11 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
             }
             let rows = crate::queue::restore(tables)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            Ok(json!({"rows": rows}))
+            let resolutions: Vec<Value> = rows.iter().filter(|row| row.has_resolution)
+                .map(|row| json!({"fullpath": row.row.path.as_str(),
+                                  "height": row.row.height.as_str(), "width": row.row.width.as_str()}))
+                .collect();
+            Ok(json!({"rows": rows, "resolutions": resolutions}))
         }
         StorageRequest::SaveIni { path, values, utf8 } => {
             let bytes = qt_ini::write(values, *utf8)?;
@@ -255,7 +252,8 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
         StorageRequest::SaveQueue {
             path,
             tables,
-            resolutions,
+            session,
+            revision,
         } => {
             if tables.len() != 3 || tables.iter().map(Vec::len).sum::<usize>() > 1_000_000 {
                 return Err(io::Error::new(
@@ -263,12 +261,11 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                     "invalid file list",
                 ));
             }
+            crate::resolution_state::with_permanent(session, *revision, |records| {
             let mut values = IniMap::new();
             let mut dimensions = std::collections::HashMap::new();
-            if let Some(resolutions) = resolutions {
-                for resolution in resolutions {
-                    dimensions.entry(&resolution.path).or_insert(resolution);
-                }
+            for record in records {
+                dimensions.entry(&record.fullpath).or_insert(record);
             }
             values.insert("Warning/EN".to_owned(), IniValue::String(
                 "Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.".to_owned(),
@@ -282,6 +279,18 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                     IniValue::String(rows.len().to_string()),
                 );
                 for (index, row) in rows.iter().enumerate() {
+                    let matched = dimensions.get(&row.path);
+                    if matched.is_some_and(|record| {
+                        [&record.width, &record.height]
+                            .iter()
+                            .any(|value| value.trim().parse::<i32>().map_or(true, |size| size <= 0))
+                    }) {
+                        return Err("invalid permanent custom resolution".into());
+                    }
+                    let expected = matched.map_or_else(String::new, |record| format!("{}x{}", record.width, record.height));
+                    if row.path.trim().is_empty() || row.path.contains('\0') || row.resolution != expected {
+                        return Err("file-list resolution display is stale or invalid".into());
+                    }
                     let prefix = format!("{section}/{index}_");
                     for (key, value) in [
                         ("FileName", &row.name),
@@ -292,14 +301,9 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                         values.insert(format!("{prefix}{key}"), IniValue::String(value.clone()));
                     }
                     if !row.resolution.is_empty() {
-                        let matched = dimensions.get(&row.path);
-                        let (height, width) = if resolutions.is_some() {
-                            matched.map_or(("", ""), |value| {
-                                (value.height.as_str(), value.width.as_str())
-                            })
-                        } else {
-                            (row.height.as_str(), row.width.as_str())
-                        };
+                        let (height, width) = matched.map_or(("", ""), |value| {
+                            (value.height.as_str(), value.width.as_str())
+                        });
                         values.insert(
                             format!("{prefix}CustRes_height"),
                             IniValue::String(height.to_owned()),
@@ -311,8 +315,11 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                     }
                 }
             }
-            crate::file_service::persist_bytes(checked(path)?, &qt_ini::write(&values, false)?)?;
+            let path = checked(path).map_err(|error| error.to_string())?;
+            let bytes = qt_ini::write(&values, false).map_err(|error| error.to_string())?;
+            crate::file_service::persist_bytes(path, &bytes).map_err(|error| error.to_string())?;
             Ok(json!({}))
+            }).map_err(io::Error::other)
         }
     }
 }

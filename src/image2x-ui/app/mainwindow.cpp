@@ -66,6 +66,13 @@ MainWindow::MainWindow(QWidget *parent)
     ui->gridLayout_32->setRowStretch(1, 0);
     ui->gridLayout_32->setRowStretch(2, 0);
     backendClient = new BackendClient(this);
+    connect(backendClient, &BackendClient::backendStopped, this, [this] {
+        if (!finishActionPending) return;
+        finishStopRequested = true;
+        finishActionPending = false;
+        finishCleanupUnknown = true;
+        emit Send_TextBrowser_NewMessage(tr("The finish-action backend stopped; guarded cleanup was requested."));
+    });
     connect(backendClient, &BackendClient::uiProgress, this, [this](const QJsonObject &data) {
         const QString action = data.value("action").toString();
         if (action == "reset" || action == "advance" || action == "complete" || action == "restore") {
@@ -85,20 +92,38 @@ MainWindow::MainWindow(QWidget *parent)
             ui->spinBox_NumOfThreads_VFI->setValue(data.value("interpolation").toInt());
         }
     });
-    connect(backendClient, &BackendClient::fileEstimate, this, [this](const QJsonObject &data) {
-        if (!isStart_CurrentFile || data.value("generation").toDouble() != double(currentFileGeneration)
-            || !data.value("available").toBool()) return;
-        ETA_CurrentFile = static_cast<unsigned long>(data.value("eta").toDouble());
-        ui->label_TimeRemain_CurrentFile->setText(tr("Time remaining:[") + Seconds2hms(ETA_CurrentFile) + "]");
-        ui->label_ETA_CurrentFile->setText("ETA:[" + QDateTime::currentDateTime().addSecs(ETA_CurrentFile).toString("hh:mm:ss") + "]");
+    connect(backendClient, &BackendClient::currentProgress, this, [this](const QJsonObject &data) {
+        if (!isStart_CurrentFile || currentFileGeneration != currentFileSelected.load()
+            || data.value("generation").toDouble() != double(currentFileGeneration)
+            || data.value("item").toDouble() != double(currentFileGeneration)
+            || !data.value("active").toBool()) return;
+        const int current = data.value("finished").toInt();
+        const int total = data.value("total").toInt();
+        ui->progressBar_CurrentFile->setRange(0, total);
+        ui->progressBar_CurrentFile->setValue(current);
+        ui->label_FrameProgress_CurrentFile->setText(QString::number(current) + "/" + QString::number(total));
+        const unsigned long elapsed = static_cast<unsigned long>(data.value("elapsed").toDouble());
+        if (elapsed) ui->label_TimeCost_CurrentFile->setText(tr("Time taken:[") + Seconds2hms(elapsed) + "]");
+        if (data.value("available").toBool()) {
+            const unsigned long eta = static_cast<unsigned long>(data.value("eta").toDouble());
+            ui->label_TimeRemain_CurrentFile->setText(tr("Time remaining:[") + Seconds2hms(eta) + "]");
+            ui->label_ETA_CurrentFile->setText("ETA:[" + QDateTime::currentDateTime().addSecs(eta).toString("hh:mm:ss") + "]");
+        }
     });
+    connect(backendClient, &BackendClient::currentProgressStorageFailure, this, [this](const QString &message) {
+        emit Send_TextBrowser_NewMessage(message + tr(" Processing was stopped. Unrecorded progress for this item will be discarded."));
+        if (Waifu2xMain.isRunning()) on_pushButton_Stop_clicked();
+        else {
+            CurrentFileProgress_ForceStop();
+            backendClient->allowCurrentProgressRecovery();
+        }
+    }, Qt::QueuedConnection);
     connect(backendClient, &BackendClient::unavailable, this, [](const QString &message) {
         qWarning().noquote() << "[core]" << message;
     });
     connect(backendClient, &BackendClient::unavailable, this, [this](const QString &message) {
-        if (isStart_CurrentFile)
-            NewTaskFinished_CurrentFile = true;
         if (message.startsWith(QStringLiteral("Progress "))
+            || message.startsWith(QStringLiteral("Current-file progress failed"))
             || message.startsWith(QStringLiteral("Runtime discovery failed"))
             || message.startsWith(QStringLiteral("Unable to decide promotion")))
             emit Send_TextBrowser_NewMessage(message);
@@ -263,7 +288,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_Waifu2x_DetectGPU_finished()), this, SLOT(Waifu2x_DetectGPU_finished()));
     connect(this, SIGNAL(Send_Realsr_ncnn_vulkan_DetectGPU_finished()), this, SLOT(Realsr_ncnn_vulkan_DetectGPU_finished()));
     connect(this, SIGNAL(Send_CheckUpadte_NewUpdate(QString,QString)), this, SLOT(CheckUpadte_NewUpdate(QString,QString)));
-    connect(this, SIGNAL(Send_SystemShutDown(int)), this, SLOT(SystemShutDown(int)));
+    connect(this, SIGNAL(Send_SystemShutDown(int,QString)), this, SLOT(SystemShutDown(int,QString)));
     connect(this, SIGNAL(Send_Waifu2x_DumpProcessorList_converter_finished()), this, SLOT(Waifu2x_DumpProcessorList_converter_finished()));
     connect(this, SIGNAL(Send_Read_urls_finfished(bool)), this, SLOT(Read_urls_finfished(bool)));
     connect(this, SIGNAL(Send_SRMD_DetectGPU_finished()), this, SLOT(SRMD_DetectGPU_finished()));
@@ -280,18 +305,17 @@ MainWindow::MainWindow(QWidget *parent)
 #else
     connect(this, SIGNAL(Send_video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), this, SLOT(video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)));
 #endif
-    connect(this, SIGNAL(Send_CurrentFileProgress_Start(QString,int)), this, SLOT(CurrentFileProgress_Start(QString,int)));
-    connect(this, SIGNAL(Send_CurrentFileProgress_Stop()), this, SLOT(CurrentFileProgress_Stop()));
-    connect(this, SIGNAL(Send_CurrentFileProgress_progressbar_Add()), this, SLOT(CurrentFileProgress_progressbar_Add()));
-    connect(this, SIGNAL(Send_CurrentFileProgress_progressbar_Add_SegmentDuration(int)), this, SLOT(CurrentFileProgress_progressbar_Add_SegmentDuration(int)));
-    connect(this, SIGNAL(Send_CurrentFileProgress_progressbar_SetFinishedValue(int)), this, SLOT(CurrentFileProgress_progressbar_SetFinishedValue(int)));
+    connect(this, &MainWindow::CurrentFileStartReported, this, &MainWindow::CurrentFileProgress_Start);
+    connect(this, &MainWindow::CurrentFileStopReported, this, &MainWindow::CurrentFileProgress_Stop);
+    connect(this, &MainWindow::CurrentFileAddReported, this, &MainWindow::CurrentFileProgress_progressbar_Add);
+    connect(this, &MainWindow::CurrentFileDurationReported, this, &MainWindow::CurrentFileProgress_progressbar_Add_SegmentDuration);
+    connect(this, &MainWindow::CurrentFileSetReported, this, &MainWindow::CurrentFileProgress_progressbar_SetFinishedValue);
     //======
     TimeCostTimer = new QTimer();
     connect(TimeCostTimer, SIGNAL(timeout()), this, SLOT(TimeSlot()));
     //==================================================
     if (Settings_Read_Apply() != 0)
     {
-        settingsLoadFailed = true;
         QMessageBox::critical(this, tr("Error"),
             tr("Unable to load settings. Settings will not be saved during this session."));
     }
@@ -369,22 +393,43 @@ void MainWindow::closeEvent(QCloseEvent *event)
             return;
         }
     }
-    const bool autoSaveSettings = ui->checkBox_AutoSaveSettings->isChecked() && !Settings_isReseted;
+    finishStopRequested = true;
+    if (finishActionPending)
+    {
+        if (CancelFinishAction(finishActionRequestId))
+        {
+            finishActionPending = false;
+        }
+        else
+        {
+            QMessageBox::warning(this, tr("Error"), tr("Finish action cancellation or cleanup could not be confirmed. The application will remain open."));
+            event->ignore();
+            return;
+        }
+    }
+    bool autoSaveSettings = ui->checkBox_AutoSaveSettings->isChecked();
+    if (autoSaveSettings) {
+        const auto allowed = Settings_AutoSaveAllowed();
+        if (!allowed) {
+            QMessageBox::warning(this, tr("Error"), tr("Unable to inspect settings save policy. The application will remain open."));
+            event->ignore();
+            return;
+        }
+        autoSaveSettings = *allowed;
+    }
     if (autoSaveSettings && Settings_Save() != 0)
     {
         QMessageBox::warning(this, tr("Error"), tr("Unable to save settings. The application will remain open."));
         event->ignore();
         return;
     }
-    inputDiscoveryStop.store(true);
-    finishStopRequested = true;
-    if (finishCountdownFuture.isRunning())
+    if (finishCleanupUnknown)
     {
-        backendClient->cancelFramesBlocking(QStringLiteral("finish-countdown"));
-        backendClient->cancelFramesBlocking(QStringLiteral("finish-execute"));
+        QMessageBox::warning(this, tr("Warning"),
+            tr("Finish action cancellation could not be confirmed. The backend stopped; cleanup may be pending and a power child may still be running."));
+        finishCleanupUnknown = false;
     }
-    if (finishActionFuture.isRunning())
-        backendClient->cancelFramesBlocking(finishActionRequestId);
+    inputDiscoveryStop.store(true);
     //=============================
     isAlreadyClosed=true;
     systemTray->hide();
@@ -462,19 +507,9 @@ void MainWindow::TimeSlot()
     ui->label_TimeCost->setText(tr("Time taken:[") + Seconds2hms(TimeCost) + "]");
     if (ui->label_TimeRemain->isVisible())
         backendClient->requestUiEstimate(TimeCost);
-    if (isStart_CurrentFile)
+    if (isStart_CurrentFile && currentFileGeneration == currentFileSelected.load())
     {
-        TimeCost_CurrentFile++;
-        ui->label_TimeCost_CurrentFile->setText(tr("Time taken:[") + Seconds2hms(TimeCost_CurrentFile) + "]");
-        if (TaskNumFinished_CurrentFile > 0 && TaskNumTotal_CurrentFile > 0)
-        {
-            const bool sent = backendClient->requestFileEstimate({
-                {"action", "estimate"}, {"elapsed", double(TimeCost_CurrentFile)},
-                {"finished", double(TaskNumFinished_CurrentFile)}, {"total", double(TaskNumTotal_CurrentFile)},
-                {"previous", double(ETA_CurrentFile)}, {"changed", NewTaskFinished_CurrentFile},
-                {"generation", double(currentFileGeneration)}});
-            if (sent) NewTaskFinished_CurrentFile = false;
-        }
+        backendClient->queueCurrentProgress({{"action", "tick"}}, currentFileGeneration);
     }
 }
 QString MainWindow::Seconds2hms(long unsigned int seconds)
@@ -517,11 +552,15 @@ void MainWindow::Set_Font_fixed()
 
 void MainWindow::on_pushButton_ClearList_clicked()
 {
+    QString error;
+    if (!CustRes_mutate({{"action", "clear"}}, &error)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to clear custom resolutions: ") + error);
+        return;
+    }
     curRow_image = -1;
     curRow_gif = -1;
     curRow_video = -1;
     Table_Clear();
-    Custom_resolution_list.clear();
     ui->label_DropFile->setVisible(1);
     ui->tableView_gif->setVisible(0);
     ui->tableView_image->setVisible(0);
@@ -537,7 +576,8 @@ void MainWindow::on_pushButton_Stop_clicked()
 {
     if(Waifu2xMain.isRunning()==false)return;
     backendClient->invalidateProgressEstimates();
-    currentFileGeneration++;
+    currentFileGeneration = ++currentFileIssued;
+    currentFileSelected = 0;
     TimeCostTimer->stop();
     pushButton_Stop_setEnabled_self(0);//隐藏stop button
     waifu2x_STOP = true;
@@ -591,7 +631,7 @@ int MainWindow::on_pushButton_RemoveItem_clicked()
     //==========================
     if(curRow_image >= 0)
     {
-        CustRes_remove(Table_model_image->item(curRow_image,2)->text());
+        if (!CustRes_remove(Table_model_image->item(curRow_image,2)->text())) return 0;
         ui->tableView_image->setUpdatesEnabled(false);
         Table_model_image->removeRow(curRow_image);
         ui->tableView_image->setUpdatesEnabled(true);
@@ -601,7 +641,7 @@ int MainWindow::on_pushButton_RemoveItem_clicked()
     //============================================================
     if(curRow_video >= 0)
     {
-        CustRes_remove(Table_model_video->item(curRow_video,2)->text());
+        if (!CustRes_remove(Table_model_video->item(curRow_video,2)->text())) return 0;
         ui->tableView_video->setUpdatesEnabled(false);
         Table_model_video->removeRow(curRow_video);
         ui->tableView_video->setUpdatesEnabled(true);
@@ -611,7 +651,7 @@ int MainWindow::on_pushButton_RemoveItem_clicked()
     //============================================================
     if(curRow_gif >= 0)
     {
-        CustRes_remove(Table_model_gif->item(curRow_gif,2)->text());
+        if (!CustRes_remove(Table_model_gif->item(curRow_gif,2)->text())) return 0;
         ui->tableView_gif->setUpdatesEnabled(false);
         Table_model_gif->removeRow(curRow_gif);
         ui->tableView_gif->setUpdatesEnabled(true);
@@ -1027,6 +1067,11 @@ void MainWindow::on_pushButton_ReadFileList_clicked()
     //========
     if(QFile::exists(Table_FileList_ini))
     {
+        queueRestoreBaseline = Table_QueueFingerprint(Table_FileList_ini);
+        if (queueRestoreBaseline.isEmpty()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to inspect the file list."));
+            return;
+        }
         queueRestoreControls = {ui->groupBox_FileList->isEnabled(), ui->pushButton_Start->isEnabled(),
                                 ui->pushButton_CustRes_cancel->isEnabled(), ui->pushButton_CustRes_apply->isEnabled(),
                                 ui->pushButton_ReadFileList->isEnabled(), ui->pushButton_SaveFileList->isEnabled(),
@@ -2173,7 +2218,7 @@ void MainWindow::on_checkBox_ShowInterPro_stateChanged(int)
 {
     if(ui->checkBox_ShowInterPro->isChecked()==false)
     {
-        emit Send_CurrentFileProgress_Stop();
+        CurrentFileProgress_ForceStop();
     }
 }
 void MainWindow::on_checkBox_isCompatible_Waifu2x_Caffe_CPU_clicked()
@@ -2308,35 +2353,25 @@ void MainWindow::checkBox_ReplaceOriginalFile_setEnabled_True_Self()
         ui->checkBox_ReplaceOriginalFile->setEnabled(1);
     }
 }
-bool MainWindow::ReplaceOriginalFile(QString original_fullpath,QString output_fullpath)
+MainWindow::ReplacementResult MainWindow::ReplaceOriginalFile(QString original, QString output)
 {
-    //检查是否启用替换源文件,以及输出文件是否存在
-    if(ui->checkBox_ReplaceOriginalFile->isChecked()==false || QFile::exists(output_fullpath)==false)return false;
-    //=================
-    QFileInfo fileinfo_original_fullpath(original_fullpath);
-    QFileInfo fileinfo_output_fullpath(output_fullpath);
-    QString file_name = file_getBaseName(original_fullpath);//获取源文件的文件名
-    QString file_ext = fileinfo_output_fullpath.suffix();//获取输出文件的后辍
-    QString file_path = file_getFolderPath(fileinfo_original_fullpath);//获取源文件的文件路径
-    //=================
-    QString Target_fullpath=file_path+"/"+file_name+"."+file_ext;
-    //=================
-    if(QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())
-    {
-        file_MoveToTrash(original_fullpath);
-        file_MoveToTrash(Target_fullpath);
+    if (!ui->checkBox_ReplaceOriginalFile->isChecked()) return ReplacementResult::NotRequested;
+    if (!QFileInfo(output).isFile()) {
+        emit Send_TextBrowser_NewMessage(tr("Replacement output is missing: ") + output);
+        return ReplacementResult::Failed;
     }
-    else
-    {
-        QFile::remove(original_fullpath);
-        QFile::remove(Target_fullpath);
+    const QJsonObject response = backendClient->runDestructiveBlocking({
+        {"type", "file_movement"}, {"id", "replace-original"}, {"action", "replace_original"},
+        {"original", original}, {"output", output},
+        {"trash", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()}
+    }, 120000);
+    if (!response.value("ok").toBool()
+        || response.value("event").toString() != "file_movement") {
+        emit Send_TextBrowser_NewMessage(tr("Unable to replace original file: ")
+            + response.value("data").toObject().value("message").toString());
+        return ReplacementResult::Failed;
     }
-    //=================
-    if(QFile::rename(output_fullpath,Target_fullpath)==false)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error! Failed to move [")+output_fullpath+tr("] to [")+Target_fullpath+"]");
-    }
-    return true;
+    return ReplacementResult::Replaced;
 }
 void MainWindow::on_checkBox_isCustFontEnable_stateChanged(int)
 {

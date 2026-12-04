@@ -21,6 +21,7 @@
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 /*
 处理图片
 */
@@ -71,10 +72,15 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     bool CustRes_isEnabled = false;
     int CustRes_height=0;
     int CustRes_width=0;
-    if(CustRes_isContained(SourceFile_fullPath_Original))
+    const auto resolution = CustRes_lookup(SourceFile_fullPath_Original);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
+        return 0;
+    }
+    if (resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath_Original);//res_map["fullpath"],["height"],["width"]
+        const auto &Res_map = resolution.record;
         ScaleRatio = CustRes_CalNewScaleRatio(SourceFile_fullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
         if(ScaleRatio==0)
         {
@@ -268,18 +274,24 @@ QImage QImage_Final(OutPutPath_Final);
     }
     if(DelOriginal == true)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath_Original,OutPutPath_Final)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath_Original,OutPutPath_Final);
+        if (replacement == ReplacementResult::Failed) {
+            Image_ProcessingFailed(rowNum, tr("Unable to replace the original file."));
+            return 0;
+        }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath_Original);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath_Original, OutPutPath_Final);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath_Original);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath_Original, OutPutPath_Final);
             }
         }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -304,6 +316,7 @@ QImage QImage_Final(OutPutPath_Final);
 */
 int MainWindow::Anime4k_GIF(int rowNum)
 {
+    CurrentFileProgressScope progressScope(this);
     //============================= 读取设置 ================================
     int ScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
@@ -323,10 +336,17 @@ int MainWindow::Anime4k_GIF(int rowNum)
     bool CustRes_isEnabled = false;
     int CustRes_height=0;
     int CustRes_width=0;
-    if(CustRes_isContained(SourceFile_fullPath))
+    const auto resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    if (resolution.status == ResolutionLookup::Status::Found)
     {
         CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        const auto &Res_map = resolution.record;
         CustRes_height=Res_map["height"].toInt();
         CustRes_width=Res_map["width"].toInt();
     }
@@ -379,14 +399,14 @@ int MainWindow::Anime4k_GIF(int rowNum)
     }
     //=============================开始放大==========================
     //启动进度条
-    emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,Frame_fileName_list.size());
+    ReportCurrentFileStart(file_name+"."+file_ext,Frame_fileName_list.size());
     FileProgressWatch_isEnabled=true;
     QFuture<void> FileProgressWatch_QFuture = StartFileProgressWatch(ScaledFramesFolderPath);
     if(ui->checkBox_ShowInterPro->isChecked()==false)
     {
         FileProgressWatch_isEnabled=false;
         FileProgressWatch_QFuture.cancel();
-        emit Send_CurrentFileProgress_Stop();
+        ReportCurrentFileStop();
     }
     //=======获取显卡信息========
     int NumOfGPU = 1;
@@ -467,7 +487,6 @@ int MainWindow::Anime4k_GIF(int rowNum)
             while (Sub_gif_ThreadNumRunning > 0) Delay_msec_sleep(500);
             FileProgressWatch_isEnabled=false;
             FileProgressWatch_QFuture.cancel();
-            emit Send_CurrentFileProgress_Stop();
             Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
             emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");

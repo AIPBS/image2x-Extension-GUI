@@ -219,6 +219,13 @@ pub fn reset(path: String) -> io::Result<Value> {
     match result {
         Ok(value) => Ok(value),
         Err(error) => {
+            if let Err(rollback) = persist_state(&previous) {
+                return Err(io::Error::other(format!("{error}; reset prohibition retained: {rollback}")));
+            }
+            *state = previous;
+            Err(error)
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

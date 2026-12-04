@@ -72,6 +72,7 @@ SOURCES += \
     media/video.cpp \
     presentation/CompatibilityTest.cpp \
     presentation/CustomResolution.cpp \
+    presentation/resolution_state.cpp \
     presentation/Current_File_Progress.cpp \
     presentation/Finish_Action.cpp \
     presentation/files.cpp \

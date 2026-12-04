@@ -110,3 +110,140 @@ pub fn execute(request: Request) -> Result<Value, String> {
             if nested {
                 state.stack.push(Frame {
                     item: state.item,
+                    active: state.active,
+                    total: state.total,
+                    finished: state.finished,
+                    elapsed: state.elapsed,
+                    changed: state.changed,
+                    eta: state.eta,
+                });
+            } else {
+                state.stack.clear();
+            }
+            state.active = true;
+            state.item = request.generation;
+            state.total = total;
+            state.finished = 0;
+            state.elapsed = 0;
+            state.changed = false;
+            state.eta = 0;
+        }
+        Action::Restore {
+            item,
+            active,
+            total,
+            finished,
+            elapsed,
+            changed,
+            eta,
+            stack,
+        } => {
+            if total < 0
+                || finished < 0
+                || stack
+                    .iter()
+                    .any(|frame| frame.total < 0 || frame.finished < 0)
+            {
+                return Err("invalid current-file progress snapshot".into());
+            }
+            state.active = active;
+            state.item = item;
+            state.total = total;
+            state.finished = finished;
+            state.elapsed = elapsed;
+            state.changed = changed;
+            state.eta = eta;
+            state.stack = stack;
+        }
+        Action::Resume => {
+            if state.stack.last().map(|frame| frame.item) != Some(request.generation) {
+                return Err("current-file parent does not match".into());
+            }
+            let frame = state.stack.pop().ok_or("no parent current-file progress")?;
+            state.item = frame.item;
+            state.active = frame.active;
+            state.total = frame.total;
+            state.finished = frame.finished;
+            state.elapsed = frame.elapsed;
+            state.changed = frame.changed;
+            state.eta = frame.eta;
+            available = frame.finished > 0 && frame.total > 0;
+        }
+        Action::Stop { force } => {
+            if !force && state.active && state.item != request.generation {
+                return Err("current-file item does not match".into());
+            }
+            state.active = false;
+            state.stack.clear();
+        }
+        Action::Add { amount } => {
+            if amount < 0 {
+                return Err("negative progress increment".into());
+            }
+            if state.item == request.generation {
+                state.finished = state
+                    .finished
+                    .checked_add(amount)
+                    .ok_or("current-file progress overflow")?;
+                state.changed = true;
+            } else if let Some(frame) = state
+                .stack
+                .iter_mut()
+                .find(|frame| frame.item == request.generation)
+            {
+                frame.finished = frame
+                    .finished
+                    .checked_add(amount)
+                    .ok_or("current-file progress overflow")?;
+                frame.changed = true;
+            } else {
+                return Err("current-file item is no longer active".into());
+            }
+        }
+        Action::Set { finished } => {
+            if finished < 0 {
+                return Err("negative current-file progress".into());
+            }
+            if state.item == request.generation {
+                state.finished = finished;
+                state.changed = true;
+            } else if let Some(frame) = state
+                .stack
+                .iter_mut()
+                .find(|frame| frame.item == request.generation)
+            {
+                frame.finished = finished;
+                frame.changed = true;
+            } else {
+                return Err("current-file item is no longer active".into());
+            }
+        }
+        Action::Tick if state.active => {
+            if state.item != request.generation {
+                return Err("current-file item does not match".into());
+            }
+            state.elapsed = state
+                .elapsed
+                .checked_add(1)
+                .ok_or("elapsed time overflow")?;
+            if state.finished > 0 && state.total > 0 {
+                available = true;
+                if state.changed {
+                    let remaining = (state.total - state.finished).max(0) as u128;
+                    state.eta = (u128::from(state.elapsed) * remaining / state.finished as u128)
+                        .try_into()
+                        .map_err(|_| "remaining time overflow")?;
+                    state.changed = false;
+                } else if state.eta > 1 {
+                    state.eta -= 1;
+                }
+            }
+        }
+        Action::Tick => {}
+    }
+    state.sequence = request.sequence;
+    state.last = json!({"item": state.item, "active": state.active, "total": state.total, "finished": state.finished,
+                        "elapsed": state.elapsed, "changed": state.changed, "stack": state.stack,
+                        "available": available, "eta": state.eta});
+    Ok(state.last.clone())
+}

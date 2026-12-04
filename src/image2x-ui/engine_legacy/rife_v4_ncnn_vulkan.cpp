@@ -73,7 +73,7 @@
  *
  * Returns true on success.
  */
-bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPath)
+std::optional<bool> MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPath)
 {
     // Trim trailing slashes
     if (SourcePath.right(1) == "/")
@@ -96,10 +96,15 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
     }
 
     // ========== UHD auto-detection ==========
+    QStringList SourceImagesNames;
+    if (!file_getFileNames_in_Folder_nofilter(SourcePath, &SourceImagesNames))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath);
+        return std::nullopt;
+    }
     bool isUhdInput = false;
     if (ui->checkBox_UHD_VFI->isChecked() == false)
     {
-        QStringList SourceImagesNames = file_getFileNames_in_Folder_nofilter(SourcePath);
         QString ImgName_tmp;
         QMap<QString, int> res_map;
         int original_height;
@@ -144,7 +149,7 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
                                             QStringLiteral("rife-ncnn-vulkan"));
 
     // ========== File count info ==========
-    int FileNum_MAX = file_getFileNames_in_Folder_nofilter(SourcePath).size()
+    int FileNum_MAX = SourceImagesNames.size()
                       * ui->spinBox_MultipleOfFPS_VFI->value();
     int FileNum_New = 0;
     int FileNum_Old = 0;
@@ -186,6 +191,13 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
             OutputPath_Curr = OutputPath + "_" + QString::number(MultiFPS_curr);
         }
 
+        QStringList roundSourceFrames;
+        if (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &roundSourceFrames))
+        {
+            if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+            emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath_Curr);
+            return std::nullopt;
+        }
         file_DelDir(OutputPath_Curr);
         file_mkDir(OutputPath_Curr);
 
@@ -229,7 +241,15 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
 
                 if (ui->checkBox_ShowInterPro->isChecked())
                 {
-                    FileNum_New = file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size();
+                    QStringList listedFrames;
+                    if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &listedFrames))
+                    {
+                        rifeProcess.close();
+                        if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + OutputPath_Curr);
+                        return std::nullopt;
+                    }
+                    FileNum_New = listedFrames.size();
                     if (FileNum_New != FileNum_Old)
                     {
                         if (is_progressBar_CurrentFile_available == false)
@@ -261,10 +281,19 @@ bool MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, QString OutputPa
             }
 
             // Verify success: expected number of output frames
-            int expectedOutCount = file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size()
-                                   * MultiFPS_Init;
+            QStringList sourceFrames, outputFrames;
+            if (!QProcess_failed &&
+                (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &sourceFrames) ||
+                 !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)))
+            {
+                rifeProcess.close();
+                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                emit Send_TextBrowser_NewMessage(tr("Unable to list frames while interpolating: ") + SourcePath_Curr);
+                return std::nullopt;
+            }
+            int expectedOutCount = sourceFrames.size() * MultiFPS_Init;
             if (QProcess_failed == false
-                && expectedOutCount == file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size())
+                && expectedOutCount == outputFrames.size())
             {
                 isThisRoundSucceed = true;
                 break;
@@ -476,7 +505,7 @@ QString MainWindow::Rife_v4_PreLoad_Settings()
  *   2. Runs one QProcess per GPU in parallel over each sub-folder
  *   3. Merges results back into OutputPath
  */
-bool MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
+std::optional<bool> MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
                                                       QString OutputPath,
                                                       QStringList GPU_IDs)
 {
@@ -494,7 +523,12 @@ bool MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
     emit Send_TextBrowser_NewMessage(
         tr("Starting RIFE v4.x Multi-GPU frame interpolation in: [") + SourcePath + "]");
 
-    QStringList SourceImagesNames = file_getFileNames_in_Folder_nofilter(SourcePath);
+    QStringList SourceImagesNames;
+    if (!file_getFileNames_in_Folder_nofilter(SourcePath, &SourceImagesNames))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath);
+        return std::nullopt;
+    }
     int numFrames = SourceImagesNames.size();
     int numGPUs = GPU_IDs.size();
     int framesPerGPU = numFrames / numGPUs;
@@ -583,6 +617,23 @@ bool MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
     }
 
     // ========== Merge results ==========
+    QList<QStringList> gpuFiles;
+    bool listingFailed = false;
+    if (allSucceeded)
+    {
+        for (const QString &dir : gpuOutputDirs)
+        {
+            QStringList files;
+            if (!file_getFileNames_in_Folder_nofilter(dir, &files))
+            {
+                emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + dir);
+                allSucceeded = false;
+                listingFailed = true;
+                break;
+            }
+            gpuFiles.append(files);
+        }
+    }
     if (allSucceeded)
     {
         file_DelDir(OutputPath);
@@ -590,8 +641,7 @@ bool MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
 
         for (int g = 0; g < numGPUs; g++)
         {
-            QStringList outFiles = file_getFileNames_in_Folder_nofilter(gpuOutputDirs.at(g));
-            for (const QString &fname : outFiles)
+            for (const QString &fname : gpuFiles.at(g))
             {
                 QString srcFile = gpuOutputDirs.at(g) + "/" + fname;
                 QString dstFile = OutputPath + "/" + fname;
@@ -605,8 +655,11 @@ bool MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
     // ========== Cleanup per-GPU temp dirs ==========
     for (int g = 0; g < numGPUs; g++)
     {
-        file_DelDir(gpuSourceDirs.at(g));
-        file_DelDir(gpuOutputDirs.at(g));
+        if (!listingFailed)
+        {
+            file_DelDir(gpuSourceDirs.at(g));
+            file_DelDir(gpuOutputDirs.at(g));
+        }
         delete processes.at(g);
     }
 
@@ -621,6 +674,7 @@ bool MainWindow::Rife_v4_FrameInterpolation_MultiGPU(QString SourcePath,
             tr("RIFE v4.x Multi-GPU failed to interpolate frames in: [") + SourcePath + "]");
     }
 
+    if (listingFailed) return std::nullopt;
     return allSucceeded;
 }
 
@@ -850,14 +904,34 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
             {
                 file_mkDir(SplitFramesFolderPath);
             }
-            video_video2images_ProcessBySegment(video_mp4_fullpath, SplitFramesFolderPath,
-                                                StartTime, SegmentDuration_tmp);
+            if (!video_video2images_ProcessBySegment(video_mp4_fullpath, SplitFramesFolderPath,
+                                                      StartTime, SegmentDuration_tmp))
+            {
+                emit Send_CurrentFileProgress_Stop();
+                if (waifu2x_STOP || QProcess_stop)
+                {
+                    emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+                    return 0;
+                }
+                emit Send_TextBrowser_NewMessage(tr("Unable to split video into pictures: [") + SourceFile_fullPath + "]");
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            }
         }
 
         // Interpolate frames using v4.x
         if (isScaleComplete == false)
         {
-            QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+            QStringList Frame_fileName_list;
+            if (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list))
+            {
+                emit Send_CurrentFileProgress_Stop();
+                emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [") + SourceFile_fullPath + "].");
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            }
             if (isSplitComplete == false)
             {
                 if (Frame_fileName_list.isEmpty())
@@ -927,11 +1001,9 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
     // ========== Assemble final video ==========
     QString video_mp4_scaled_fullpath = SourceFile_FolderPath + "/" + SourceFile_BaseName
         + "_W2xEX_VFI_" + SourceFile_Suffix + ".mp4";
-    QFile::remove(video_mp4_scaled_fullpath);
-    video_AssembleVideoClips(VideoClipsFolderPath, VideoClipsFolderName,
-                             video_mp4_scaled_fullpath, AudioPath);
-
-    if (QFile::exists(video_mp4_scaled_fullpath) == false)
+    if (!video_AssembleVideoClips(VideoClipsFolderPath, VideoClipsFolderName,
+                                  video_mp4_scaled_fullpath, AudioPath)
+        || QFile::exists(video_mp4_scaled_fullpath) == false)
     {
         if (waifu2x_STOP)
         {

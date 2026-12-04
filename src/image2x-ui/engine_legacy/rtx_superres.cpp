@@ -307,7 +307,14 @@ int MainWindow::RTXSuperRes_GIF(int rowNum)
     QString SplitFramesFolderPath = file_path + "/" + file_name + "_SplitFrames_W2xEX";
     Gif_splitGif(SourceFile_fullPath, SplitFramesFolderPath);
 
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+    QStringList Frame_fileName_list;
+    if (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames for [") + SourceFile_fullPath + "].");
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     if (Frame_fileName_list.isEmpty())
     {
         emit Send_TextBrowser_NewMessage(
@@ -350,7 +357,6 @@ int MainWindow::RTXSuperRes_GIF(int rowNum)
             tr("Error occured when processing [") + SourceFile_fullPath
             + tr("]. Error: [Unable to assemble gif.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        file_DelDir(SplitFramesFolderPath);
         emit Send_progressbar_Add();
         return 0;
     }
@@ -449,9 +455,21 @@ int MainWindow::RTXSuperRes_Video(int rowNum)
     file_DelDir(SplitFramesFolderPath);
     file_mkDir(SplitFramesFolderPath);
     QFile::remove(AudioPath);
-    video_video2images(video_mp4_fullpath, SplitFramesFolderPath, AudioPath);
+    if (!video_video2images(video_mp4_fullpath, SplitFramesFolderPath, AudioPath))
+    {
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
 
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+    QStringList Frame_fileName_list;
+    if (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames for [") + SourceFile_fullPath + "].");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     if (Frame_fileName_list.isEmpty())
     {
         emit Send_TextBrowser_NewMessage(

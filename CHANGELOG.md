@@ -31,6 +31,7 @@
 - Move compatibility GPU and CPU fallback decisions into the Rust backend.
 - Move Linux compatibility planning, utility checks, and component installation
   coordination into the Rust backend.
+- Move Linux compatibility suite scheduling and GPU diagnostics into Rust.
 - Move resolution selection and progress counting into the Rust backend.
 - Move platform file handling and finish-action policy into the Rust backend.
 - Move directory enumeration and file monitoring into the Rust backend.
@@ -47,6 +48,7 @@
 - Keep apply-to-all resolution changes consistent when the file list changes.
 - Show untested compatibility fallbacks as not tested.
 - Avoid creating a shutdown recovery marker before the backend receives the request.
+- Keep component installation recoverable after unrelated backend errors.
 
 ## v1.6.1 (2026-10-14)
 

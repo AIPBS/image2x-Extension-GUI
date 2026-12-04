@@ -146,6 +146,8 @@ pub enum Request {
     },
     ComponentInstallStart {
         id: String,
+        #[serde(default)]
+        job_id: String,
         application_directory: String,
         runtime_directory: String,
         model_directory: String,
@@ -153,6 +155,8 @@ pub enum Request {
     },
     ComponentInstallPoll {
         id: String,
+        #[serde(default)]
+        job_id: String,
     },
     ComponentInventory {
         id: String,
@@ -334,6 +338,17 @@ pub enum Request {
         stages: Vec<ImageJobStage>,
         #[serde(default)]
         retry_count: u32,
+    },
+    GpuSupportDiagnosis {
+        id: String,
+    },
+    CompatibilitySuiteStart {
+        id: String,
+        application_directory: String,
+        test_directory: String,
+    },
+    CompatibilitySuitePoll {
+        id: String,
     },
     CompatibilityPrepare {
         id: String,

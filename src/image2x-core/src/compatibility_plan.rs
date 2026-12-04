@@ -31,14 +31,14 @@ pub fn prepare(directory: &Path) -> std::io::Result<()> {
 
 #[derive(Serialize)]
 pub struct Probe {
-    name: String,
-    key: String,
-    program: String,
-    cwd: String,
-    args: Vec<String>,
-    output_path: String,
-    timeout_ms: u64,
-    proprietary: bool,
+    pub(crate) name: String,
+    pub(crate) key: String,
+    pub(crate) program: String,
+    pub(crate) cwd: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) output_path: String,
+    pub(crate) timeout_ms: u64,
+    pub(crate) proprietary: bool,
 }
 
 /// Build the engine probes in the order shown by the compatibility screen.

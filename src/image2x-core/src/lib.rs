@@ -8,6 +8,7 @@
 mod animation;
 mod animation_flow;
 mod compatibility_plan;
+mod compatibility_suite;
 pub mod component_install;
 mod engine_probe;
 mod file_discovery;
@@ -22,6 +23,7 @@ pub mod frame_plan;
 mod frame_process;
 mod gif_job;
 mod gif_media;
+mod gpu_support;
 mod image_media;
 mod image_media_request;
 mod install_nonfree;
@@ -161,6 +163,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
         },
         Request::ComponentInstallStart {
             id,
+            job_id,
             application_directory,
             runtime_directory,
             model_directory,
@@ -170,11 +173,12 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             Path::new(&runtime_directory),
             Path::new(&model_directory),
             &mode,
+            &job_id,
         ) {
             Ok(()) => Response::ok(id, "component_install_started", serde_json::json!({})),
             Err(error) => Response::error(id, error.to_string()),
         },
-        Request::ComponentInstallPoll { id } => match component_install::poll() {
+        Request::ComponentInstallPoll { id, job_id } => match component_install::poll(&job_id) {
             Ok(status) => Response::ok(
                 id,
                 "component_install_status",
@@ -536,6 +540,26 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             };
             Response::ok(id, "image_result", result.wire_value()?)
         }
+        Request::GpuSupportDiagnosis { id } => match gpu_support::diagnose(application_directory) {
+            Ok(output) => Response::ok(
+                id,
+                "gpu_support_diagnosis",
+                serde_json::json!({"output": output}),
+            ),
+            Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::CompatibilitySuiteStart {
+            id,
+            application_directory,
+            test_directory,
+        } => match compatibility_suite::start(application_directory, test_directory) {
+            Ok(()) => Response::ok(id, "compatibility_suite_started", serde_json::json!({})),
+            Err(error) => Response::error(id, error),
+        },
+        Request::CompatibilitySuitePoll { id } => match compatibility_suite::poll() {
+            Ok(data) => Response::ok(id, "compatibility_suite_progress", data),
+            Err(error) => Response::error(id, error),
+        },
         Request::CompatibilityPrepare { id, test_directory } => {
             match compatibility_plan::prepare(Path::new(&test_directory)) {
                 Ok(()) => Response::ok(id, "compatibility_prepared", serde_json::json!({})),

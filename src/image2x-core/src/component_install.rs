@@ -17,6 +17,7 @@ pub struct Inventory {
 
 #[derive(Default, Serialize)]
 pub struct InstallStatus {
+    pub job_id: String,
     pub lines: Vec<String>,
     pub phase: String,
     pub done: usize,
@@ -96,7 +97,13 @@ fn push_line(state: &Mutex<InstallStatus>, line: String) {
 
 /// Start one supervised installer. Its worker owns and reaps the child; the
 /// child owns destination locks until its transaction and descendants finish.
-pub fn start(application: &Path, runtime: &Path, models: &Path, mode: &str) -> io::Result<()> {
+pub fn start(
+    application: &Path,
+    runtime: &Path,
+    models: &Path,
+    mode: &str,
+    job_id: &str,
+) -> io::Result<()> {
     if !matches!(mode, "distributable" | "non-free" | "all") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -106,11 +113,17 @@ pub fn start(application: &Path, runtime: &Path, models: &Path, mode: &str) -> i
     let mut slot = active()
         .lock()
         .map_err(|_| io::Error::other("installer registry poisoned"))?;
-    if slot.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "component installation already active",
-        ));
+    if let Some(previous) = slot.as_ref() {
+        let finished = previous
+            .lock()
+            .map_err(|_| io::Error::other("installer state poisoned"))?
+            .finished;
+        if !finished {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "component installation already active",
+            ));
+        }
     }
     let executable = std::env::current_exe()?;
     let args = [
@@ -130,7 +143,10 @@ pub fn start(application: &Path, runtime: &Path, models: &Path, mode: &str) -> i
         &args,
     );
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let state = Arc::new(Mutex::new(InstallStatus::default()));
+    let state = Arc::new(Mutex::new(InstallStatus {
+        job_id: job_id.to_owned(),
+        ..InstallStatus::default()
+    }));
     let worker = Arc::clone(&state);
     let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().spawn(move || {
@@ -211,9 +227,9 @@ pub fn start(application: &Path, runtime: &Path, models: &Path, mode: &str) -> i
     Ok(())
 }
 
-/// Drain accumulated output; the completed job is removed after its final poll.
-pub fn poll() -> io::Result<InstallStatus> {
-    let mut slot = active()
+/// Drain output while retaining completion until a new installation starts.
+pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
+    let slot = active()
         .lock()
         .map_err(|_| io::Error::other("installer registry poisoned"))?;
     let state = slot
@@ -223,7 +239,14 @@ pub fn poll() -> io::Result<InstallStatus> {
         let mut state = state
             .lock()
             .map_err(|_| io::Error::other("installer state poisoned"))?;
+        if state.job_id != job_id {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "component installation was not started",
+            ));
+        }
         InstallStatus {
+            job_id: state.job_id.clone(),
             lines: std::mem::take(&mut state.lines),
             phase: state.phase.clone(),
             done: state.done,
@@ -233,9 +256,6 @@ pub fn poll() -> io::Result<InstallStatus> {
             error: state.error.clone(),
         }
     };
-    if result.finished {
-        *slot = None;
-    }
     Ok(result)
 }
 

@@ -350,6 +350,10 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
                 Err(message) => Response::error(id, message.to_owned()),
             }
         }
+        Request::ResolutionSelection { id, selection } => match resolution::selection(selection) {
+            Ok(data) => Response::ok(id, "resolution_selection", data),
+            Err(message) => Response::error(id, message.to_owned()),
+        },
         Request::ScaleResolution {
             id,
             original_height,

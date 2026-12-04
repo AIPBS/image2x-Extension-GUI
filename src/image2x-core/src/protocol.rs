@@ -272,6 +272,11 @@ pub enum Request {
         height: i32,
         width: i32,
     },
+    ResolutionSelection {
+        id: String,
+        #[serde(flatten)]
+        selection: crate::resolution::Selection,
+    },
     ScaleResolution {
         id: String,
         original_height: i32,

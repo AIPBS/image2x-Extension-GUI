@@ -5,6 +5,68 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Debug, Deserialize)]
+pub struct Selection {
+    pub apply_all: bool,
+    pub counts: [usize; 3],
+    pub selected: [i32; 3],
+    pub cancel: bool,
+    pub height: i32,
+    pub width: i32,
+}
+
+pub(crate) fn selection(request: Selection) -> Result<Value, &'static str> {
+    if request.height < 0 || request.width < 0 {
+        return Err("Dimensions must not be negative.");
+    }
+    let mut targets = Vec::new();
+    if request.apply_all {
+        for (kind, count) in request.counts.into_iter().enumerate() {
+            for row in 0..count {
+                targets.push((kind, row));
+            }
+        }
+        if targets.is_empty() {
+            return Err("No items are in the list.");
+        }
+    } else {
+        for (kind, row) in request.selected.into_iter().enumerate() {
+            if row >= 0 {
+                let row = row as usize;
+                if row >= request.counts[kind] {
+                    return Err("Selected item is no longer available.");
+                }
+                targets.push((kind, row));
+                break;
+            }
+        }
+        if targets.is_empty() {
+            return Err("No items are currently selected.");
+        }
+    }
+    let has_video = targets.iter().any(|(kind, _)| *kind == 2);
+    let (video_height, video_width, corrected) = if has_video && !request.cancel {
+        video_resolution(request.height, request.width)?
+    } else {
+        (request.height, request.width, false)
+    };
+    let actions: Vec<Value> = targets
+        .into_iter()
+        .map(|(kind, row)| {
+            let (height, width) = if kind == 2 {
+                (video_height, video_width)
+            } else {
+                (request.height, request.width)
+            };
+            json!({"kind": kind, "row": row, "height": height, "width": width})
+        })
+        .collect();
+    Ok(json!({"actions": actions, "cancel": request.cancel, "corrected": corrected}))
+}
+
 pub(crate) fn video_resolution(height: i32, width: i32) -> Result<(i32, i32, bool), &'static str> {
     if height < 0 || width < 0 {
         return Err("Video dimensions must not be negative.");

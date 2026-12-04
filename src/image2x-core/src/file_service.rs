@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,6 +20,7 @@ pub enum FileOperation {
     WriteMarker { path: String, message: String },
     DirectoryWritable { path: String },
     DirectoryEmpty { path: String },
+    ProgressFileCount { path: String },
     Trash { path: String },
     Persist { path: String, source: String },
     FinishAction { program: String, action: String },
@@ -64,6 +66,46 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                 }
             };
             return Ok(json!({"empty": empty}));
+        }
+        FileOperation::ProgressFileCount { path } => {
+            let path = checked_path(path)?;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut previous = Vec::new();
+            loop {
+                let mut names = Vec::new();
+                for entry in fs::read_dir(path)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if name.to_string_lossy().starts_with('.') {
+                        continue;
+                    }
+                    let metadata = match fs::metadata(entry.path()) {
+                        Ok(metadata) => metadata,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(error),
+                    };
+                    if !metadata.is_file() || metadata.permissions().readonly() {
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if metadata.file_attributes() & 2 != 0 {
+                            continue;
+                        }
+                    }
+                    names.push(name);
+                }
+                names.sort_unstable();
+                if names == previous || Instant::now() >= deadline {
+                    let count = i32::try_from(names.len())
+                        .map_err(|_| io::Error::other("file count exceeds display range"))?;
+                    return Ok(json!({"count": count}));
+                }
+                previous = names;
+                // The request owns this scan until it settles or the deadline expires.
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         FileOperation::Trash { path } => {
             let path = checked_path(path)?;

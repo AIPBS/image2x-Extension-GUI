@@ -29,6 +29,7 @@
 - Move progress, frame validation, and service decisions into the Rust backend.
 - Move Linux settings upgrade and reset decisions into the Rust backend.
 - Move compatibility GPU and CPU fallback decisions into the Rust backend.
+- Move resolution selection and progress counting into the Rust backend.
 
 ### Fixed
 - Keep progress updates and remaining-time estimates consistent across runs.

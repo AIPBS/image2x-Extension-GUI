@@ -562,6 +562,7 @@ public:
     int CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int width_new);//计算新的放大倍数
     int CustRes_SetCustRes();//设定自定义分辨率
     int CustRes_CancelCustRes();//取消自定义分辨率
+    int CustRes_RequestSelection(bool cancel);
     QMap<QString, QString> DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QString fullpath,double ScaleRatio_double);
 
     Qt::AspectRatioMode CustRes_AspectRatioMode = Qt::IgnoreAspectRatio;//自定义分辨率的纵横比策略
@@ -583,7 +584,7 @@ public:
     void TurnOffScreen();
     QFuture<void> TurnOffScreen_QF;//监视是否连续多次点击关闭屏幕,避免连续启动nircmd
 
-    bool FileProgressWatch_isEnabled = true;//是否启用输出文件夹进度监控线程
+    std::atomic_bool FileProgressWatch_isEnabled{true};//是否启用输出文件夹进度监控线程
 
     int ForceRetryCount = 1;
 

@@ -19,6 +19,24 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QDebug>
+
+static std::optional<int> progressFileCount(BackendClient *backend, const QString &path)
+{
+    if (!backend) return std::nullopt;
+    const QJsonObject response = backend->runRequestBlocking({
+        {"type", "file_operation"}, {"id", "progress-file-count"},
+        {"operation", "progress_file_count"}, {"path", path}}, 3000);
+    const QJsonObject data = response.value("data").toObject();
+    if (!response.value("ok").toBool()
+        || response.value("event").toString() != "file_operation"
+        || !data.value("count").isDouble() || data.value("count").toInt(-1) < 0)
+    {
+        qWarning().noquote() << "Unable to scan progress folder:" << data.value("message").toString();
+        return std::nullopt;
+    }
+    return data.value("count").toInt();
+}
 
 /*
 开始处理当前文件
@@ -92,14 +110,13 @@ void MainWindow::CurrentFileProgress_progressbar_SetFinishedValue(int FinishedVa
 */
 void MainWindow::CurrentFileProgress_WatchFolderFileNum(QString FolderPath)
 {
-    QStringList FilesNameList;
     do
     {
         if(FileProgressWatch_isEnabled==false)return;
         Delay_msec_sleep(2300);
-        if(file_isDirExist(FolderPath)==false)return;
-        FilesNameList = file_getFileNames_in_Folder_nofilter(FolderPath);
-        emit Send_CurrentFileProgress_progressbar_SetFinishedValue(FilesNameList.size());
+        const auto count = progressFileCount(backendClient, FolderPath);
+        if (!count) return;
+        emit Send_CurrentFileProgress_progressbar_SetFinishedValue(*count);
     }
     while(true);
 }
@@ -108,17 +125,15 @@ void MainWindow::CurrentFileProgress_WatchFolderFileNum(QString FolderPath)
 */
 void MainWindow::CurrentFileProgress_WatchFolderFileNum_Textbrower(QString SourceFile_fullPath,QString FolderPath,int TotalFileNum)
 {
-    QStringList FilesNameList;
     int OLD_num=0;
-    int New_num=0;
     do
     {
         if(FileProgressWatch_isEnabled==false)return;
         Delay_msec_sleep(2300);
         //==========
-        if(file_isDirExist(FolderPath)==false)return;
-        //=========
-        New_num = file_getFileNames_in_Folder_nofilter(FolderPath).size();
+        const auto count = progressFileCount(backendClient, FolderPath);
+        if (!count) return;
+        const int New_num = *count;
         if(New_num!=OLD_num)
         {
             OLD_num=New_num;

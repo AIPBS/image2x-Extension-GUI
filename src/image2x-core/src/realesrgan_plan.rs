@@ -39,6 +39,35 @@ pub struct RealEsrganPlan {
     pub stages: Vec<Waifu2xStage>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct GpuSelection {
+    pub gpus: Vec<Gpu>,
+    pub cursor: i32,
+}
+
+#[derive(Serialize)]
+pub struct SelectedGpu {
+    pub gpu: String,
+    pub tile: u32,
+    pub next_cursor: usize,
+}
+
+pub(crate) fn select_gpu(request: GpuSelection) -> Result<SelectedGpu, String> {
+    let count = request.gpus.len();
+    if count == 0 { return Err("no enabled Real-ESRGAN GPU".into()); }
+    let mut cursor = usize::try_from(request.cursor.max(0)).map_err(|_| "invalid GPU cursor")? % count;
+    for _ in 0..count {
+        let selected = &request.gpus[cursor];
+        cursor = (cursor + 1) % count;
+        if selected.enabled {
+            let tile = selected.tile.trim().parse::<u32>().map_err(|_| "invalid Real-ESRGAN GPU tile")?;
+            if selected.id.is_empty() { return Err("invalid Real-ESRGAN GPU ID".into()); }
+            return Ok(SelectedGpu { gpu: selected.id.clone(), tile, next_cursor: cursor });
+        }
+    }
+    Err("no enabled Real-ESRGAN GPU".into())
+}
+
 fn next_power(base: i32, target: i32) -> Result<i32, String> {
     let mut value = base;
     while value < target {

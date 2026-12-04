@@ -70,6 +70,8 @@ pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation)
         return Err(format!("model is unavailable: {model}"));
     }
     let program = runtime.executable.to_str().ok_or("waifu2x executable path is not UTF-8")?;
+    let retry_signal = crate::waifu2x_retry::Lease::register(id)?;
+    let mut retry_generation = retry_signal.current();
     let mut directory = job.directory.clone();
     for pass in 0..2 {
         if cancel.is_cancelled() {
@@ -110,29 +112,53 @@ pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation)
         // Each pass takes the next shared-cursor device when it starts; retries
         // of that pass reuse the same assignment rather than advancing again.
         let mut assigned = vec![None; stages.len()];
-        let mut prepare = |index: usize, stage: &crate::protocol::ImageJobStage| -> Result<Vec<String>, String> {
-            if !job.multi_gpu { return Ok(stage.args.clone()); }
-            if assigned[index].is_none() {
-                assigned[index] = Some(crate::waifu2x_gpu::allocate(id, 1, cancel)?
-                    .into_iter().next().ok_or("missing GPU allocation")?);
+        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let result = loop {
+            let child = cancel.interruptible(retry_signal.generation.clone(), retry_generation);
+            let mut attempted = 0u64;
+            let result = {
+                let mut prepare = |index: usize, stage: &crate::protocol::ImageJobStage| -> Result<Vec<String>, String> {
+                    if !job.multi_gpu {
+                        if index == 0 { attempted += 1; }
+                        return Ok(stage.args.clone());
+                    }
+                    if assigned[index].is_none() {
+                        assigned[index] = Some(crate::waifu2x_gpu::allocate(id, 1, &child)?
+                            .into_iter().next().ok_or("missing GPU allocation")?);
+                    }
+                    let device = assigned[index].as_ref().ok_or("missing GPU allocation")?;
+                    let mut args = stage.args.clone();
+                    let tile = args.iter().position(|arg| arg == "-t").ok_or("missing waifu2x tile option")?;
+                    if tile + 1 >= args.len() { return Err("missing waifu2x tile value".into()); }
+                    args[tile + 1] = device.tile.to_string();
+                    if let Some(gpu) = &device.gpu {
+                        if gpu.is_empty() || !gpu.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return Err("invalid waifu2x GPU ID".into());
+                        }
+                        args.splice(tile..tile, ["-g".to_owned(), gpu.clone()]);
+                    }
+                    if index == 0 { attempted += 1; }
+                    Ok(args)
+                };
+                crate::process::run_image_job_in_scope_with_allocator(
+                    program, &runtime.directory, &stages, job.timeout_ms,
+                    attempts_left.saturating_sub(1).min(u64::from(u32::MAX)) as u32,
+                    &child, Some(&mut prepare),
+                )
+            };
+            let next = retry_signal.current();
+            if result.succeeded() || cancel.is_cancelled() || next == retry_generation
+                || result.diagnostic.contains("cleanup unconfirmed")
+                || result.diagnostic.contains("cleanup was not confirmed")
+                || (result.started && !result.finished)
+            {
+                retry_generation = next;
+                break result;
             }
-            let device = assigned[index].as_ref().ok_or("missing GPU allocation")?;
-            let mut args = stage.args.clone();
-            let tile = args.iter().position(|arg| arg == "-t").ok_or("missing waifu2x tile option")?;
-            if tile + 1 >= args.len() { return Err("missing waifu2x tile value".into()); }
-            args[tile + 1] = device.tile.to_string();
-            if let Some(gpu) = &device.gpu {
-                if gpu.is_empty() || !gpu.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err("invalid waifu2x GPU ID".into());
-                }
-                args.splice(tile..tile, ["-g".to_owned(), gpu.clone()]);
-            }
-            Ok(args)
+            attempts_left = attempts_left.saturating_sub(attempted)
+                .saturating_add(next.saturating_sub(retry_generation)).max(1);
+            retry_generation = next;
         };
-        let result = crate::process::run_image_job_in_scope_with_allocator(
-            program, &runtime.directory, &stages, job.timeout_ms, job.retry_count, cancel,
-            Some(&mut prepare),
-        );
         if !result.succeeded() {
             let cleanup_confirmed = !result.diagnostic.contains("cleanup was not confirmed")
                 && (!result.started || result.finished);

@@ -77,6 +77,7 @@ mod settings_store;
 mod srmd_plan;
 mod srmd_gpu;
 mod srmd_job;
+mod srmd_workspace;
 mod ui_progress;
 mod utility_probe;
 mod video_audio;
@@ -90,6 +91,7 @@ mod waifu2x_plan;
 mod waifu2x_image;
 mod waifu2x_gpu;
 mod waifu2x_job;
+mod waifu2x_retry;
 #[cfg(windows)]
 mod windows_job;
 
@@ -273,7 +275,7 @@ pub fn handle_line_with_disconnect(
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "srmd_gpu_poll", "srmd_gpu_supply", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "srmd_gpu_poll", "srmd_gpu_supply", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "realesrgan_gpu_selection", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {
@@ -625,6 +627,10 @@ pub fn handle_line_with_disconnect(
             Ok((count, generation)) => Response::ok(id, "waifu_gpu_poll", serde_json::json!({"count": count, "generation": generation})),
             Err(message) => Response::error(id, message),
         },
+        Request::WaifuForceRetry { id } => match waifu2x_retry::force_all() {
+            Ok(count) => Response::ok(id, "waifu_force_retry", serde_json::json!({"jobs": count})),
+            Err(message) => Response::error(id, message),
+        },
         Request::WaifuGpuReply { id, job_id, generation, devices } => match waifu2x_gpu::reply(&job_id, generation, devices) {
             Ok(()) => Response::ok(id, "waifu_gpu_reply", serde_json::json!({})),
             Err(message) => Response::error(id, message),
@@ -691,6 +697,10 @@ pub fn handle_line_with_disconnect(
         },
         Request::RealesrganFullJob { id, job } => match realesrgan_still_job::run_full(&id, application_directory, job) {
             Ok(data) => Response::ok(id, "realesrgan_still_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::RealesrganGpuSelection { id, selection } => match realesrgan_plan::select_gpu(selection) {
+            Ok(data) => Response::ok(id, "realesrgan_gpu_selection", serde_json::to_value(data)?),
             Err(message) => Response::error(id, message),
         },
         Request::Anime4kStill { id, job } => match anime4k_still_job::run(&id, job, application_directory) {

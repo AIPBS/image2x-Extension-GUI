@@ -141,7 +141,18 @@ int MainWindow::Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChanne
     {
         QProcess *Waifu2x = new QProcess();
         StartProcessCommand(Waifu2x, cmd);
-        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {}
+        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {
+#ifdef PLATFORM_LINUX
+            if (Waifu2x->error() == QProcess::FailedToStart) {
+                const QString diagnostic = Waifu2x->errorString();
+                delete Waifu2x;
+                const QString retained = SourceFile_fullPath != SourceFile_fullPath_Original
+                    ? tr(" Preprocessed image retained at: ") + SourceFile_fullPath : QString();
+                Image_ProcessingFailed(rowNum, tr("Unable to start the Waifu2x Caffe engine: ") + diagnostic + retained);
+                return 0;
+            }
+#endif
+        }
         while(!Waifu2x->waitForFinished(500)&&!QProcess_stop)
         {
             if(waifu2x_STOP)

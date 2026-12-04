@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Changed
+- Add Real-CUGAN still-image multi-GPU selection and Linux Waifu force retry.
+- Keep SRMD still-image staging when cleanup cannot be confirmed.
 - Move Linux still-image upscaler workflows into the Rust backend.
 - Separate Real-CUGAN image options from output and retry settings.
 - Move Linux video resolution correction and waifu2x still-image stage planning

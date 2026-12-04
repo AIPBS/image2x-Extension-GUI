@@ -404,6 +404,9 @@ pub enum Request {
         id: String,
         job_id: String,
     },
+    WaifuForceRetry {
+        id: String,
+    },
     WaifuGpuReply {
         id: String,
         job_id: String,
@@ -437,6 +440,11 @@ pub enum Request {
         id: String,
         #[serde(flatten)]
         job: crate::realesrgan_still_job::FullJob,
+    },
+    RealesrganGpuSelection {
+        id: String,
+        #[serde(flatten)]
+        selection: crate::realesrgan_plan::GpuSelection,
     },
     Anime4kStill {
         id: String,

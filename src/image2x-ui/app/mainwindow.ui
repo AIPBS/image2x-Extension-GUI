@@ -7821,6 +7821,22 @@ padding:10px;
                   </widget>
                  </item>
                  <item row="6" column="0" colspan="2">
+                  <widget class="QCheckBox" name="checkBox_RealCUGAN_ImageMultiGPU">
+                   <property name="text"><string>Use multiple GPUs for still images</string></property>
+                  </widget>
+                 </item>
+                 <item row="7" column="0">
+                  <widget class="QLabel" name="label_RealCUGAN_ImageGPUIds">
+                   <property name="text"><string>GPU IDs:</string></property>
+                  </widget>
+                 </item>
+                 <item row="7" column="1">
+                  <widget class="QLineEdit" name="lineEdit_RealCUGAN_ImageGPUIds">
+                   <property name="placeholderText"><string>0, 1</string></property>
+                   <property name="toolTip"><string>Comma-separated Vulkan GPU IDs for still images.</string></property>
+                  </widget>
+                 </item>
+                 <item row="6" column="0" colspan="2">
                   <widget class="QCheckBox" name="checkBox_SequentialDecode_RealESRGAN">
                    <property name="text"><string>Sequential Decoding (lower CPU, may increase processing time)</string></property>
                   </widget>

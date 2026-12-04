@@ -61,9 +61,7 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     const QJsonValue custom = hasCustom
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QString label = hasCustom
-        ? resolution.record.value("width") + "x" + resolution.record.value("height")
-        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const QString label = QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
     const bool anime = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
     const bool multiGpu = ui->checkBox_TTA_RealESRGAN->isChecked();
     const QString gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
@@ -83,7 +81,8 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"reprocessing", ReProcess_MissingAlphaChannel}, {"scale_label", label}
+        {"reprocessing", ReProcess_MissingAlphaChannel},
+        {"scale_label", hasCustom ? QJsonValue(QJsonValue::Null) : QJsonValue(label)}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {
@@ -102,23 +101,31 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
             const qint64 generation = qint64(number);
             if (double(generation) != number) return;
             if (!allocations.contains(generation)) {
+                // The mutex also protects animated workers' cursor. It is held
+                // only for this bounded selection request, never for an engine.
                 QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
-                const int size = GPUIDs_List_MultiGPU_RealESRGAN.size();
-                int cursor = size ? qMax(0, GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU) % size : 0;
-                int searched = 0;
-                while (searched < size && GPUIDs_List_MultiGPU_RealESRGAN.at(cursor).value("isEnabled") != "true") {
-                    cursor = (cursor + 1) % size;
-                    ++searched;
+                QJsonArray devices;
+                for (const auto &device : GPUIDs_List_MultiGPU_RealESRGAN) {
+                    devices.append(QJsonObject{{"id", device.value("ID")},
+                        {"tile", device.value("TileSize")},
+                        {"enabled", device.value("isEnabled") == QStringLiteral("true")}});
                 }
-                if (searched < size) {
-                    const auto device = GPUIDs_List_MultiGPU_RealESRGAN.at(cursor);
-                    bool valid = false;
-                    const uint tile = device.value("TileSize").toUInt(&valid);
-                    if (valid && !device.value("ID").isEmpty()) {
-                        allocations.insert(generation, QJsonArray{QJsonObject{
-                            {"gpu", device.value("ID")}, {"tile", double(tile)}}});
-                        GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = (cursor + 1) % size;
-                    }
+                const QString selectId = QStringLiteral("realesrgan-select-%1")
+                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+                const QJsonObject response = backendClient->runRequestBlocking({
+                    {"type", "realesrgan_gpu_selection"}, {"id", selectId},
+                    {"gpus", devices}, {"cursor", GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU}
+                }, 1000);
+                const QJsonObject selected = response.value("data").toObject();
+                const QJsonValue next = selected.value("next_cursor");
+                const QJsonValue tile = selected.value("tile");
+                if (response.value("id").toString() == selectId && response.value("ok").toBool()
+                    && response.value("event").toString() == QStringLiteral("realesrgan_gpu_selection")
+                    && !selected.value("gpu").toString().isEmpty() && tile.isDouble()
+                    && next.isDouble() && next.toInt(-1) >= 0 && next.toInt(-1) < devices.size()) {
+                    allocations.insert(generation, QJsonArray{QJsonObject{
+                        {"gpu", selected.value("gpu")}, {"tile", tile}}});
+                    GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = next.toInt();
                 }
             }
             if (!allocations.contains(generation)) {

@@ -91,6 +91,9 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
                     "output moved; staging retained at {}: {error}", staging.display()
                 )))?;
             } else {
+                if !delete_original {
+                    protect_original(&original, &output, &directory, keep_name, keep_parent, overwrite)?;
+                }
                 let moved = file_movement::execute(Movement::Output {
                     output: output.clone(), source: original.clone(), directory,
                     keep_name, keep_parent, overwrite,
@@ -115,4 +118,60 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
             "recovery": replacement_recovery,
         }))
     })
+}
+
+fn protect_original(
+    original: &str,
+    output: &str,
+    directory: &str,
+    keep_name: bool,
+    keep_parent: bool,
+    overwrite: bool,
+) -> io::Result<()> {
+    let source = Path::new(original);
+    let source_path = match fs::canonicalize(source) {
+        Ok(path) => Some(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let output_path = match fs::canonicalize(output) {
+        Ok(path) => Some(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if source_path.is_some() && source_path == output_path {
+        return Err(io::Error::other(
+            "image output aliases the original; it was not moved",
+        ));
+    }
+    if !overwrite { return Ok(()); }
+    let mut folder = PathBuf::from(directory);
+    if keep_parent {
+        if let Some(name) = source.parent().and_then(Path::file_name) {
+            folder.push(name.to_string_lossy().replace(':', " Drive"));
+        }
+    }
+    let output_name = Path::new(output).file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid output filename"))?;
+    let target_name = if keep_name {
+        let source_name = source.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid original filename"))?;
+        let base = source_name.rsplit_once('.').map_or("", |(base, _)| base);
+        let extension = output_name.rsplit_once('.').map_or("", |(_, extension)| extension);
+        format!("{base}.{extension}")
+    } else {
+        output_name.to_owned()
+    };
+    let target = folder.join(target_name);
+    let target = match fs::canonicalize(&target) {
+        Ok(path) => Some(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if source_path.is_some() && source_path == target {
+        return Err(io::Error::other(
+            "output destination is the original image; it was not overwritten",
+        ));
+    }
+    Ok(())
 }

@@ -25,7 +25,6 @@
 #include "processing_names.h"
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QTemporaryDir>
 #include <QUuid>
 
 int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
@@ -60,11 +59,6 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
 #ifdef PLATFORM_LINUX
-    QTemporaryDir staging(QFileInfo(SourceFile_fullPath_Original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
-    if (!staging.isValid()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
-        return 0;
-    }
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
@@ -82,7 +76,7 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "srmd_image"}, {"id", requestId},
-        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"original", SourceFile_fullPath_Original},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
@@ -121,10 +115,6 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
             }, 1000);
         });
     const QJsonObject data = response.value("data").toObject();
-    if (response.value("id").toString() != requestId || !data.value("cleanup_confirmed").toBool()) {
-        staging.setAutoRemove(false);
-        qWarning().noquote() << "[image2x] unconfirmed image cleanup; staging retained:" << staging.path();
-    }
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
         || response.value("event").toString() != "srmd_image_result" || !data.value("succeeded").toBool()) {
         QString diagnostic = data.value("diagnostic").toString();
@@ -134,6 +124,8 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     }
     if (data.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+    if (!data.value("diagnostic").toString().isEmpty())
+        emit Send_TextBrowser_NewMessage(data.value("diagnostic").toString());
     OutPutPath_Final = data.value("output_path").toString();
     if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));

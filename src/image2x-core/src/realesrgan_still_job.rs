@@ -41,7 +41,7 @@ pub struct FullJob {
     pub quality: u32,
     pub auto_alpha: bool,
     pub reprocessing: bool,
-    pub scale_label: String,
+    pub scale_label: Option<String>,
 }
 
 struct AttemptDirectory {
@@ -143,13 +143,18 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
         gpu: job.gpu, tile: job.tile, gpus: Vec::new(), gpu_cursor: 0,
     };
     let initial = realesrgan_plan::plan(&plan)?;
+    let scale_label = match (job.scale_label, job.custom) {
+        (Some(label), _) => label,
+        (None, Some([width, height])) => format!("{width}x{height}"),
+        (None, None) => return Err("missing image scale label".into()),
+    };
     let finish = FinishStill {
         original_path: job.original, prepared_path: source, output_path: String::new(),
         scale, actual_scale: initial.scale as i32,
         custom_width: custom.map(|v| v.0), custom_height: custom.map(|v| v.1),
         aspect: job.aspect, format: job.format, quality: job.quality,
         auto_alpha: job.auto_alpha, reprocessing: job.reprocessing,
-        scale_label: job.scale_label, denoise: job.denoise,
+        scale_label, denoise: job.denoise,
         final_output_path: None, work_directory: None,
     };
     let mut nested = Job { model: initial.model, plan, finish, retry_count: job.retry_count,

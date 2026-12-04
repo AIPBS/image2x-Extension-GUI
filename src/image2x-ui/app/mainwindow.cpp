@@ -1604,6 +1604,22 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     //========
 #ifdef PLATFORM_LINUX
     ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
+    if (ui->comboBox_Engine_Image->currentIndex() == 0) {
+        const QString requestId = QStringLiteral("waifu-retry-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QJsonObject result = backendClient->runRequestBlocking({
+            {"type", "waifu_force_retry"}, {"id", requestId}}, 3000);
+        ui->pushButton_ForceRetry->setEnabled(1);
+        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
+            || result.value("event").toString() != QStringLiteral("waifu_force_retry")
+            || !result.value("data").toObject().value("jobs").isDouble()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the Waifu force retry: ")
+                + result.value("data").toObject().value("message").toString());
+            return;
+        }
+        emit Send_TextBrowser_NewMessage(tr("Force retry."));
+        return;
+    }
     if (ui->comboBox_Engine_Image->currentIndex() == 3) {
         backendClient->forceRetryAnime4k();
         ui->pushButton_ForceRetry->setEnabled(1);

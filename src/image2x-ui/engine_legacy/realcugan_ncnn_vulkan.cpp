@@ -48,6 +48,8 @@
 #include "processing_names.h"
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMutexLocker>
+#include <QSet>
 #ifdef PLATFORM_LINUX
 #include <QImageReader>
 #include <QUuid>
@@ -98,7 +100,42 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
         : QJsonValue(QJsonValue::Null);
-    const bool multiGpu = false;
+    const bool multiGpu = ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked();
+    if (multiGpu) {
+        const QStringList values = ui->lineEdit_RealCUGAN_ImageGPUIds->text().split(',');
+        QStringList ids;
+        QSet<uint> unique;
+        for (const QString &value : values) {
+            bool valid = false;
+            const QString trimmed = value.trimmed();
+            const uint id = trimmed.toUInt(&valid);
+            if (!valid || trimmed.isEmpty() || unique.contains(id)) {
+                Image_ProcessingFailed(rowNum, tr("Enter distinct numeric Real-CUGAN GPU IDs."));
+                return 0;
+            }
+            unique.insert(id);
+            ids.append(QString::number(id));
+        }
+        const QString tile = QString::number(ui->spinBox_TileSize_RealCUGAN->value());
+        // The same mutex protects the shared cursor and the device list.
+        QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+        bool matches = GPUIDs_List_MultiGPU_RealCUGAN.size() == ids.size();
+        for (int i = 0; matches && i < ids.size(); ++i) {
+            const auto &gpu = GPUIDs_List_MultiGPU_RealCUGAN.at(i);
+            matches = gpu.value("ID") == ids.at(i) && gpu.value("TileSize") == tile
+                && gpu.value("isEnabled") == "true";
+        }
+        if (!matches) {
+            const int previous = GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU;
+            const QString next = previous >= 0 && previous < GPUIDs_List_MultiGPU_RealCUGAN.size()
+                ? GPUIDs_List_MultiGPU_RealCUGAN.at(previous).value("ID") : QString();
+            GPUIDs_List_MultiGPU_RealCUGAN.clear();
+            for (const QString &id : ids)
+                GPUIDs_List_MultiGPU_RealCUGAN.append(QMap<QString, QString>{
+                    {"ID", id}, {"TileSize", tile}, {"isEnabled", "true"}});
+            GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = qMax(0, ids.indexOf(next));
+        }
+    }
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     QJsonValue sourceAlpha(QJsonValue::Null);
     if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
@@ -2208,41 +2245,18 @@ int MainWindow::RealCUGAN_ncnn_vulkan_DetectGPU_finished()
 
 QMap<QString,QString> MainWindow::RealCUGAN_NCNN_Vulkan_MultiGPU()
 {
-    MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan.lock();
-    //====
-    int MAX_GPU_ID_RealCUGAN = GPUIDs_List_MultiGPU_RealCUGAN.size()-1;
-    if(GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_RealCUGAN)
-    {
-        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU=0;
+    QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+    const int count = GPUIDs_List_MultiGPU_RealCUGAN.size();
+    if (count == 0) return {};
+    if (GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU < 0
+        || GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU >= count)
+        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = 0;
+    for (int checked = 0; checked < count; ++checked) {
+        const auto gpu = GPUIDs_List_MultiGPU_RealCUGAN.at(GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU);
+        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = (GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU + 1) % count;
+        if (gpu.value("isEnabled") == "true") return gpu;
     }
-    //======
-    QMap<QString,QString> GPUInfo;
-    do
-    {
-        GPUInfo = GPUIDs_List_MultiGPU_RealCUGAN.at(GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU++;
-            if(GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_RealCUGAN)
-            {
-                GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU=0;
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-    while(true);
-    //======
-    GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU++;
-    if(GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_RealCUGAN)
-    {
-        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU=0;
-    }
-    //======
-    MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan.unlock();
-    return GPUInfo;
+    return {};
 }
 
 void MainWindow::AddGPU_MultiGPU_RealCUGAN(QString GPUID)

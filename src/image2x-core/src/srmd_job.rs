@@ -9,7 +9,7 @@ use crate::waifu2x_image::{run_in_scope, Request};
 #[derive(Debug, Deserialize)]
 pub struct Job {
     original: String,
-    directory: String,
+    directory: Option<String>,
     preprocess: bool,
     alpha: bool,
     scale: f64,
@@ -56,6 +56,31 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, String> {
+    if let Some(directory) = &job.directory {
+        return run_in_workspace(id, &job, application, directory);
+    }
+    let workspace = crate::srmd_workspace::Workspace::create(&job.original)?;
+    let directory = workspace.path().to_str().ok_or("invalid image staging path")?;
+    let result = run_in_workspace(id, &job, application, directory);
+    match result {
+        Ok(mut value) => {
+            if value["cleanup_confirmed"].as_bool() == Some(true) {
+                if let Err(error) = workspace.cleanup() {
+                    value["diagnostic"] = error.into();
+                }
+            } else {
+                value["diagnostic"] = format!(
+                    "{}; image staging retained at {}", value["diagnostic"].as_str().unwrap_or(""),
+                    workspace.path().display()
+                ).into();
+            }
+            Ok(value)
+        }
+        Err(error) => Err(format!("{error}; image staging retained at {}", workspace.path().display())),
+    }
+}
+
+fn run_in_workspace(id: &str, job: &Job, application: &Path, workspace: &str) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
     let runtime = crate::runtime::runtime_records(application).into_iter()
         .find(|record| record.engine == "srmd-ncnn-vulkan" && record.available)
@@ -70,8 +95,8 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
     let lease = if job.multi_gpu { Some(crate::srmd_gpu::Lease::register(id)?) } else { None };
     for attempt in 0..2 {
         if cancel.is_cancelled() { return Err("image job cancelled".into()); }
-        let directory = if attempt == 0 { job.directory.clone() } else {
-            let path = Path::new(&job.directory).join("alpha-retry");
+        let directory = if attempt == 0 { workspace.to_owned() } else {
+            let path = Path::new(workspace).join("alpha-retry");
             std::fs::create_dir(&path).map_err(|e| format!("alpha retry staging: {e}"))?;
             path.to_str().ok_or("invalid alpha retry directory")?.to_owned()
         };

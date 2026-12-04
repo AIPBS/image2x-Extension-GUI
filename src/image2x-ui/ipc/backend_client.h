@@ -25,6 +25,8 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <atomic>
 
 struct BackendProcessResult
@@ -62,6 +64,7 @@ public:
 
     bool start(const QString &executablePath, const QString &applicationDirectory);
     void stop();
+    bool restartForRecovery();
     void listModels();
     void sendRequest(const QJsonObject &request) { send(request); }
     void validateRuntime();
@@ -77,6 +80,8 @@ public:
     void invalidateProgressEstimates();
     quint64 progressGeneration() const { return progressGenerationValue; }
     bool requestFileEstimate(QJsonObject request);
+    void queueCurrentProgress(QJsonObject request, quint64 generation);
+    void allowCurrentProgressRecovery() { currentProgressRecoveryAllowed = true; }
     bool isConnected() const;
     QString socketName() const { return socketPath; }
     bool hasRuntimeRecords() const;
@@ -89,6 +94,7 @@ public:
     QString modelRoot(const QString &model) const;
     QJsonObject runRequestBlocking(const QJsonObject &request, int timeoutMs,
                                   const std::atomic_bool *stopRequested = nullptr) const;
+    QJsonObject runDestructiveBlocking(QJsonObject request, int timeoutMs);
     BackendProcessResult runCommandBlocking(const QString &program,
                                             const QStringList &arguments,
                                             const QString &workingDirectory,
@@ -128,12 +134,15 @@ public:
 
 signals:
     void ready();
+    void backendStopped();
     void runtimeReady();
     void modelsReady();
     void eventReceived(const QJsonObject &event);
     void unavailable(const QString &message);
     void uiProgress(const QJsonObject &data);
     void fileEstimate(const QJsonObject &data);
+    void currentProgress(const QJsonObject &data);
+    void currentProgressStorageFailure(const QString &message);
     void runtimeSnapshotReadyChanged();
     void promotionDecision(const QJsonObject &data);
 
@@ -146,9 +155,14 @@ private slots:
 private:
     void send(const QJsonObject &request);
     void recoverUiProgress();
+    void sendNextCurrentProgress();
+    void recoverCurrentProgress(const QJsonObject &rejected);
     QJsonObject runtimeRecord(const QString &engine) const;
 
     QProcess backendProcess;
+    bool stopping = false;
+    // The private journal survives backend restarts but not the owning UI session.
+    QTemporaryDir resolutionJournalDirectory;
     QLocalSocket socket;
     QString socketPath;
     QByteArray pendingData;
@@ -163,6 +177,18 @@ private:
     bool fileEstimatePending = false;
     double fileEstimateGeneration = 0;
     QString fileEstimateRequestId;
+    QString currentProgressSession;
+    quint64 currentProgressSequence = 0;
+    QQueue<QJsonObject> currentProgressRequests;
+    bool currentProgressInFlight = false;
+    bool currentProgressFailed = false;
+    bool currentProgressRecoveryAllowed = true;
+    QJsonObject currentProgressCheckpoint;
+    // The client owns the private spill file until all queued updates are acknowledged.
+    QTemporaryFile currentProgressSpool;
+    qint64 currentProgressSpoolRead = 0;
+    qint64 currentProgressSpoolEnd = 0;
+    QJsonObject currentProgressRejected;
     mutable QMutex runtimeMutex;
     QMap<QString, QJsonObject> runtimeRecords;
     QJsonObject runtimeSnapshot;

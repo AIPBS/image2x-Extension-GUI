@@ -746,6 +746,95 @@ void BackendClient::queueCurrentProgress(QJsonObject request, quint64 generation
                 + currentProgressSpool.errorString();
             emit unavailable(message);
             emit currentProgressStorageFailure(message);
+            return;
+        }
+        const QByteArray line = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
+        const qint64 end = currentProgressSpoolEnd;
+        if (!currentProgressSpool.seek(end) || currentProgressSpool.write(line) != line.size()
+            || !currentProgressSpool.flush()) {
+            currentProgressRejected = request;
+            currentProgressFailed = true;
+            currentProgressRecoveryAllowed = false;
+            const QString message = QStringLiteral("Current-file progress failed: unable to write the spill queue: ")
+                + currentProgressSpool.errorString();
+            emit unavailable(message);
+            emit currentProgressStorageFailure(message);
+            return;
+        }
+        currentProgressSpoolEnd += line.size();
+    } else {
+        currentProgressRequests.enqueue(request);
+    }
+    sendNextCurrentProgress();
+}
+
+void BackendClient::sendNextCurrentProgress()
+{
+    if (currentProgressInFlight || !isConnected() || currentProgressFailed)
+        return;
+    if (currentProgressRequests.isEmpty() && currentProgressSpool.isOpen()) {
+        if (currentProgressSpoolRead < currentProgressSpoolEnd) {
+            if (!currentProgressSpool.seek(currentProgressSpoolRead)) {
+                currentProgressFailed = true;
+                emit unavailable(QStringLiteral("Current-file progress failed: unable to seek the spill queue."));
+                return;
+            }
+            const QByteArray line = currentProgressSpool.readLine();
+            const QJsonDocument document = QJsonDocument::fromJson(line);
+            if (!line.endsWith('\n') || !document.isObject()) {
+                currentProgressFailed = true;
+                emit unavailable(QStringLiteral("Current-file progress failed: invalid spill queue."));
+                return;
+            }
+            currentProgressSpoolRead = currentProgressSpool.pos();
+            currentProgressRequests.enqueue(document.object());
+        }
+        if (currentProgressSpoolRead == currentProgressSpoolEnd) {
+            currentProgressSpool.close();
+            if (!currentProgressSpool.remove())
+                emit unavailable(QStringLiteral("Unable to remove current-file progress spill queue: ")
+                                 + currentProgressSpool.errorString());
+            currentProgressSpoolRead = 0;
+            currentProgressSpoolEnd = 0;
+        }
+    }
+    if (currentProgressRequests.isEmpty()) return;
+    QJsonObject &request = currentProgressRequests.head();
+    if (!request.contains("id")) {
+        const quint64 sequence = ++currentProgressSequence;
+        request.insert("type", "current_progress");
+        request.insert("id", QStringLiteral("current-progress-%1-%2").arg(currentProgressSession).arg(sequence));
+        request.insert("session", currentProgressSession);
+        request.insert("sequence", double(sequence));
+    }
+    currentProgressInFlight = true;
+    send(request);
+}
+
+void BackendClient::recoverCurrentProgress(const QJsonObject &rejected)
+{
+    QQueue<QJsonObject> pending = currentProgressRequests;
+    QJsonObject retry = rejected;
+    retry.remove("id");
+    retry.remove("session");
+    retry.remove("sequence");
+    pending.prepend(retry);
+    currentProgressRequests.clear();
+    currentProgressSession = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    currentProgressSequence = 0;
+    if (!currentProgressCheckpoint.isEmpty()) {
+        QJsonObject restore = currentProgressCheckpoint;
+        restore.insert("action", "restore");
+        pending.prepend(restore);
+    } else if (pending.head().value("action").toString() != "start") {
+        currentProgressFailed = true;
+        emit unavailable(QStringLiteral("Current-file progress failed: no recovery snapshot."));
+        return;
+    }
+    currentProgressRequests = pending;
+    sendNextCurrentProgress();
+}
+
 void BackendClient::connectSocket()
 {
     if (socket.state() != QLocalSocket::UnconnectedState)
@@ -884,6 +973,32 @@ void BackendClient::readSocket()
                 }
                 else
                     recoverUiProgress();
+            }
+        }
+        if (currentProgressInFlight && !currentProgressRequests.isEmpty()
+            && id == currentProgressRequests.head().value("id").toString())
+        {
+            currentProgressInFlight = false;
+            const QJsonObject request = currentProgressRequests.dequeue();
+            const QJsonObject data = event.value("data").toObject();
+            if (event.value("ok").toBool() && event.value("event").toString() == "current_progress"
+                && data.value("item").isDouble() && data.value("active").isBool() && data.value("total").isDouble()
+                && data.value("finished").isDouble() && data.value("elapsed").isDouble()
+                && data.value("changed").isBool() && data.value("available").isBool()
+                && data.value("eta").isDouble()) {
+                QJsonObject snapshot = data;
+                snapshot.insert("generation", request.value("generation"));
+                currentProgressCheckpoint = snapshot;
+                emit currentProgress(snapshot);
+                sendNextCurrentProgress();
+            } else {
+                if (data.value("message").toString() == "current-file progress sequence is out of order") {
+                    recoverCurrentProgress(request);
+                    continue;
+                }
+                currentProgressRequests.prepend(request);
+                currentProgressFailed = true;
+                emit unavailable(QStringLiteral("Current-file progress failed: ") + data.value("message").toString());
             }
         }
         if (fileEstimatePending && id == fileEstimateRequestId)

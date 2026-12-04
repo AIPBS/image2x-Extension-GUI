@@ -24,6 +24,7 @@ pub struct ProcessResult {
     pub stderr: String,
     pub diagnostic: String,
 }
+mod result;
 #[derive(Debug, Serialize)]
 pub struct EngineTestResult {
     pub started: bool,

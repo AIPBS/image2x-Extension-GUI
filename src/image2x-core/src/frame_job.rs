@@ -226,19 +226,20 @@ fn validate_output(folder: &Path, expected: u32, width: usize) -> Result<u32, St
         {
             return Err(format!("frame is not a regular file: {}", path.display()));
         }
-        let bytes = fs::read(&path)
+        let file = fs::File::open(&path)
             .map_err(|error| format!("missing frame {}: {error}", path.display()))?;
-        // Structural PNG checks reject empty, truncated, and mislabeled files.
-        // Pixel decoding/CRC validation remains the consuming media layer's job.
-        if bytes.len() < 45
-            || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-            || &bytes[12..16] != b"IHDR"
-            || bytes[16..20] == [0; 4]
-            || bytes[20..24] == [0; 4]
-            || &bytes[bytes.len() - 8..bytes.len() - 4] != b"IEND"
-        {
-            return Err(format!("invalid PNG frame: {}", path.display()));
-        }
+        let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+            .read_info()
+            .map_err(|error| format!("invalid PNG frame {}: {error}", path.display()))?;
+        let size = reader.output_buffer_size();
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(size)
+            .map_err(|error| format!("cannot allocate frame buffer {}: {error}", path.display()))?;
+        pixels.resize(size, 0);
+        reader
+            .next_frame(&mut pixels)
+            .map_err(|error| format!("invalid PNG frame {}: {error}", path.display()))?;
     }
     Ok(expected)
 }

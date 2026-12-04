@@ -84,7 +84,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use manifest::{model_records, ModelRecord};
-use process::{run_command, run_engine_test, run_image_job, ProcessResult};
+use process::{run_command, run_engine_test, run_image_job_cancellable, ProcessResult};
 use protocol::{ImageJobStage, Request, Response};
 use runtime::{runtime_records, RuntimeRecord};
 
@@ -606,7 +606,9 @@ pub fn handle_line_with_disconnect(
             Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::CancelFrames { id, target_id } => match finish_legacy::cancel(&target_id) {
+        Request::CancelFrames { id, target_id } => match frame_cancel::check_registry()
+            .and_then(|()| finish_legacy::cancel(&target_id))
+            .and_then(|cancelled| frame_cancel::check_registry().map(|()| cancelled)) {
             Ok(cancelled) => Response::ok(
                 id,
                 "cancel_frames",
@@ -675,6 +677,12 @@ pub fn handle_line_with_disconnect(
             stages,
             retry_count,
         } => {
+            let cancellation = match frame_cancel::Cancellation::register(&id) {
+                Ok(cancellation) => cancellation,
+                Err(message) => {
+                    return Ok(Response::error(id, message).to_json_line());
+                }
+            };
             let runtime = runtime_records(application_directory)
                 .into_iter()
                 .find(|record| record.engine == engine && record.available);
@@ -690,7 +698,7 @@ pub fn handle_line_with_disconnect(
             } else {
                 stages
             };
-            let result = match runtime {
+            let mut result = match runtime {
                 None => ProcessResult {
                     started: false,
                     finished: false,
@@ -721,14 +729,25 @@ pub fn handle_line_with_disconnect(
                     stderr: String::new(),
                     diagnostic: format!("input image is unavailable: {input_path}"),
                 },
-                Some(runtime) => run_image_job(
+                Some(runtime) => run_image_job_cancellable(
                     runtime.executable.to_string_lossy().as_ref(),
                     &runtime.directory,
                     &stages,
                     timeout_ms,
                     retry_count,
+                    &cancellation,
                 ),
             };
+            match cancellation.try_complete() {
+                Ok(true) => {
+                    result.output_valid = false;
+                    if !result.diagnostic.contains("cancelled") {
+                        result.diagnostic = format!("image job cancelled; {}", result.diagnostic);
+                    }
+                }
+                Ok(false) => {}
+                Err(message) => return Ok(Response::error(id, message).to_json_line()),
+            }
             Response::ok(id, "image_result", result.wire_value()?)
         }
         Request::GpuSupportDiagnosis { id } => match gpu_support::diagnose(application_directory) {

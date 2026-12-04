@@ -27,6 +27,20 @@ pub enum ProgressRequest {
         target_width: i32,
         target_height: i32,
     },
+    Preflight {
+        outcome: PreflightOutcome,
+        source: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightOutcome {
+    CheckWritable,
+    Failed,
+    CleanupFailed,
+    Skipped,
+    Cancelled,
 }
 
 pub fn execute(request: ProgressRequest) -> Result<Value, String> {
@@ -71,5 +85,24 @@ pub fn execute(request: ProgressRequest) -> Result<Value, String> {
                 && i64::from(target_width) * i64::from(target_height)
                     <= i64::from(source_width) * i64::from(source_height)
         })),
+        ProgressRequest::Preflight { outcome, source } => {
+            let (status, progress, proceed, diagnostic) = match outcome {
+                PreflightOutcome::CheckWritable => {
+                    let path = source.filter(|path| !path.is_empty())
+                        .ok_or("missing preflight source")?;
+                    match crate::file_service::execute(
+                        &crate::file_service::FileOperation::SourceDirectoryWritable { path }
+                    ) {
+                        Ok(_) => ("", false, true, String::new()),
+                        Err(error) => ("Failed", true, false, error.to_string()),
+                    }
+                }
+                PreflightOutcome::Failed => ("Failed", true, false, String::new()),
+                PreflightOutcome::CleanupFailed => ("Failed", false, false, String::new()),
+                PreflightOutcome::Skipped => ("Skipped", true, false, String::new()),
+                PreflightOutcome::Cancelled => ("Interrupted", false, false, String::new()),
+            };
+            Ok(json!({"status":status, "progress":progress, "proceed":proceed, "diagnostic":diagnostic}))
+        }
     }
 }

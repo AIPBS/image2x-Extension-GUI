@@ -1,4 +1,4 @@
-//! Frame-only cancellation reservations and completion/cancel race ordering.
+//! Processing cancellation reservations and completion/cancel race ordering.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,20 +7,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 static ACTIVE: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
 
 pub(crate) struct Cancellation {
-    id: Option<String>,
+    id: Mutex<Option<String>>,
     flag: Arc<AtomicBool>,
 }
 
 impl Cancellation {
     pub(crate) fn local() -> Self {
         Self {
-            id: None,
+            id: Mutex::new(None),
             flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub(crate) fn shared(flag: Arc<AtomicBool>) -> Self {
-        Self { id: None, flag }
+        Self { id: Mutex::new(None), flag }
     }
 
     pub(crate) fn register(id: &str) -> Result<Self, String> {
@@ -34,8 +34,10 @@ impl Cancellation {
         if active.contains_key(id) {
             return Err(format!("frame request id is already active: {id}"));
         }
-        let mut token = Self::local();
-        token.id = Some(id.to_owned());
+        let token = Self {
+            id: Mutex::new(Some(id.to_owned())),
+            flag: Arc::new(AtomicBool::new(false)),
+        };
         active.insert(id.to_owned(), Arc::clone(&token.flag));
         Ok(token)
     }
@@ -44,19 +46,22 @@ impl Cancellation {
         self.flag.load(Ordering::Acquire)
     }
 
-    pub(crate) fn complete(&mut self) -> bool {
+    pub(crate) fn try_complete(&self) -> Result<bool, String> {
         // Completion and cancellation use the same mutex. Once success commits
         // here, cancel returns false. If cancel wins first, even a child that
         // already exited successfully must have its output rejected and cleaned.
-        if let Some(id) = self.id.take() {
-            if let Some(registry) = ACTIVE.get() {
-                if let Ok(mut active) = registry.lock() {
-                    active.remove(&id);
-                    return self.is_cancelled();
-                }
-            }
+        let mut id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;
+        if let Some(key) = id.as_ref() {
+            let registry = ACTIVE.get().ok_or("cancellation registry is unavailable")?;
+            let mut active = registry.lock().map_err(|_| "frame cancellation registry is poisoned")?;
+            active.remove(key);
+            *id = None;
         }
-        self.is_cancelled()
+        Ok(self.is_cancelled())
+    }
+
+    pub(crate) fn complete(&mut self) -> bool {
+        self.try_complete().unwrap_or(true)
     }
 }
 
@@ -79,6 +84,13 @@ pub(crate) fn cancel(target_id: &str) -> bool {
     };
     flag.store(true, Ordering::Release);
     true
+}
+
+pub(crate) fn check_registry() -> Result<(), String> {
+    if let Some(registry) = ACTIVE.get() {
+        drop(registry.lock().map_err(|_| "frame cancellation registry is poisoned")?);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

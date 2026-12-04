@@ -115,8 +115,19 @@ pub(crate) fn run_confirming_tree(
     gate: &mut crate::finish_gate::Gate,
 ) -> (ProcessResult, bool) {
     let mut confirmed = false;
-    let result = run_inner(program, args, cwd, deadline, cancellation, &[], Some((&mut confirmed, gate)));
+    let result = run_inner(program, args, cwd, deadline, cancellation, &[], Some((&mut confirmed, gate)), true, true);
     (result, confirmed)
+}
+
+pub(crate) fn run_generic(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    contain_tree: bool,
+) -> ProcessResult {
+    run_inner(program, args, cwd, deadline, cancellation, &[], None, false, contain_tree)
 }
 
 pub(crate) fn run_with_environment(
@@ -135,6 +146,8 @@ pub(crate) fn run_with_environment(
         cancellation,
         environment,
         None,
+        true,
+        false,
     )
 }
 
@@ -146,13 +159,15 @@ fn run_inner(
     cancellation: &Cancellation,
     environment: &[(String, String)],
     mut cleanup: Option<(&mut bool, &mut crate::finish_gate::Gate)>,
+    fail_on_marker: bool,
+    contain_tree: bool,
 ) -> ProcessResult {
-    let check_tree = cleanup.is_some();
+    let check_tree = cleanup.is_some() || contain_tree;
     if cancellation.is_cancelled() {
         if let Some((confirmed, _)) = cleanup.as_mut() {
             **confirmed = true;
         }
-        return failure("frame job cancelled");
+        return failure("process cancelled before start");
     }
     let mut command = Command::new(program);
     command
@@ -165,6 +180,8 @@ fn run_inner(
     use std::os::unix::process::CommandExt;
     command.process_group(0);
     if check_tree {
+        // The inherited filter prevents descendants escaping the group whose
+        // cleanup gates image-output deletion and guarded finish actions.
         // SAFETY: this hook only installs a kernel filter and returns its
         // error; it does not access parent-owned shared state.
         unsafe { command.pre_exec(crate::finish_seccomp::contain) };
@@ -185,7 +202,7 @@ fn run_inner(
             **confirmed = group_confirmed;
             let mut result = failure(format!("unable to record finish process group: {error}"));
             result.started = true;
-            result.finished = status.is_ok();
+            result.finished = status.is_ok() && group_confirmed;
             result.exit_code = status.ok().and_then(|value| value.code());
             return result;
         }
@@ -225,7 +242,9 @@ fn run_inner(
             }
             let mut result = failure(format!("pipe reader startup failed: {error}"));
             result.started = true;
-            result.finished = status.is_ok();
+            // The ordinary supervisor cannot confirm group cleanup on this
+            // path, so callers must retain any outputs it may still be using.
+            result.finished = status.is_ok() && confirmed;
             result.exit_code = status.ok().and_then(|status| status.code());
             return result;
         }
@@ -233,9 +252,10 @@ fn run_inner(
     let mut timed_out = false;
     let mut diagnostic = String::new();
     let mut signal_error = None;
+    let mut observation_failed = false;
     let status = loop {
         if cancellation.is_cancelled() {
-            diagnostic = "frame job cancelled".into();
+            diagnostic = "process cancelled".into();
             if let Err(error) = kill_group(child.id()) {
                 signal_error = Some(error);
             }
@@ -250,7 +270,9 @@ fn run_inner(
                     if let Err(error) = kill_group(child.id()) {
                         signal_error = Some(error);
                     }
-                    break child.wait().ok();
+                    break child.wait().map_err(|error| {
+                        diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                    }).ok();
                 }
                 Ok(false) if Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(20));
@@ -262,9 +284,15 @@ fn run_inner(
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
+                    observation_failed = true;
                     diagnostic = format!("process observation failed: {error}");
-                    signal_error = Some(error);
-                    break None;
+                    if let Err(error) = kill_group(child.id()) {
+                        signal_error = Some(error);
+                    }
+                    let _ = child.kill();
+                    break crate::finish_unix::reap_child(&mut child, check_tree).map_err(|error| {
+                        diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                    }).ok();
                 }
             }
             if let Err(error) = kill_group(child.id()) {
@@ -275,11 +303,22 @@ fn run_inner(
                 diagnostic.push_str(&format!("; child cleanup failed: {error}"));
             }).ok();
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+        // Observe without reaping so the leader pins its group ID until the
+        // group has been signalled. Reaping first risks signalling a reused ID.
+        match crate::finish_unix::exited_without_reaping(child.id()) {
+            Ok(true) => {
+                if let Err(error) = kill_group(child.id()) {
+                    signal_error = Some(error);
+                }
+                break child.wait().map_err(|error| {
+                    diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                }).ok();
+            }
+            Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => {
-                timed_out = matches!(result, Ok(None));
+                timed_out = matches!(result, Ok(false));
+                observation_failed = !timed_out;
                 diagnostic = if timed_out {
                     "process exceeded its deadline".to_owned()
                 } else {
@@ -292,12 +331,21 @@ fn run_inner(
                     signal_error = Some(error);
                 }
                 let _ = child.kill();
-                break child.wait().ok();
+                break child.wait().map_err(|error| {
+                    diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                }).ok();
             }
         }
     };
     // Even a normally exiting engine may leave pipe-owning helpers behind.
-    let group_cleanup = cleanup_group(child.id(), signal_error, check_tree);
+    let group_cleanup = if check_tree {
+        cleanup_group(child.id(), signal_error, true)
+    } else {
+        signal_error.map_or_else(
+            || crate::finish_unix::wait_group_empty(child.id(), Instant::now() + Duration::from_secs(3)),
+            Err,
+        )
+    };
     if let Err(error) = &group_cleanup {
         diagnostic.push_str(&format!("; process group cleanup failed: {error}"));
     }
@@ -305,16 +353,19 @@ fn run_inner(
         *confirmed = status.is_some() && group_cleanup.is_ok();
     }
     stopped.store(true, Ordering::Release);
+    let mut reader_error = false;
     let mut join_reader =
         |reader: Option<thread::JoinHandle<io::Result<(String, bool)>>>| match reader
             .map(|reader| reader.join())
         {
             Some(Ok(Ok(output))) => output,
             Some(Ok(Err(error))) => {
+                reader_error = true;
                 diagnostic.push_str(&format!("; pipe read failed: {error}"));
                 (String::new(), true)
             }
             _ => {
+                reader_error = true;
                 diagnostic.push_str("; pipe reader failed");
                 (String::new(), true)
             }
@@ -322,12 +373,12 @@ fn run_inner(
     let (stdout, stdout_failed) = join_reader(stdout);
     let (stderr, stderr_failed) = join_reader(stderr);
     let exit_code = status.and_then(|status| status.code());
-    if diagnostic.is_empty() && (exit_code != Some(0) || stdout_failed || stderr_failed) {
+    if diagnostic.is_empty() && (exit_code != Some(0) || (fail_on_marker && (stdout_failed || stderr_failed))) {
         diagnostic = format!("process failed (exit code {exit_code:?})");
     }
     ProcessResult {
         started: true,
-        finished: status.is_some(),
+        finished: status.is_some() && group_cleanup.is_ok() && !reader_error && !observation_failed,
         exit_code,
         timed_out,
         output_valid: false,

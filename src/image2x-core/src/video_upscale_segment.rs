@@ -103,6 +103,24 @@ impl Stages for Adapter<'_> {
     fn validate_resume(&mut self, config: &crate::qt_ini::IniMap) -> Result<bool, String> {
         if self.legacy_pending { return Ok(false); }
         let expected = path(&self.root.join("clips"))?;
+        let start = match config.get("Progress/StartTime") {
+            None => 0,
+            Some(crate::qt_ini::IniValue::String(value)) => match value.parse::<u32>() {
+                Ok(value) if value <= self.video_duration => value,
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        if let Some(value) = config.get("Progress/OLDSegmentDuration") {
+            let length = match value {
+                crate::qt_ini::IniValue::String(value) => match value.parse::<i32>() {
+                    Ok(value) => value,
+                    Err(_) => return Ok(false),
+                },
+                _ => return Ok(false),
+            };
+            if length > 0 && length as u32 > self.video_duration - start { return Ok(false); }
+        }
         match config.get("VideoConfiguration/VideoClipsFolderPath") {
             Some(crate::qt_ini::IniValue::String(value)) if *value == expected => Ok(true),
             _ => Ok(false),

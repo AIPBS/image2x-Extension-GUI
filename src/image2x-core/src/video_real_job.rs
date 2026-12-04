@@ -10,6 +10,16 @@ use crate::frame_cancel::Cancellation;
 use crate::protocol::{GifEngineSettings, GifFinish};
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct OutputSettings {
+    pub enabled: bool,
+    pub video_encoder: Vec<String>,
+    pub audio_encoder: Vec<String>,
+    pub audio_bitrate_kbps: u32,
+    pub pixel_format: Vec<String>,
+    pub extra_options: Vec<String>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Request {
     pub input_path: String,
     pub engine: String,
@@ -23,6 +33,8 @@ pub(crate) struct Request {
     pub timeout_ms: u64,
     pub bitrate_kbps: i32,
     pub options: Vec<String>,
+    #[serde(default)]
+    pub output_settings: Option<OutputSettings>,
     pub audio_denoise: Option<f64>,
     pub keep_cache: bool,
     pub finish: GifFinish,
@@ -33,6 +45,65 @@ pub(crate) struct Request {
     pub gpu_devices: Option<Vec<crate::video_scale::VideoGpu>>,
     #[serde(default)]
     pub gpu_threads: Option<u32>,
+}
+
+// Keep existing cache identities stable when equivalent typed options replace argv.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("input_path", &self.input_path)
+            .field("engine", &self.engine)
+            .field("settings", &self.settings)
+            .field("requested_scale", &self.requested_scale)
+            .field("custom_width", &self.custom_width)
+            .field("custom_height", &self.custom_height)
+            .field("aspect", &self.aspect)
+            .field("denoise", &self.denoise)
+            .field("retry_count", &self.retry_count)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("options", &self.output_options())
+            .field("audio_denoise", &self.audio_denoise)
+            .field("keep_cache", &self.keep_cache)
+            .field("finish", &self.finish)
+            .field("conversion", &self.conversion)
+            .field("segment_enabled", &self.segment_enabled)
+            .field("segment_duration", &self.segment_duration)
+            .field("gpu_devices", &self.gpu_devices)
+            .field("gpu_threads", &self.gpu_threads)
+            .finish()
+    }
+}
+
+impl Request {
+    pub(crate) fn output_options(&self) -> Vec<String> {
+        let Some(settings) = &self.output_settings else {
+            return self.options.clone();
+        };
+        let mut options = Vec::new();
+        if settings.enabled {
+            if !settings.video_encoder.is_empty() {
+                options.push("-c:v".into());
+                options.extend(settings.video_encoder.iter().cloned());
+            }
+            if !settings.audio_encoder.is_empty() {
+                options.push("-c:a".into());
+                options.extend(settings.audio_encoder.iter().cloned());
+            }
+            if settings.audio_bitrate_kbps > 0 {
+                options.extend(["-b:a".into(), format!("{}k", settings.audio_bitrate_kbps)]);
+            }
+        }
+        options.push("-pix_fmt".into());
+        if settings.enabled && !settings.pixel_format.is_empty() {
+            options.extend(settings.pixel_format.iter().cloned());
+        } else {
+            options.push("yuv420p".into());
+        }
+        if settings.enabled { options.extend(settings.extra_options.iter().cloned()); }
+        options.extend(self.options.iter().cloned());
+        options
+    }
 }
 
 fn text(path: &Path) -> Result<String, String> {
@@ -179,7 +250,10 @@ fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Valu
             if w < 1.0 || h < 1.0 || w > f64::from(u32::MAX) || h > f64::from(u32::MAX) {
                 return Err("invalid video dimensions".into());
             }
-            Some((w as u32, h as u32))
+            let w = w as u32;
+            let h = h as u32;
+            Some((w.checked_add(w % 2).ok_or("video width overflow")?,
+                  h.checked_add(h % 2).ok_or("video height overflow")?))
         }
         _ => None,
     };
@@ -212,10 +286,21 @@ fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Valu
             let fresh_cache_retained = source_digest.is_none() && segmented && value["cache_path"].as_str().is_some();
             if fresh_cache_retained { value["recovery_workspace"] = json!(text(&work)?); }
             if !request.keep_cache && completed && !recovery_retained && !fresh_cache_retained {
-                let removed = crate::video_real_cleanup::cleanup(&work, &source_snapshot, source,
-                    &cache_key, source_digest.is_some())
-                    .map_err(|error| format!("video published; workspace retained at {}: {error}", work.display()))?;
-                if !removed { value["recovery_workspace"] = json!(text(&work)?); }
+                match crate::video_real_cleanup::cleanup(&work, &source_snapshot, source,
+                    &cache_key, source_digest.is_some()) {
+                    Ok(true) => {}
+                    Ok(false) => value["recovery_workspace"] = json!(text(&work)?),
+                    Err(error) => {
+                        value["recovery_workspace"] = json!(text(&work)?);
+                        let previous = value["warning"].as_str().unwrap_or("");
+                        let warning = format!("Video workspace cleanup failed; inspect {}: {error}", work.display());
+                        value["warning"] = json!(if previous.is_empty() {
+                            warning
+                        } else {
+                            format!("{previous}\n{warning}")
+                        });
+                    }
+                }
             } else if value["cache_path"].as_str().is_none() {
                 value["cache_path"] = json!(text(&work)?);
             }
@@ -277,7 +362,7 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     let mut options = output["options"].as_array().ok_or("video output options unavailable")?
         .iter().map(|v| v.as_str().map(str::to_owned).ok_or("invalid video output option"))
         .collect::<Result<Vec<_>, _>>()?;
-    options.extend(request.options.iter().cloned());
+    options.extend(request.output_options());
     let dimensions = target.map_or_else(|| format!("{}x", request.requested_scale),
         |(w, h)| format!("{w}x{h}"));
     let audio = artifacts["audio_path"].as_str().map(str::to_owned);

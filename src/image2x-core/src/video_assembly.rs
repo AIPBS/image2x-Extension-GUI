@@ -70,7 +70,7 @@ fn validate_clips(clips: &[String]) -> Result<(), String> {
     if clips.is_empty() {
         return Err("no video clips to assemble".into());
     }
-    let mut parent = None;
+    let mut parent: Option<PathBuf> = None;
     for (index, clip) in clips.iter().enumerate() {
         let path = video_media::canonical_file(clip)?;
         if path.file_name().and_then(|name| name.to_str()) != Some(format!("{index}.mp4").as_str())

@@ -244,7 +244,10 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
             if w < 1.0 || h < 1.0 || w > f64::from(u32::MAX) || h > f64::from(u32::MAX) {
                 return Err("invalid video output dimensions".into());
             }
-            Some((w as u32, h as u32))
+            let w = w as u32;
+            let h = h as u32;
+            Some((w.checked_add(w % 2).ok_or("video width overflow")?,
+                  h.checked_add(h % 2).ok_or("video height overflow")?))
         }
         (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
         _ => return Err("invalid custom video dimensions".into()),
@@ -292,13 +295,21 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
             .next().ok_or("scaled video frames are empty")?.map_err(|e| e.to_string())?.path();
         let frame = png::Decoder::new(std::io::BufReader::new(fs::File::open(frame_file).map_err(|e| e.to_string())?))
             .read_info().map_err(|e| format!("scaled video frame: {e}"))?;
+        let policy_size = match custom {
+            Some(size) => Some(size),
+            None if scaled.scale != requested => Some((
+                width.checked_mul(requested).ok_or("video width overflow")?,
+                height.checked_mul(requested).ok_or("video height overflow")?,
+            )),
+            None => None,
+        };
         let policy = crate::video_policy::run(&crate::video_policy::VideoPolicy::Output {
             width: i32::try_from(frame.info().width).map_err(|_| "video width is too large")?,
             height: i32::try_from(frame.info().height).map_err(|_| "video height is too large")?,
             fps: fps.clone(), interpolation_multiple: None, bitrate_kbps: job.bitrate_kbps,
             custom_resolution: custom.is_some(),
-            custom_width: custom.map(|size| i32::try_from(size.0).map_err(|_| "video width is too large")).transpose()?.unwrap_or(0),
-            custom_height: custom.map(|size| i32::try_from(size.1).map_err(|_| "video height is too large")).transpose()?.unwrap_or(0),
+            custom_width: policy_size.map(|size| i32::try_from(size.0).map_err(|_| "video width is too large")).transpose()?.unwrap_or(0),
+            custom_height: policy_size.map(|size| i32::try_from(size.1).map_err(|_| "video height is too large")).transpose()?.unwrap_or(0),
             overscaled: scaled.scale != requested,
             source_width: i32::try_from(width).map_err(|_| "video width is too large")?,
             source_height: i32::try_from(height).map_err(|_| "video height is too large")?,

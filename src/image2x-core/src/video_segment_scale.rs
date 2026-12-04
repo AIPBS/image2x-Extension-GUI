@@ -116,6 +116,9 @@ fn configuration(request: &Request, stages: &mut dyn Stages) -> Result<Option<Pa
         Ok(clips) => clips,
         Err(_) => return Ok(None),
     };
+    if !crate::video_segment_config::checkpoint_reusable(request, Path::new(clips))? {
+        return Ok(None);
+    }
     Ok(Some(PathBuf::from(clips)))
 }
 fn frames(directory: &Path, nested_scaled: Option<&Path>, allow_empty: bool) -> Result<Vec<OsString>, String> {

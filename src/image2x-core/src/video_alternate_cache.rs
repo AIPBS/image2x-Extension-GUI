@@ -57,24 +57,7 @@ fn reusable(root: &Path, original: &Request) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let state = match crate::video_orchestration::next(&crate::video_orchestration::SegmentRequest {
-        path: selected.config.path, duration: selected.duration, segment_duration: selected.segment_duration,
-    }) {
-        Ok(state) => state,
-        Err(error) if error.starts_with("video checkpoint read:") => return Err(error),
-        Err(_) => return Ok(false),
-    };
-    let last = state["last_clip"].as_i64().ok_or("invalid video checkpoint clip")?;
-    for number in 0..=last {
-        let clip = root.join("clips").join(format!("{number}.mp4"));
-        match fs::symlink_metadata(clip) {
-            Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => {}
-            Ok(_) => return Ok(false),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(format!("video checkpoint clip: {error}")),
-        }
-    }
-    Ok(true)
+    crate::video_segment_config::checkpoint_reusable(&selected, &root.join("clips"))
 }
 
 /// Select or exclusively reserve a persistent private cache. The identity must

@@ -91,14 +91,23 @@ impl Adapter<'_> {
             .next().ok_or("video frames are empty")?.map_err(|e| e.to_string())?.path();
         let image = png::Decoder::new(std::io::BufReader::new(fs::File::open(first).map_err(|e| e.to_string())?))
             .read_info().map_err(|e| format!("video frame: {e}"))?;
+        let overscaled = self.custom.is_none() && image.info().width != self.width.saturating_mul(self.requested);
+        let policy_size = match self.custom {
+            Some(size) => Some(size),
+            None if overscaled => Some((
+                self.width.checked_mul(self.requested).ok_or("video width overflow")?,
+                self.height.checked_mul(self.requested).ok_or("video height overflow")?,
+            )),
+            None => None,
+        };
         let policy = crate::video_policy::run(&crate::video_policy::VideoPolicy::Output {
             width: i32::try_from(image.info().width).map_err(|_| "video width is too large")?,
             height: i32::try_from(image.info().height).map_err(|_| "video height is too large")?,
             fps: self.fps.clone(), interpolation_multiple: None, bitrate_kbps: self.job.bitrate_kbps,
             custom_resolution: self.custom.is_some(),
-            custom_width: self.custom.map(|v| i32::try_from(v.0).map_err(|_| "video width is too large")).transpose()?.unwrap_or(0),
-            custom_height: self.custom.map(|v| i32::try_from(v.1).map_err(|_| "video height is too large")).transpose()?.unwrap_or(0),
-            overscaled: self.custom.is_none() && image.info().width != self.width.saturating_mul(self.requested),
+            custom_width: policy_size.map(|v| i32::try_from(v.0).map_err(|_| "video width is too large")).transpose()?.unwrap_or(0),
+            custom_height: policy_size.map(|v| i32::try_from(v.1).map_err(|_| "video height is too large")).transpose()?.unwrap_or(0),
+            overscaled,
             source_width: i32::try_from(self.width).map_err(|_| "video width is too large")?,
             source_height: i32::try_from(self.height).map_err(|_| "video height is too large")?,
             scale: i32::try_from(self.requested).map_err(|_| "video scale is too large")?,

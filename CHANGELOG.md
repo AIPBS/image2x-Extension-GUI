@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Correct video bitrate and fractional resolution handling, and validate resumable caches.
 - Preserve segmented video timing and report retained recovery caches.
 - Move Linux video upscaling workflows into the Rust backend.
 - Move Linux GIF and APNG processing workflows into the Rust backend.

@@ -66,7 +66,7 @@ impl VideoStages<'_> {
         let mut options = plan["options"].as_array().ok_or("video options unavailable")?.iter()
             .map(|v| v.as_str().map(str::to_owned).ok_or("invalid video option"))
             .collect::<Result<Vec<_>, _>>()?;
-        options.extend(request.options.iter().cloned());
+        options.extend(request.output_options());
         Ok(options)
     }
 }
@@ -373,11 +373,23 @@ fn run_inner(job: Job<'_>, plan: &Value, retained: &mut Vec<PathBuf>) -> Result<
     outcome["recovery_notice"] = serde_json::json!(stages.recovery_notice);
     let cache = config.parent().ok_or("video cache directory missing")?;
     let completed = matches!(outcome["status"].as_str(), Some("Finished" | "Finished, original file deleted"));
-    if !completed || stages.job.request.keep_cache || stages.retain_recovery
-        || !crate::video_real_reserve::cleanup_owned_cache(cache)
-            .map_err(|e| format!("video published; cache retained at {}: {e}", cache.display()))?
-    {
+    if !completed || stages.job.request.keep_cache || stages.retain_recovery {
         outcome["cache_path"] = serde_json::json!(text(cache)?);
+    } else {
+        match crate::video_real_reserve::cleanup_owned_cache(cache) {
+            Ok(true) => {}
+            Ok(false) => outcome["cache_path"] = serde_json::json!(text(cache)?),
+            Err(error) => {
+                outcome["cache_path"] = serde_json::json!(text(cache)?);
+                let previous = outcome["warning"].as_str().unwrap_or("");
+                let warning = format!("Video cache cleanup failed; inspect {}: {error}", cache.display());
+                outcome["warning"] = serde_json::json!(if previous.is_empty() {
+                    warning
+                } else {
+                    format!("{previous}\n{warning}")
+                });
+            }
+        }
     }
     Ok(outcome)
 }

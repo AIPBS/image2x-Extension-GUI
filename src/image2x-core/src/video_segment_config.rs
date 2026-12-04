@@ -2,6 +2,9 @@
 
 use crate::qt_ini::{IniMap, IniValue};
 use crate::video_progress::VideoConfig;
+use crate::video_segment_scale::Request;
+use std::fs;
+use std::path::Path;
 
 fn value<'a>(map: &'a IniMap, key: &str) -> Result<&'a str, String> {
     match map.get(key) {
@@ -39,4 +42,31 @@ pub(crate) fn matches(map: &IniMap, config: &VideoConfig) -> Result<bool, String
             && integer(map, "VideoConfiguration/CustRes_width")? == config.custom_width))
         && boolean(map, "VideoConfiguration/isVideoFrameInterpolationEnabled")? == config.interpolation
         && (!config.interpolation || integer(map, "VideoConfiguration/MultipleOfFPS")? == config.fps_multiple))
+}
+
+/// An invalid checkpoint is retained and can be replaced by an independent
+/// cache; actual read errors remain errors instead of being treated as misses.
+pub(crate) fn checkpoint_reusable(request: &Request, clips: &Path) -> Result<bool, String> {
+    let state = match crate::video_orchestration::next(&crate::video_orchestration::SegmentRequest {
+        path: request.config.path.clone(),
+        duration: request.duration,
+        segment_duration: request.segment_duration,
+    }) {
+        Ok(state) => state,
+        Err(error) if error.starts_with("video checkpoint read:") => return Err(error),
+        Err(_) => return Ok(false),
+    };
+    let last = state["last_clip"].as_i64().ok_or("invalid video checkpoint clip")?;
+    let start = state["start_time"].as_i64().ok_or("invalid video checkpoint start")?;
+    if start > 0 && last < 0 { return Ok(false); }
+    for number in 0..=last {
+        let clip = clips.join(format!("{number}.mp4"));
+        match fs::symlink_metadata(clip) {
+            Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("video checkpoint clip: {error}")),
+        }
+    }
+    Ok(true)
 }

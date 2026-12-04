@@ -6,6 +6,9 @@
 #include <QJsonArray>
 #include <QProcess>
 #include <QUuid>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 int MainWindow::Video_RealNCNN(int row)
 {
@@ -87,7 +90,15 @@ int MainWindow::Video_RealNCNN(int row)
     const QJsonObject settings{{"model", model}, {"gpu", gpu == "auto" ? QJsonValue() : QJsonValue(gpu)},
         {"tile", tile}, {"threads", QString("%1:%1:%1").arg(threads)}, {"tta", tta},
         {"gpu_on_demand", multi}, {"always_use_2x", always2}};
-    const QStringList options = QProcess::splitCommand(video_ReadSettings_OutputVid(source));
+    const QJsonObject outputSettings{
+        {"enabled", ui->groupBox_video_settings->isChecked()},
+        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_vid->text().trimmed()))},
+        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_audio->text().trimmed()))},
+        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
+        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_pixformat->text().trimmed()))},
+        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(
+            ui->lineEdit_ExCommand_output->text().trimmed()))}
+    };
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
     const bool videoSettings = ui->groupBox_video_settings->isChecked();
@@ -104,7 +115,7 @@ int MainWindow::Video_RealNCNN(int row)
         {"timeout_ms", timeout}, {"bitrate_kbps", videoSettings ? ui->spinBox_bitrate_vid->value() : 0},
         {"segment_enabled", ui->checkBox_ProcessVideoBySegment->isChecked()},
         {"segment_duration", ui->spinBox_SegmentDuration->value()},
-        {"options", QJsonArray::fromStringList(options)},
+        {"options", QJsonArray()}, {"output_settings", outputSettings},
         {"audio_denoise", ui->checkBox_AudioDenoise->isChecked() ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
         {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},
         {"conversion", QJsonObject{{"enabled", videoSettings}, {"ignore_frame_rate_mode", ui->checkBox_IgnoreFrameRateMode->isChecked()},
@@ -122,18 +133,36 @@ int MainWindow::Video_RealNCNN(int row)
     bool stopped = false, accepted = false;
     QString displayedStage;
     QString reportedStage;
-    int displayedTotal = 0;
+    int displayedTotal = -1;
+    bool showingProgress = false;
+    bool progressWarning = false;
     const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &stopped, &accepted,
-        [this, id, source, &displayedStage, &displayedTotal, &reportedStage] {
-            if (!ui->checkBox_ShowInterPro->isChecked()) return;
+        [this, id, source, &displayedStage, &displayedTotal, &reportedStage,
+         &showingProgress, &progressWarning] {
+            if (!ui->checkBox_ShowInterPro->isChecked() || waifu2x_STOP || QProcess_stop) return;
+            const QString pollId = QStringLiteral("video-progress-") + id;
             const QJsonObject poll = backendClient->runRequestBlocking({
-                {"type", "video_job_progress"}, {"id", "video-progress"}, {"target_id", id}}, 1000);
+                {"type", "video_job_progress"}, {"id", pollId}, {"target_id", id}}, 1000);
+            if (waifu2x_STOP || QProcess_stop) return;
+            if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
+                || poll.value("event").toString() != QStringLiteral("video_job_progress")) {
+                if (!progressWarning) {
+                    emit Send_TextBrowser_NewMessage(tr("Live video progress is temporarily unavailable."));
+                    progressWarning = true;
+                }
+                return;
+            }
+            progressWarning = false;
             const QJsonObject data = poll.value("data").toObject();
-            const int count = data.value("completed").toInt(-1);
-            const int total = data.value("total").toInt(-1);
-            if (!poll.value("ok").toBool() || poll.value("event").toString() != "video_job_progress"
-                || !data.value("active").toBool()) return;
+            if (!data.value("active").toBool()) return;
+            const QJsonValue completedValue = data.value("completed");
+            const QJsonValue totalValue = data.value("total");
+            if (!completedValue.isDouble() || !totalValue.isDouble()) return;
+            const double count = completedValue.toDouble(-1);
+            const double total = totalValue.toDouble(-1);
+            if (!std::isfinite(count) || !std::isfinite(total) || count < 0 || total < 0
+                || (total > 0 && count > total)) return;
             const QString activeStage = data.value("stage").toString();
             const QJsonValue videoCompleted = data.value("video_completed_seconds");
             const QJsonValue videoDuration = data.value("video_duration_seconds");
@@ -149,19 +178,34 @@ int MainWindow::Video_RealNCNN(int row)
                 reportedStage = reported;
                 emit Send_TextBrowser_NewMessage(tr("Video stage: ") + reported);
             }
-            if (count < 0 || total <= 0 || count > total) return;
+            const QString units = data.value("units").toString();
+            const bool countable = units == QStringLiteral("frames") || units == QStringLiteral("seconds");
             const QString stage = data.value("stage").toString()
                 + QStringLiteral(":") + data.value("pass").toVariant().toString()
-                + QStringLiteral(":") + data.value("units").toString();
-            if (displayedStage != stage || displayedTotal != total) {
-                if (!displayedStage.isEmpty()) ReportCurrentFileStop();
-                ReportCurrentFileStart(QFileInfo(source).fileName(), total);
+                + QStringLiteral(":") + units
+                + QStringLiteral(":") + data.value("attempt").toVariant().toString()
+                + QStringLiteral(":") + data.value("segment_start_seconds").toVariant().toString();
+            const double maxValue = double(std::numeric_limits<int>::max());
+            const int range = total > maxValue ? 10000 : int(total);
+            if (displayedStage != stage || (countable && (!showingProgress || displayedTotal != range))
+                || (!countable && showingProgress)) {
+                if (showingProgress) ReportCurrentFileStop();
+                showingProgress = countable;
+                if (showingProgress) {
+                    const QString label = total == 0 ? tr(" (total unknown)") : QString();
+                    ReportCurrentFileStart(QFileInfo(source).fileName() + label, range);
+                }
                 displayedStage = stage;
-                displayedTotal = total;
+                displayedTotal = range;
             }
-            ReportCurrentFileSet(count);
+            if (showingProgress) {
+                const int value = total > maxValue
+                    ? int(std::min(10000.0, count / total * 10000.0))
+                    : int(std::min(count, maxValue));
+                ReportCurrentFileSet(value);
+            }
         });
-    if (!displayedStage.isEmpty()) ReportCurrentFileStop();
+    if (showingProgress) ReportCurrentFileStop();
     const QJsonObject data = response.value("data").toObject();
     const QString audioWarning = data.value("audio_warning").toString();
     if (!audioWarning.isEmpty()) emit Send_TextBrowser_NewMessage(audioWarning);

@@ -354,7 +354,14 @@ int MainWindow::Anime4k_GIF(int rowNum)
     QString SplitFramesFolderPath = file_path+"/"+file_name+"_SplitFrames_W2xEX";//拆分后存储frame的文件夹
     Gif_splitGif(SourceFile_fullPath,SplitFramesFolderPath);
     //============================== 扫描获取文件名 ===============================
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+    QStringList Frame_fileName_list;
+    if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     if(Frame_fileName_list.isEmpty())//检查是否成功拆分gif
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Can't split GIF into frames.]"));
@@ -378,7 +385,7 @@ int MainWindow::Anime4k_GIF(int rowNum)
     //启动进度条
     emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,Frame_fileName_list.size());
     FileProgressWatch_isEnabled=true;
-    QFuture<void> FileProgressWatch_QFuture = QtConcurrent::run(this, &MainWindow::CurrentFileProgress_WatchFolderFileNum, ScaledFramesFolderPath);//启动waifu2x 主线程
+    QFuture<void> FileProgressWatch_QFuture = StartFileProgressWatch(ScaledFramesFolderPath);
     if(ui->checkBox_ShowInterPro->isChecked()==false)
     {
         FileProgressWatch_isEnabled=false;
@@ -461,11 +468,13 @@ int MainWindow::Anime4k_GIF(int rowNum)
         }
         if(Frame_failed)
         {
+            while (Sub_gif_ThreadNumRunning > 0) Delay_msec_sleep(500);
             FileProgressWatch_isEnabled=false;
             FileProgressWatch_QFuture.cancel();
+            emit Send_CurrentFileProgress_Stop();
+            Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
             emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            file_DelDir(SplitFramesFolderPath);
             emit Send_progressbar_Add();
             return 0;//如果启用stop位,则直接return
         }
@@ -478,12 +487,13 @@ int MainWindow::Anime4k_GIF(int rowNum)
     FileProgressWatch_QFuture.cancel();
     emit Send_CurrentFileProgress_Stop();
     //======================= 检查是否成功放大所有帧 ===========================
-    QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
-    if(Frame_fileName_list.size()!=Frame_fileName_list_scaled.size())
+    QStringList Frame_fileName_list_scaled;
+    bool framesListed = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled);
+    if(Frame_failed || !framesListed || Frame_fileName_list.size()!=Frame_fileName_list_scaled.size())
     {
+        Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        file_DelDir(SplitFramesFolderPath);
         emit Send_progressbar_Add();
         return 0;//如果启用stop位,则直接return
     }
@@ -507,7 +517,6 @@ int MainWindow::Anime4k_GIF(int rowNum)
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to assemble gif.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        file_DelDir(SplitFramesFolderPath);
         emit Send_progressbar_Add();
         return 0;//如果启用stop位,则直接return
     }
@@ -566,7 +575,15 @@ int MainWindow::Anime4k_GIF_scale(QMap<QString,QString> Sub_Thread_info,int *Sub
     QStringList OutPutFilesFullPathList;
     do
     {
-        QStringList InputFilesNameList = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+        QStringList InputFilesNameList;
+        if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &InputFilesNameList))
+        {
+            mutex_SubThreadNumRunning.lock();
+            *Frame_failed = true;
+            *Sub_gif_ThreadNumRunning = *Sub_gif_ThreadNumRunning-1;
+            mutex_SubThreadNumRunning.unlock();
+            return 0;
+        }
         for(int i=0; i<InputFilesNameList.size(); i++)
         {
             OutPutFilesFullPathList.append(ScaledFramesFolderPath+"/"+InputFilesNameList.at(i));
@@ -793,15 +810,29 @@ int MainWindow::Anime4k_Video(int rowNum)
             file_mkDir(SplitFramesFolderPath);
         }
         QFile::remove(AudioPath);
-        video_video2images(video_mp4_fullpath,SplitFramesFolderPath,AudioPath);
+        bool splitSucceeded = video_video2images(video_mp4_fullpath,SplitFramesFolderPath,AudioPath);
         if(waifu2x_STOP)
         {
             emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
             return 0;//如果启用stop位,则直接return
         }
+        if(!splitSucceeded)
+        {
+            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
     }
     //============================== 扫描获取文件名 ===============================
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+    QStringList Frame_fileName_list;
+    if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     if(!isCacheExists)
     {
         if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
@@ -827,9 +858,17 @@ int MainWindow::Anime4k_Video(int rowNum)
         }
     }
     //==========开始放大==========================
-    emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,(Frame_fileName_list.size()+file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size()));
+    QStringList scaledFramesForProgress;
+    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &scaledFramesForProgress))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    emit Send_CurrentFileProgress_Start(file_name+"."+file_ext,(Frame_fileName_list.size()+scaledFramesForProgress.size()));
     FileProgressWatch_isEnabled=true;
-    QFuture<void> FileProgressWatch_QFuture = QtConcurrent::run(this, &MainWindow::CurrentFileProgress_WatchFolderFileNum, ScaledFramesFolderPath);//启动waifu2x 主线程
+    QFuture<void> FileProgressWatch_QFuture = StartFileProgressWatch(ScaledFramesFolderPath);
     if(ui->checkBox_ShowInterPro->isChecked()==false)
     {
         FileProgressWatch_isEnabled=false;
@@ -911,8 +950,10 @@ int MainWindow::Anime4k_Video(int rowNum)
         }
         if(Frame_failed)
         {
+            while (Sub_video_ThreadNumRunning > 0) Delay_msec_sleep(500);
             FileProgressWatch_isEnabled=false;
             FileProgressWatch_QFuture.cancel();
+            emit Send_CurrentFileProgress_Stop();
             Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
             emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -928,8 +969,8 @@ int MainWindow::Anime4k_Video(int rowNum)
     FileProgressWatch_QFuture.cancel();
     emit Send_CurrentFileProgress_Stop();
     //================ 扫描放大后的帧文件数量,判断是否放大成功 =======================
-    QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
-    if(Frame_fileName_list_scaled.size()<Frame_fileName_list.size())
+    QStringList Frame_fileName_list_scaled;
+    if(Frame_failed || !file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled) || Frame_fileName_list_scaled.size()<Frame_fileName_list.size())
     {
         Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to scale all frames.]"));
@@ -1309,11 +1350,18 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
             {
                 file_mkDir(SplitFramesFolderPath);
             }
-            video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp);
+            bool splitSucceeded = video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp);
             if(waifu2x_STOP)
             {
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
                 return 0;//如果启用stop位,则直接return
+            }
+            if(!splitSucceeded)
+            {
+                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
             }
         }
         /*==========================
@@ -1322,7 +1370,14 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
         if(isScaleComplete==false)
         {
             //============================== 扫描获取文件名 ===============================
-            QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+            QStringList Frame_fileName_list;
+            if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list))
+            {
+                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            }
             if(isSplitComplete==false)
             {
                 if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
@@ -1353,8 +1408,16 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
                 }
             }
             //==========开始放大==========================
+            QStringList scaledFramesForProgress;
+            if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &scaledFramesForProgress))
+            {
+                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to list frames.]"));
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            }
             FileProgressWatch_isEnabled=true;
-            QFuture<void> FileProgressWatch_QFuture = QtConcurrent::run(this, &MainWindow::CurrentFileProgress_WatchFolderFileNum_Textbrower, SourceFile_fullPath,ScaledFramesFolderPath,Frame_fileName_list.size()+file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size());
+            QFuture<void> FileProgressWatch_QFuture = StartFileProgressWatch(ScaledFramesFolderPath, SourceFile_fullPath, Frame_fileName_list.size()+scaledFramesForProgress.size());
             if(ui->checkBox_ShowInterPro->isChecked()==false)
             {
                 FileProgressWatch_isEnabled=false;
@@ -1435,8 +1498,10 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
                 }
                 if(Frame_failed)
                 {
+                    while (Sub_video_ThreadNumRunning > 0) Delay_msec_sleep(500);
                     FileProgressWatch_isEnabled=false;
                     FileProgressWatch_QFuture.cancel();
+                    emit Send_CurrentFileProgress_Stop();
                     Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
                     emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
                     emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -1451,8 +1516,8 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
             FileProgressWatch_isEnabled=false;
             FileProgressWatch_QFuture.cancel();
             //================ 扫描放大后的帧文件数量,判断是否放大成功 =======================
-            QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
-            if(Frame_fileName_list_scaled.size()<Frame_fileName_list.size())
+            QStringList Frame_fileName_list_scaled;
+            if(Frame_failed || !file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled) || Frame_fileName_list_scaled.size()<Frame_fileName_list.size())
             {
                 Restore_SplitFramesFolderPath(SplitFramesFolderPath,GPU_SplitFramesFolderPath_List);
                 emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to scale all frames.]"));
@@ -1529,9 +1594,8 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
     {
         video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(ScaleRatio,10)+"x_"+denoiseLevel_inName_str+file_ext+".mp4";
     }
-    QFile::remove(video_mp4_scaled_fullpath);
-    video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
-    if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
+    if(!video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath)
+       || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
     {
         if(waifu2x_STOP)
         {
@@ -1599,7 +1663,15 @@ int MainWindow::Anime4k_Video_scale(QMap<QString,QString> Sub_Thread_info,int *S
     QStringList OutPutFilesFullPathList;
     do
     {
-        QStringList InputFilesNameList = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+        QStringList InputFilesNameList;
+        if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &InputFilesNameList))
+        {
+            mutex_SubThreadNumRunning.lock();
+            *Frame_failed = true;
+            *Sub_video_ThreadNumRunning = *Sub_video_ThreadNumRunning-1;
+            mutex_SubThreadNumRunning.unlock();
+            return 0;
+        }
         for(int i=0; i<InputFilesNameList.size(); i++)
         {
             OutPutFilesFullPathList.append(ScaledFramesFolderPath+"/"+InputFilesNameList.at(i));
@@ -2076,7 +2148,7 @@ bool MainWindow::APNG_Anime4k(QString splitFramesFolder,QString scaledFramesFold
     //启动进度条
     emit Send_CurrentFileProgress_Start(file_getBaseName(sourceFileFullPath)+"."+sourceFileFullPath.split(".").last(),framesFileName_qStrList.size());
     FileProgressWatch_isEnabled=true;
-    QFuture<void> FileProgressWatch_QFuture = QtConcurrent::run(this, &MainWindow::CurrentFileProgress_WatchFolderFileNum, scaledFramesFolder);//启动waifu2x 主线程
+    QFuture<void> FileProgressWatch_QFuture = StartFileProgressWatch(scaledFramesFolder);
     if(ui->checkBox_ShowInterPro->isChecked()==false)
     {
         FileProgressWatch_isEnabled=false;
@@ -2159,8 +2231,11 @@ bool MainWindow::APNG_Anime4k(QString splitFramesFolder,QString scaledFramesFold
         }
         if(Frame_failed)
         {
+            while (Sub_gif_ThreadNumRunning > 0) Delay_msec_sleep(500);
             FileProgressWatch_isEnabled=false;
             FileProgressWatch_QFuture.cancel();
+            emit Send_CurrentFileProgress_Stop();
+            Restore_SplitFramesFolderPath(splitFramesFolder,GPU_splitFramesFolder_List);
             emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+sourceFileFullPath+tr("]. Error: [Failed to scale frames.]"));
             return false;
         }
@@ -2173,9 +2248,10 @@ bool MainWindow::APNG_Anime4k(QString splitFramesFolder,QString scaledFramesFold
     FileProgressWatch_QFuture.cancel();
     emit Send_CurrentFileProgress_Stop();
     //======================= 检查是否成功放大所有帧 ===========================
-    QStringList framesFileName_qStrList_scaled = file_getFileNames_in_Folder_nofilter(scaledFramesFolder);
-    if(framesFileName_qStrList.size()!=framesFileName_qStrList_scaled.size())
+    QStringList framesFileName_qStrList_scaled;
+    if(Frame_failed || !file_getFileNames_in_Folder_nofilter(scaledFramesFolder, &framesFileName_qStrList_scaled) || framesFileName_qStrList.size()!=framesFileName_qStrList_scaled.size())
     {
+        Restore_SplitFramesFolderPath(splitFramesFolder,GPU_splitFramesFolder_List);
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+sourceFileFullPath+tr("]. Error: [Failed to scale frames.]"));
         return false;
     }
@@ -2197,7 +2273,15 @@ int MainWindow::Anime4k_APNG_scale(QMap<QString,QString> Sub_Thread_info,int *Su
     QStringList OutPutFilesFullPathList;
     do
     {
-        QStringList InputFilesNameList = file_getFileNames_in_Folder_nofilter(splitFramesFolder);
+        QStringList InputFilesNameList;
+        if(!file_getFileNames_in_Folder_nofilter(splitFramesFolder, &InputFilesNameList))
+        {
+            mutex_SubThreadNumRunning.lock();
+            *Frame_failed = true;
+            *Sub_gif_ThreadNumRunning = *Sub_gif_ThreadNumRunning-1;
+            mutex_SubThreadNumRunning.unlock();
+            return 0;
+        }
         for(int i=0; i<InputFilesNameList.size(); i++)
         {
             OutPutFilesFullPathList.append(scaledFramesFolder+"/"+InputFilesNameList.at(i));
@@ -2248,7 +2332,7 @@ int MainWindow::Anime4k_APNG_scale(QMap<QString,QString> Sub_Thread_info,int *Su
             break;
         }
     }
-    *Frame_failed= (!AllFinished);
+    if(!AllFinished) *Frame_failed=true;
     //========
     mutex_SubThreadNumRunning.lock();
     *Sub_gif_ThreadNumRunning=*Sub_gif_ThreadNumRunning-1;

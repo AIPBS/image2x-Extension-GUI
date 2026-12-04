@@ -618,7 +618,17 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     QString SplitFramesFolderPath = file_path+"/"+file_name+"_SplitFrames_W2xEX";//拆分后存储frame的文件夹
     Gif_splitGif(SourceFile_fullPath,SplitFramesFolderPath);
     //============================== 扫描获取文件名 ===============================
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+    QProcess *listingProcess = nullptr;
+    auto failListing = [&]() {
+        if(listingProcess) { listingProcess->close(); delete listingProcess; listingProcess = nullptr; }
+        emit Send_CurrentFileProgress_Stop();
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [")+SourceFile_fullPath+tr("]."));
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    };
+    QStringList Frame_fileName_list;
+    if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list)) return failListing();
     if(Frame_fileName_list.isEmpty())//检查是否成功拆分gif
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Can't split GIF into frames.]"));
@@ -674,6 +684,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     //读取配置讯息
     QString RealCUGAN_NCNN_Vulkan_Settings_str = RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value());
     QProcess *Waifu2x = new QProcess();
+    listingProcess = Waifu2x;
     QString program = resolveEnginePath(Current_Path, "realcugan-ncnn-vulkan", "realcugan-ncnn-vulkan");
     bool waifu2x_qprocess_failed = false;
     int DenoiseLevel_tmp = DenoiseLevel;
@@ -712,7 +723,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
                 }
                 if(ui->checkBox_ShowInterPro->isChecked())
                 {
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size());
+                    QStringList progressFrames;
+                    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &progressFrames)) return failListing();
+                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
                 }
             }
             //===============
@@ -726,7 +739,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
                 }
             }
             //========= 检测是否成功,是否需要重试 ============
-            if((NumOfSplitFrames == file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size())&&!waifu2x_qprocess_failed)
+            QStringList completedFrames;
+            if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &completedFrames)) return failListing();
+            if((NumOfSplitFrames == completedFrames.size())&&!waifu2x_qprocess_failed)
             {
                 break;
             }
@@ -745,18 +760,15 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         DenoiseLevel_tmp = -1;
         if(ScaleRatio_Current_tmp<ScaleRatio_Max)
         {
-            for(int x = 0; x < NumOfSplitFrames; x++)
-            {
-                QFile::remove(SplitFramesFolderPath+"/"+Frame_fileName_list.at(x));
-            }
-            file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true);
+            if (!file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true)) return failListing();
             file_mkDir(ScaledFramesFolderPath);
         }
         CountFinishedRounds++;
     }
     emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
     //======================= 检查是否成功放大所有帧 ===========================
-    QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
+    QStringList Frame_fileName_list_scaled;
+    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled)) return failListing();
     if(NumOfSplitFrames!=Frame_fileName_list_scaled.size())
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Failed to scale frames.]"));
@@ -775,7 +787,6 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to assemble gif.]"));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        file_DelDir(SplitFramesFolderPath);
         emit Send_progressbar_Add();
         return 0;//如果启用stop位,则直接return
     }
@@ -993,15 +1004,32 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
             file_mkDir(SplitFramesFolderPath);
         }
         QFile::remove(AudioPath);
-        video_video2images(video_mp4_fullpath,SplitFramesFolderPath,AudioPath);
-        if(waifu2x_STOP)
+        const bool splitSucceeded = video_video2images(video_mp4_fullpath,SplitFramesFolderPath,AudioPath);
+        if(waifu2x_STOP || QProcess_stop)
         {
             emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
             return 0;//如果启用stop位,则直接return
         }
+        if(!splitSucceeded)
+        {
+            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
     }
     //============================== 扫描获取文件名 ===============================
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+    QProcess *listingProcess = nullptr;
+    auto failListing = [&]() {
+        if(listingProcess) { listingProcess->close(); delete listingProcess; listingProcess = nullptr; }
+        emit Send_CurrentFileProgress_Stop();
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [")+SourceFile_fullPath+tr("]."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    };
+    QStringList Frame_fileName_list;
+    if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list)) return failListing();
     if(!isCacheExists)
     {
         if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
@@ -1075,7 +1103,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
         }
     }
     //初始化进度讯息
-    int NumOfSplitFrames = Frame_fileName_list.size()+file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size();
+    QStringList initiallyScaledFrames;
+    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &initiallyScaledFrames)) return failListing();
+    int NumOfSplitFrames = Frame_fileName_list.size()+initiallyScaledFrames.size();
     if(ui->checkBox_ShowInterPro->isChecked())
     {
         int NumOfRounds=0;
@@ -1088,6 +1118,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
     //读取配置讯息
     QString RealCUGAN_NCNN_Vulkan_Settings_str = RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_video_internal->value());
     QProcess *Waifu2x = new QProcess();
+    listingProcess = Waifu2x;
     QString program = resolveEnginePath(Current_Path, "realcugan-ncnn-vulkan", "realcugan-ncnn-vulkan");
     bool waifu2x_qprocess_failed = false;
     int DenoiseLevel_tmp = DenoiseLevel;
@@ -1108,11 +1139,14 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
             {
                 if(waifu2x_STOP)
                 {
-                    QStringList FinfishedFileList_FileNames = WaitForEngineIO_NcnnVulkan(ScaledFramesFolderPath);
+                    QStringList FinfishedFileList_FileNames;
+                    bool finishedFilesListed = WaitForEngineIO_NcnnVulkan(ScaledFramesFolderPath, &FinfishedFileList_FileNames);
                     Waifu2x->close();
                     //============
                     QString file_name_tmp;
-                    QStringList FileNames_ScaledFramesFolderPath = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
+                    QStringList FileNames_ScaledFramesFolderPath;
+                    bool scaledFilesListed = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &FileNames_ScaledFramesFolderPath);
+                    if(finishedFilesListed && scaledFilesListed)
                     for(int i=0; i<FileNames_ScaledFramesFolderPath.size(); i++)
                     {
                         file_name_tmp = FileNames_ScaledFramesFolderPath.at(i);
@@ -1142,7 +1176,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
                 }
                 if(ui->checkBox_ShowInterPro->isChecked())
                 {
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size());
+                    QStringList progressFrames;
+                    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &progressFrames)) return failListing();
+                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
                 }
             }
             //===============
@@ -1156,7 +1192,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
                 }
             }
             //========= 检测是否成功,是否需要重试 ============
-            if((NumOfSplitFrames == file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size())&&!waifu2x_qprocess_failed)
+            QStringList completedFrames;
+            if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &completedFrames)) return failListing();
+            if((NumOfSplitFrames == completedFrames.size())&&!waifu2x_qprocess_failed)
             {
                 break;
             }
@@ -1175,19 +1213,17 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video(int rowNum)
         DenoiseLevel_tmp = -1;
         if(ScaleRatio_Current_tmp<ScaleRatio_Max)
         {
-            QStringList SplitFolderList = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
-            for(int x = 0; x < SplitFolderList.size(); x++)
-            {
-                QFile::remove(SplitFramesFolderPath+"/"+SplitFolderList.at(x));
-            }
-            file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true);
+            QStringList SplitFolderList;
+            if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &SplitFolderList)) return failListing();
+            if (!file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true)) return failListing();
             file_mkDir(ScaledFramesFolderPath);
         }
         CountFinishedRounds++;
     }
     emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
     //================ 扫描放大后的帧文件数量,判断是否放大成功 =======================
-    QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
+    QStringList Frame_fileName_list_scaled;
+    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled)) return failListing();
     if(Frame_fileName_list_scaled.size()<NumOfSplitFrames)
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to scale all frames.]"));
@@ -1556,10 +1592,19 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
             {
                 file_mkDir(SplitFramesFolderPath);
             }
-            video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp);
-            if(waifu2x_STOP)
+            const bool splitSucceeded = video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp);
+            if(waifu2x_STOP || QProcess_stop)
             {
+                emit Send_CurrentFileProgress_Stop();
                 emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+                return 0;
+            }
+            if(!splitSucceeded)
+            {
+                emit Send_CurrentFileProgress_Stop();
+                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
                 return 0;
             }
         }
@@ -1569,7 +1614,17 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         if(isScaleComplete==false)
         {
             //============================== 扫描获取文件名 ===============================
-            QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+            QProcess *listingProcess = nullptr;
+            auto failListing = [&]() {
+                if(listingProcess) { listingProcess->close(); delete listingProcess; listingProcess = nullptr; }
+                emit Send_CurrentFileProgress_Stop();
+                emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [")+SourceFile_fullPath+tr("]."));
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            };
+            QStringList Frame_fileName_list;
+            if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list)) return failListing();
             if(isSplitComplete==false)
             {
                 if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
@@ -1595,6 +1650,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
             //读取配置讯息
             QString RealCUGAN_NCNN_Vulkan_Settings_str = RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_video_internal->value());
             QProcess *Waifu2x = new QProcess();
+            listingProcess = Waifu2x;
             QString program = resolveEnginePath(Current_Path, "realcugan-ncnn-vulkan", "realcugan-ncnn-vulkan");
             bool waifu2x_qprocess_failed = false;
             int DenoiseLevel_tmp = DenoiseLevel;
@@ -1615,11 +1671,14 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
                     {
                         if(waifu2x_STOP)
                         {
-                            QStringList FinfishedFileList_FileNames = WaitForEngineIO_NcnnVulkan(ScaledFramesFolderPath);
+                            QStringList FinfishedFileList_FileNames;
+                            bool finishedFilesListed = WaitForEngineIO_NcnnVulkan(ScaledFramesFolderPath, &FinfishedFileList_FileNames);
                             Waifu2x->close();
                             //============
                             QString file_name_tmp;
-                            QStringList FileNames_ScaledFramesFolderPath = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
+                            QStringList FileNames_ScaledFramesFolderPath;
+                            bool scaledFilesListed = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &FileNames_ScaledFramesFolderPath);
+                            if(finishedFilesListed && scaledFilesListed)
                             for(int i=0; i<FileNames_ScaledFramesFolderPath.size(); i++)
                             {
                                 file_name_tmp = FileNames_ScaledFramesFolderPath.at(i);
@@ -1646,7 +1705,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
                         }
                         if(ui->checkBox_ShowInterPro->isChecked())
                         {
-                            emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size());
+                            QStringList progressFrames;
+                            if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &progressFrames)) return failListing();
+                            emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
                         }
                     }
                     //===============
@@ -1660,7 +1721,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
                         }
                     }
                     //========= 检测是否成功,是否需要重试 ============
-                    if((NumOfSplitFrames == file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size())&&!waifu2x_qprocess_failed)
+                    QStringList completedFrames;
+                    if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &completedFrames)) return failListing();
+                    if((NumOfSplitFrames == completedFrames.size())&&!waifu2x_qprocess_failed)
                     {
                         break;
                     }
@@ -1679,18 +1742,16 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
                 DenoiseLevel_tmp = -1;
                 if(ScaleRatio_Current_tmp<ScaleRatio_Max)
                 {
-                    QStringList SplitFolderList = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
-                    for(int x = 0; x < SplitFolderList.size(); x++)
-                    {
-                        QFile::remove(SplitFramesFolderPath+"/"+SplitFolderList.at(x));
-                    }
-                    file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true);
+                    QStringList SplitFolderList;
+                    if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &SplitFolderList)) return failListing();
+                    if (!file_MoveFiles_Folder_NcnnVulkanFolderProcess(ScaledFramesFolderPath, SplitFramesFolderPath, true)) return failListing();
                     file_mkDir(ScaledFramesFolderPath);
                 }
                 CountFinishedRounds++;
             }
             //======================= 检查是否成功放大所有帧 ===========================
-            QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
+            QStringList Frame_fileName_list_scaled;
+            if(!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled)) return failListing();
             if(Frame_fileName_list_scaled.size()<NumOfSplitFrames)
             {
                 emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to scale all frames.]"));
@@ -1759,9 +1820,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     {
         video_mp4_scaled_fullpath = file_path+"/"+file_name+"_waifu2x_"+QString::number(ScaleRatio,10)+"x_"+QString::number(DenoiseLevel,10)+"n"+"_"+file_ext+".mp4";
     }
-    QFile::remove(video_mp4_scaled_fullpath);
-    video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
-    if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
+    if(!video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath)
+       || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
     {
         if(waifu2x_STOP)
         {
@@ -2413,6 +2473,13 @@ QString MainWindow::RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum)
 */
 bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString scaledFramesFolder,QString sourceFileFullPath,QStringList framesFileName_qStrList,QString resultFileFullPath)
 {
+    QProcess *listingProcess = nullptr;
+    auto failListing = [&]() {
+        if(listingProcess) { listingProcess->close(); delete listingProcess; listingProcess = nullptr; }
+        emit Send_CurrentFileProgress_Stop();
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames while processing [")+sourceFileFullPath+tr("]."));
+        return false;
+    };
     file_DelDir(scaledFramesFolder);
     file_mkDir(scaledFramesFolder);
     //============================================================
@@ -2442,6 +2509,7 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
     }
     QString RealCUGAN_NCNN_Vulkan_Settings_str = RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value());
     QProcess *Waifu2x = new QProcess();
+    listingProcess = Waifu2x;
     QString program = resolveEnginePath(Current_Path, "realcugan-ncnn-vulkan", "realcugan-ncnn-vulkan");
     Waifu2x->setWorkingDirectory(
         resolveEngineDirectory(Current_Path, "realcugan-ncnn-vulkan"));
@@ -2478,7 +2546,9 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
                 }
                 if(ui->checkBox_ShowInterPro->isChecked())
                 {
-                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+file_getFileNames_in_Folder_nofilter(scaledFramesFolder).size());
+                    QStringList progressFrames;
+                    if(!file_getFileNames_in_Folder_nofilter(scaledFramesFolder, &progressFrames)) return failListing();
+                    emit Send_CurrentFileProgress_progressbar_SetFinishedValue((NumOfSplitFrames*CountFinishedRounds)+progressFrames.size());
                 }
             }
             if(waifu2x_qprocess_failed==false)
@@ -2490,7 +2560,9 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
                     waifu2x_qprocess_failed = true;
                 }
             }
-            if((NumOfSplitFrames == file_getFileNames_in_Folder_nofilter(scaledFramesFolder).size())&&!waifu2x_qprocess_failed)
+            QStringList completedFrames;
+            if(!file_getFileNames_in_Folder_nofilter(scaledFramesFolder, &completedFrames)) return failListing();
+            if((NumOfSplitFrames == completedFrames.size())&&!waifu2x_qprocess_failed)
             {
                 break;
             }
@@ -2506,17 +2578,14 @@ bool MainWindow::APNG_RealCUGAN_NCNNVulkan(QString splitFramesFolder,QString sca
         DenoiseLevel_tmp = -1;
         if(ScaleRatio_Current_tmp<ScaleRatio_Max)
         {
-            for(int x = 0; x < NumOfSplitFrames; x++)
-            {
-                QFile::remove(splitFramesFolder+"/"+framesFileName_qStrList.at(x));
-            }
-            file_MoveFiles_Folder_NcnnVulkanFolderProcess(scaledFramesFolder, splitFramesFolder, true);
+            if (!file_MoveFiles_Folder_NcnnVulkanFolderProcess(scaledFramesFolder, splitFramesFolder, true)) return failListing();
             file_mkDir(scaledFramesFolder);
         }
         CountFinishedRounds++;
     }
     emit Send_CurrentFileProgress_Stop();
-    QStringList framesFileName_qStrList_scaled = file_getFileNames_in_Folder_nofilter(scaledFramesFolder);
+    QStringList framesFileName_qStrList_scaled;
+    if(!file_getFileNames_in_Folder_nofilter(scaledFramesFolder, &framesFileName_qStrList_scaled)) return failListing();
     if(NumOfSplitFrames!=framesFileName_qStrList_scaled.size())
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+sourceFileFullPath+tr("]. Error: [Failed to scale frames.]"));

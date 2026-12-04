@@ -50,7 +50,7 @@
 /*
 视频补帧 (IFRNet)
 */
-bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath)
+std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath)
 {
 #ifdef PLATFORM_LINUX
     if (QThread::currentThread() == qApp->thread())
@@ -89,10 +89,15 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
     }
 #endif
     //==== 检查是否需要启用uhd模式 (IFRNet不直接支持UHD参数，但检查大分辨率输入) ====
+    QStringList SourceImagesNames;
+    if (!file_getFileNames_in_Folder_nofilter(SourcePath, &SourceImagesNames))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath);
+        return std::nullopt;
+    }
     bool isUhdInput=false;
     if(ui->checkBox_UHD_VFI->isChecked()==false)
     {
-        QStringList SourceImagesNames = file_getFileNames_in_Folder_nofilter(SourcePath);
         QString ImgName_tmp;
         QMap<QString,int> res_map;
         int original_height;
@@ -130,7 +135,7 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
     }
     if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================
-    int FileNum_MAX = file_getFileNames_in_Folder_nofilter(SourcePath).size() * ui->spinBox_MultipleOfFPS_VFI->value();
+    int FileNum_MAX = SourceImagesNames.size() * ui->spinBox_MultipleOfFPS_VFI->value();
     int FileNum_New = 0;
     int FileNum_Old = 0;
     //========
@@ -153,7 +158,7 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
         QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)),
         MultiFPS_MAX, retryCount, ui->checkBox_ShowInterPro->isChecked()};
     const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
-        file_getFileNames_in_Folder_nofilter(SourcePath).size(), FileNum_MAX, isUhdInput);
+        SourceImagesNames.size(), FileNum_MAX, isUhdInput);
     const int MultiFPS_Init = initialPlan.value("initial_multiplier").toInt();
     if (MultiFPS_Init <= 0) {
         emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
@@ -191,12 +196,19 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
         {
             OutputPath_Curr = OutputPath+"_"+QString::number(MultiFPS_curr);
         }
+        QStringList roundSourceFrames;
+        if (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &roundSourceFrames))
+        {
+            if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+            emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath_Curr);
+            return std::nullopt;
+        }
         file_DelDir(OutputPath_Curr);
         file_mkDir(OutputPath_Curr);
         //=======
 #ifdef PLATFORM_LINUX
         const QJsonObject plan = FrameRequest::plan(backendClient, frameSettings, SourcePath_Curr, OutputPath_Curr,
-            file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size(), FileNum_MAX, isUhdInput);
+            roundSourceFrames.size(), FileNum_MAX, isUhdInput);
         const int expectedFrames = plan.value("expected_frames").toInt();
         if (expectedFrames <= 0) {
             emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
@@ -212,6 +224,7 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
             // request per FPS round leaves Qt responsible for progress.
             const QString requestId = FrameRequest::newId();
             std::atomic_bool stopRequested{false};
+            bool listingFailed = false;
             std::future<BackendProcessResult> future = std::async(std::launch::async,
                 [this, engine, model, SourcePath_Curr, OutputPath_Curr, arguments, expectedFrames,
                  retryCount, requestId, &stopRequested] {
@@ -225,9 +238,18 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
                     if (!backendClient->cancelFramesBlocking(requestId))
                         emit Send_TextBrowser_NewMessage(tr("IFRNet cancellation was not acknowledged; waiting for bounded cleanup."));
                 }
-                if (ui->checkBox_ShowInterPro->isChecked())
+                if (!listingFailed && ui->checkBox_ShowInterPro->isChecked())
                 {
-                    FileNum_New = file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size();
+                    QStringList listedFrames;
+                    if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &listedFrames))
+                    {
+                        listingFailed = true;
+                        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + OutputPath_Curr);
+                        if (!stopRequested.exchange(true) && !backendClient->cancelFramesBlocking(requestId))
+                            emit Send_TextBrowser_NewMessage(tr("IFRNet cancellation was not acknowledged; waiting for bounded cleanup."));
+                        continue;
+                    }
+                    FileNum_New = listedFrames.size();
                     if (FileNum_New != FileNum_Old)
                     {
                         if (is_progressBar_CurrentFile_available)
@@ -241,6 +263,11 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
                 }
             }
             const BackendProcessResult result = future.get();
+            if (listingFailed)
+            {
+                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                return std::nullopt;
+            }
             isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded();
             if (!isThisRoundSucceed)
             {
@@ -297,7 +324,15 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
                 //=========
                 if(ui->checkBox_ShowInterPro->isChecked())
                 {
-                    FileNum_New = file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size();
+                    QStringList listedFrames;
+                    if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &listedFrames))
+                    {
+                        FrameInterpolation_QProcess.close();
+                        if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + OutputPath_Curr);
+                        return std::nullopt;
+                    }
+                    FileNum_New = listedFrames.size();
                     if(FileNum_New!=FileNum_Old)
                     {
                         if(is_progressBar_CurrentFile_available==false)
@@ -323,7 +358,17 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
                 }
             }
             //========= 检测是否成功,是否需要重试 ============
-            if(FrameInterpolation_QProcess_failed==false && (file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size() * MultiFPS_Init == file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size()))
+            QStringList sourceFrames, outputFrames;
+            if (!FrameInterpolation_QProcess_failed &&
+                (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &sourceFrames) ||
+                 !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)))
+            {
+                FrameInterpolation_QProcess.close();
+                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                emit Send_TextBrowser_NewMessage(tr("Unable to list frames while interpolating: ") + SourcePath_Curr);
+                return std::nullopt;
+            }
+            if(FrameInterpolation_QProcess_failed==false && (sourceFrames.size() * MultiFPS_Init == outputFrames.size()))
             {
                 isThisRoundSucceed = true;
                 break;

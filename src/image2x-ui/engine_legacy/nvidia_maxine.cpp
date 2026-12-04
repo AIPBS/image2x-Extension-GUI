@@ -458,10 +458,16 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
     file_DelDir(SplitFramesFolderPath);
     file_mkDir(SplitFramesFolderPath);
     QFile::remove(AudioPath);
-    video_video2images(video_mp4_fullpath, SplitFramesFolderPath, AudioPath);
+    if (!video_video2images(video_mp4_fullpath, SplitFramesFolderPath, AudioPath))
+    {
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
 
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
-    if (Frame_fileName_list.isEmpty())
+    QStringList Frame_fileName_list;
+    if (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list)
+        || Frame_fileName_list.isEmpty())
     {
         emit Send_TextBrowser_NewMessage(
             tr("Error occured when processing [") + SourceFile_fullPath
@@ -537,8 +543,17 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
         delete maxineProc;
 
         // Check success
-        if (!processFailed
-            && NumOfSplitFrames == file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath).size())
+        QStringList scaledFrames;
+        if (!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &scaledFrames))
+        {
+            emit Send_TextBrowser_NewMessage(
+                tr("Error occured when processing [") + SourceFile_fullPath
+                + tr("]. Error: [Unable to list processed frames.]"));
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
+        if (!processFailed && NumOfSplitFrames == scaledFrames.size())
         {
             break;
         }
@@ -554,8 +569,9 @@ int MainWindow::NvidiaMaxine_Video(int rowNum)
     }
 
     // Check if all frames were processed
-    QStringList Frame_fileName_list_scaled = file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath);
-    if (Frame_fileName_list_scaled.size() < NumOfSplitFrames)
+    QStringList Frame_fileName_list_scaled;
+    if (!file_getFileNames_in_Folder_nofilter(ScaledFramesFolderPath, &Frame_fileName_list_scaled)
+        || Frame_fileName_list_scaled.size() < NumOfSplitFrames)
     {
         emit Send_TextBrowser_NewMessage(
             tr("Error occured when processing [") + SourceFile_fullPath

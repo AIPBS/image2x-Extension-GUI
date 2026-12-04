@@ -62,9 +62,9 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QString scaleLabel = resolution.status == ResolutionLookup::Status::Found
-        ? resolution.record.value("width") + "x" + resolution.record.value("height")
-        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
+        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID_srmd->currentText();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
@@ -87,7 +87,9 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
         {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_label", scaleLabel},
+        {"check_alpha", !ReProcess_MissingAlphaChannel},
+        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
+        {"custom_label", customLabel},
         {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,

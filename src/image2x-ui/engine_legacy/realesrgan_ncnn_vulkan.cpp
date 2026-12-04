@@ -61,28 +61,29 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     const QJsonValue custom = hasCustom
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QString label = QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
-    const bool anime = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
     const bool multiGpu = ui->checkBox_TTA_RealESRGAN->isChecked();
-    const QString gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
     const QString id = QStringLiteral("realesrgan-image-%1")
         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject job{
         {"type", "realesrgan_full_job"}, {"id", id}, {"original", original},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
-        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"alpha", ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", custom},
-        {"denoise", ui->spinBox_DenoiseLevel_image->value()}, {"anime", anime},
-        {"model_index", anime ? ui->comboBox_Model_2D_RealESRGAN->currentIndex()
-                              : ui->comboBox_Model_3D_RealESRGAN->currentIndex()},
-        {"tta", multiGpu}, {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"denoise", ui->spinBox_DenoiseLevel_image->value()},
+        {"style_index", ui->comboBox_ImageStyle_RealESRGAN->currentIndex()},
+        {"anime_model_index", ui->comboBox_Model_2D_RealESRGAN->currentIndex()},
+        {"photo_model_index", ui->comboBox_Model_3D_RealESRGAN->currentIndex()},
+        {"tta", multiGpu}, {"gpu", ui->comboBox_GPUID_RealESRGAN->currentText()},
         {"tile", ui->spinBox_TileSize_RealESRGAN->value()},
-        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1}, {"timeout_ms", 120000},
+        {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
+        {"timeout_ms", 120000},
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"reprocessing", ReProcess_MissingAlphaChannel},
-        {"scale_label", hasCustom ? QJsonValue(QJsonValue::Null) : QJsonValue(label)}
+        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
+        {"custom_label", hasCustom ? QJsonValue(QJsonArray{
+            resolution.record.value("width"), resolution.record.value("height")}) : QJsonValue(QJsonValue::Null)}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {

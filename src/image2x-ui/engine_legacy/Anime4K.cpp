@@ -53,23 +53,21 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     const int width = custom ? resolution.record["width"].toInt() : 0;
     const int height = custom ? resolution.record["height"].toInt() : 0;
     const int denoise = ui->spinBox_DenoiseLevel_image->value();
-    auto filterMask = [](bool a, bool b, bool c, bool d, bool e, bool f, bool g) {
-        return int(a) | (int(b) << 1) | (int(c) << 2) | (int(d) << 3)
-            | (int(e) << 4) | (int(f) << 5) | (int(g) << 6);
-    };
-    const int pre = filterMask(ui->checkBox_MedianBlur_Pre_Anime4k->isChecked(),
+    const QJsonArray pre{
+        ui->checkBox_MedianBlur_Pre_Anime4k->isChecked(),
         ui->checkBox_MeanBlur_Pre_Anime4k->isChecked(), ui->checkBox_CASSharping_Pre_Anime4k->isChecked(),
         ui->checkBox_GaussianBlurWeak_Pre_Anime4k->isChecked(), ui->checkBox_GaussianBlur_Pre_Anime4k->isChecked(),
-        ui->checkBox_BilateralFilter_Pre_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Pre_Anime4k->isChecked());
-    const int post = filterMask(ui->checkBox_MedianBlur_Post_Anime4k->isChecked(),
+        ui->checkBox_BilateralFilter_Pre_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Pre_Anime4k->isChecked()};
+    const QJsonArray post{
+        ui->checkBox_MedianBlur_Post_Anime4k->isChecked(),
         ui->checkBox_MeanBlur_Post_Anime4k->isChecked(), ui->checkBox_CASSharping_Post_Anime4k->isChecked(),
         ui->checkBox_GaussianBlurWeak_Post_Anime4k->isChecked(), ui->checkBox_GaussianBlur_Post_Anime4k->isChecked(),
-        ui->checkBox_BilateralFilter_Post_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Post_Anime4k->isChecked());
+        ui->checkBox_BilateralFilter_Post_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Post_Anime4k->isChecked()};
     const bool gpuMode = ui->checkBox_GPUMode_Anime4K->isChecked();
     const bool allocateGpu = gpuMode && ui->checkBox_SpecifyGPU_Anime4k->isChecked();
     const QJsonObject settings{
         {"fast_mode", ui->checkBox_FastMode_Anime4K->isChecked()}, {"gpu_mode", gpuMode},
-        {"gpgpu_model", ui->comboBox_GPGPUModel_A4k->currentText().toLower().trimmed()},
+        {"gpgpu_model", ui->comboBox_GPGPUModel_A4k->currentText()},
         {"opencl_parallel_io", ui->checkBox_OpenCLParallelIO_A4k->isChecked()},
         {"opencl_command_queues", ui->spinBox_OpenCLCommandQueues_A4k->value()},
         {"acnet", ui->checkBox_ACNet_Anime4K->isChecked()}, {"hdn_mode", ui->checkBox_HDNMode_Anime4k->isChecked()},
@@ -77,13 +75,11 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"push_color_count", ui->spinBox_PushColorCount_Anime4K->value()},
         {"push_color_strength", ui->doubleSpinBox_PushColorStrength_Anime4K->value()},
         {"push_gradient_strength", ui->doubleSpinBox_PushGradientStrength_Anime4K->value()},
-        {"pre_processing_filters", ui->checkBox_EnablePreProcessing_Anime4k->isChecked() ? QJsonValue(pre) : QJsonValue(QJsonValue::Null)},
-        {"post_processing_filters", ui->checkBox_EnablePostProcessing_Anime4k->isChecked() ? QJsonValue(post) : QJsonValue(QJsonValue::Null)},
+        {"pre_processing_filters", QJsonValue(QJsonValue::Null)},
+        {"post_processing_filters", QJsonValue(QJsonValue::Null)},
         {"gpu", QJsonValue(QJsonValue::Null)}};
     const int retries = int(qBound<qint64>(0, qint64(ui->spinBox_retry->value()) + ForceRetryCount - 1,
                                           std::numeric_limits<int>::max()));
-    const QString label = custom ? QString::number(width) + "x" + QString::number(height)
-                                 : QString("%1x").arg(requestedScale);
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
@@ -93,7 +89,9 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"denoise", denoise}, {"settings", settings}, {"allocate_gpu", allocateGpu}, {"timeout_ms", 120000}, {"retry_count", retries},
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_label", label}}, 2147483647,
+        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_text", QString("%1").arg(requestedScale)},
+        {"pre_filter_enabled", ui->checkBox_EnablePreProcessing_Anime4k->isChecked()}, {"pre_filter_flags", pre},
+        {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}}, 2147483647,
         [this, allocateGpu, allocations = QMap<qint64, QJsonArray>(),
          selectedPasses = QList<QJsonArray>(), activeCycle = quint64(0), pass = 0]
         (const QString &jobId, quint64 cycle) mutable {
@@ -159,10 +157,6 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     if (result.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
     const QString finalPath = result.value("output_path").toString();
-    if (finalPath.isEmpty() || !QFile::exists(finalPath)) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
     FinishStillImageOutcome(rowNum, original, finalPath);
     return 0;
 #else

@@ -1604,6 +1604,22 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     //========
 #ifdef PLATFORM_LINUX
     ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
+    if (ui->comboBox_Engine_Image->currentIndex() == 2) {
+        const QString requestId = QStringLiteral("srmd-retry-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QJsonObject result = backendClient->runRequestBlocking({
+            {"type", "srmd_force_retry"}, {"id", requestId}}, 3000);
+        ui->pushButton_ForceRetry->setEnabled(1);
+        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
+            || result.value("event").toString() != QStringLiteral("srmd_force_retry")
+            || !result.value("data").toObject().value("jobs").isDouble()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the SRMD force retry: ")
+                + result.value("data").toObject().value("message").toString());
+            return;
+        }
+        emit Send_TextBrowser_NewMessage(tr("Force retry."));
+        return;
+    }
     if (ui->comboBox_Engine_Image->currentIndex() == 0) {
         const QString requestId = QStringLiteral("waifu-retry-%1")
             .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -1614,6 +1630,41 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
             || result.value("event").toString() != QStringLiteral("waifu_force_retry")
             || !result.value("data").toObject().value("jobs").isDouble()) {
             emit Send_TextBrowser_NewMessage(tr("Unable to confirm the Waifu force retry: ")
+                + result.value("data").toObject().value("message").toString());
+            return;
+        }
+        emit Send_TextBrowser_NewMessage(tr("Force retry."));
+        return;
+    }
+    if (ui->comboBox_Engine_Image->currentIndex() == 5
+        || ui->comboBox_Engine_Image->currentIndex() == 8) {
+        const QString engine = ui->comboBox_Engine_Image->currentIndex() == 5
+            ? QStringLiteral("realsr-ncnn-vulkan") : QStringLiteral("realcugan-ncnn-vulkan");
+        const QString requestId = QStringLiteral("real-retry-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QJsonObject result = backendClient->runRequestBlocking({
+            {"type", "real_image_force_retry"}, {"id", requestId}, {"engine", engine}}, 3000);
+        ui->pushButton_ForceRetry->setEnabled(1);
+        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
+            || result.value("event").toString() != QStringLiteral("real_image_force_retry")
+            || !result.value("data").toObject().value("jobs").isDouble()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the image force retry: ")
+                + result.value("data").toObject().value("message").toString());
+            return;
+        }
+        emit Send_TextBrowser_NewMessage(tr("Force retry."));
+        return;
+    }
+    if (ui->comboBox_Engine_Image->currentIndex() == 7) {
+        const QString requestId = QStringLiteral("realesrgan-retry-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const QJsonObject result = backendClient->runRequestBlocking({
+            {"type", "realesrgan_force_retry"}, {"id", requestId}}, 3000);
+        ui->pushButton_ForceRetry->setEnabled(1);
+        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
+            || result.value("event").toString() != QStringLiteral("realesrgan_force_retry")
+            || !result.value("data").toObject().value("jobs").isDouble()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the Real-ESRGAN force retry: ")
                 + result.value("data").toObject().value("message").toString());
             return;
         }

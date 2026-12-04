@@ -24,6 +24,7 @@
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 #include <QJsonArray>
+#include <QMutexLocker>
 #include <QTemporaryDir>
 #include <QUuid>
 
@@ -97,8 +98,9 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
         {"custom_label", customLabel}, {"source_has_alpha", sourceAlpha}
     };
+    QString gpuSelectionError;
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
+        [this, multiGpu, &gpuSelectionError, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
             if (!multiGpu) return;
             const QJsonObject polled = backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_poll"}, {"id", "real-gpu-poll"}, {"target_id", jobId}}, 1000);
@@ -112,7 +114,42 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
                 || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
                 || double(qint64(generation)) != generation) return;
             const qint64 key = qint64(generation);
-            if (!allocations.contains(key)) allocations.insert(key, RealsrNcnnVulkan_MultiGPU());
+            if (!allocations.contains(key)) {
+                // Serialize the bounded selection request with other users of this cursor.
+                QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+                QJsonArray devices;
+                for (const auto &device : GPUIDs_List_MultiGPU_RealsrNcnnVulkan) {
+                    devices.append(QJsonObject{{"id", device.value("ID")},
+                        {"tile", device.value("TileSize")},
+                        {"enabled", device.value("isEnabled") == QStringLiteral("true")}});
+                }
+                const QString selectId = QStringLiteral("realsr-select-%1")
+                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+                const QJsonObject response = backendClient->runRequestBlocking({
+                    {"type", "realesrgan_gpu_selection"}, {"id", selectId},
+                    {"gpus", devices}, {"cursor", GPU_ID_RealsrNcnnVulkan_MultiGPU}
+                }, 1000);
+                const QJsonObject selected = response.value("data").toObject();
+                const QJsonValue next = selected.value("next_cursor");
+                const QJsonValue tile = selected.value("tile");
+                if (response.value("id").toString() == selectId && response.value("ok").toBool()
+                    && response.value("event").toString() == QStringLiteral("realesrgan_gpu_selection")
+                    && !selected.value("gpu").toString().isEmpty() && tile.isDouble()
+                    && next.isDouble() && next.toInt(-1) >= 0 && next.toInt(-1) < devices.size()) {
+                    allocations.insert(key, QMap<QString, QString>{
+                        {"ID", selected.value("gpu").toString()},
+                        {"TileSize", QString::number(qint64(tile.toDouble()))}});
+                    GPU_ID_RealsrNcnnVulkan_MultiGPU = next.toInt();
+                } else {
+                    gpuSelectionError = selected.value("message").toString();
+                    if (gpuSelectionError.isEmpty())
+                        gpuSelectionError = QStringLiteral("Unable to select a RealSR GPU.");
+                }
+            }
+            if (!allocations.contains(key)) {
+                backendClient->cancelFramesBlocking(jobId);
+                return;
+            }
             const auto selected = allocations.value(key);
             backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_supply"}, {"id", "real-gpu-supply"}, {"target_id", jobId},
@@ -128,6 +165,8 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         || response.value("event").toString() != QStringLiteral("real_image_result") || !data.value("succeeded").toBool()) {
         QString diagnostic = data.value("diagnostic").toString();
         if (diagnostic.isEmpty()) diagnostic = data.value("message").toString();
+        if (!gpuSelectionError.isEmpty() && !waifu2x_STOP && !QProcess_stop)
+            diagnostic = gpuSelectionError;
         Image_ProcessingFailed(rowNum, tr("Unable to scale the picture: ") + diagnostic);
         return 0;
     }

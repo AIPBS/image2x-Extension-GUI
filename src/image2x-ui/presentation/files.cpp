@@ -26,17 +26,23 @@ static bool fileOperation(BackendClient *backend, const QString &operation, cons
 {
     if (!backend)
         return false;
-    const QJsonObject response = backend->runRequestBlocking({
+    QJsonObject request{
         {QStringLiteral("type"), QStringLiteral("file_operation")},
         {QStringLiteral("id"), QStringLiteral("file-operation")},
         {QStringLiteral("operation"), operation},
         {QStringLiteral("path"), path},
         {QStringLiteral("message"), message}
-    }, 120000);
-    if (!response.value(QStringLiteral("ok")).toBool())
+    };
+    const QJsonObject response = operation == QStringLiteral("trash")
+        ? backend->runDestructiveBlocking(request, 120000)
+        : backend->runRequestBlocking(request, 120000);
+    const bool success = response.value(QStringLiteral("ok")).toBool()
+        && (operation == QStringLiteral("trash") || response.value(QStringLiteral("id")).toString() == QStringLiteral("file-operation"))
+        && response.value(QStringLiteral("event")).toString() == QStringLiteral("file_operation");
+    if (!success)
         qWarning() << "Filesystem operation failed:" << operation << path
                    << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
-    return response.value(QStringLiteral("ok")).toBool();
+    return success;
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
@@ -214,9 +220,48 @@ QString MainWindow::file_getBaseName(QString path)
 /*
 移动文件到回收站
 */
-void MainWindow::file_MoveToTrash( QString file )
+bool MainWindow::file_MoveToTrash( QString file )
 {
-    fileOperation(backendClient, QStringLiteral("trash"), file);
+    if (!backendClient) return false;
+    const QJsonObject response = backendClient->runDestructiveBlocking({
+        {"type", "file_operation"}, {"operation", "trash"}, {"path", file}
+    }, 120000);
+    const bool success = response.value("ok").toBool()
+        && response.value("event").toString() == "file_operation";
+    if (!success)
+        emit Send_TextBrowser_NewMessage(tr("Unable to move the original file to the recycle bin: ") + file
+            + " " + response.value("data").toObject().value("message").toString());
+    return success;
+}
+
+bool MainWindow::file_RemoveOriginal(const QString &file, const QString &output)
+{
+    if (!backendClient) return false;
+    const QJsonObject response = backendClient->runDestructiveBlocking({
+        {"type", "file_operation"}, {"id", "remove-original"}, {"operation", "remove_file"},
+        {"path", file}, {"output", output}
+    }, 120000);
+    const bool success = response.value("ok").toBool()
+        && response.value("event").toString() == "file_operation";
+    if (!success)
+        emit Send_TextBrowser_NewMessage(tr("Unable to delete the original file: ") + file
+            + " " + response.value("data").toObject().value("message").toString());
+    return success;
+}
+
+bool MainWindow::file_TrashOriginal(const QString &file, const QString &output)
+{
+    if (!backendClient) return false;
+    const QJsonObject response = backendClient->runDestructiveBlocking({
+        {"type", "file_operation"}, {"operation", "trash_original"},
+        {"path", file}, {"output", output}
+    }, 120000);
+    const bool success = response.value("ok").toBool()
+        && response.value("event").toString() == "file_operation";
+    if (!success)
+        emit Send_TextBrowser_NewMessage(tr("Unable to recycle the original file: ") + file
+            + " " + response.value("data").toObject().value("message").toString());
+    return success;
 }
 
 /*

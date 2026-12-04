@@ -71,18 +71,36 @@ QString MainWindow::Settings_FilePath() const
     return settingsResolvedPath;
 }
 
+std::optional<bool> MainWindow::Settings_AutoSaveAllowed() const
+{
+    if (!backendClient) return std::nullopt;
+    const QString path = Settings_FilePath();
+    if (path.isEmpty()) return std::nullopt;
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {"type", "settings_auto_save_allowed"}, {"id", "settings-auto-save"},
+        {"path", path}
+    }, 3000);
+    const QJsonObject data = response.value("data").toObject();
+    if (!response.value("ok").toBool() || response.value("id").toString() != "settings-auto-save"
+        || response.value("event").toString() != "settings_auto_save_allowed"
+        || !data.value("allowed").isBool()) {
+        qWarning() << "Unable to inspect settings save policy:" << data.value("message").toString();
+        return std::nullopt;
+    }
+    return data.value("allowed").toBool();
+}
+
 /*
 保存设置
 删除原设置文件,保存设置
 */
 int MainWindow::Settings_Save()
 {
-    return Settings_Save(true);
+    return Settings_Save(true, QStringLiteral("normal"));
 }
 
-int MainWindow::Settings_Save(bool migrationComplete)
+int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
 {
-    if (settingsLoadFailed || Settings_isReseted) return 1;
     const QString settings_ini = Settings_FilePath();
     IniCapture capture;
     IniCapture *configIniWrite = &capture;
@@ -304,7 +322,8 @@ int MainWindow::Settings_Save(bool migrationComplete)
             {QStringLiteral("id"), QStringLiteral("save-settings")},
             {QStringLiteral("path"), settings_ini},
             {QStringLiteral("values"), capture.values},
-            {QStringLiteral("migration_complete"), migrationComplete}
+            {QStringLiteral("migration_complete"), migrationComplete},
+            {QStringLiteral("intent"), intent}
         }, 30000);
         if (!response.value(QStringLiteral("ok")).toBool())
         {
@@ -326,7 +345,6 @@ int MainWindow::Settings_Read_Apply()
     const QString legacySettingsPath = Current_Path+"/settings.ini";
     if (!backendClient)
     {
-        settingsLoadFailed = true;
         return 1;
     }
     const QJsonObject loadResponse = backendClient->runRequestBlocking({
@@ -341,7 +359,6 @@ int MainWindow::Settings_Read_Apply()
     if (!loadResponse.value(QStringLiteral("ok")).toBool())
     {
         qWarning() << "Unable to load settings:" << metadata.value(QStringLiteral("message")).toString();
-        settingsLoadFailed = true;
         return 1;
     }
     if (metadata.value(QStringLiteral("initialize")).toBool())
@@ -355,7 +372,6 @@ int MainWindow::Settings_Read_Apply()
             || recycle.isUndefined() || channel.isUndefined())
         {
             qWarning() << "Invalid initial settings values";
-            settingsLoadFailed = true;
             return 1;
         }
         if (recycle.isBool())
@@ -365,9 +381,8 @@ int MainWindow::Settings_Read_Apply()
         }
         if (channel.isDouble())
             comboBox_UpdateChannel_setCurrentIndex_self(channel.toInt());
-        if (Settings_Save(metadata.value(QStringLiteral("defaults_complete")).toBool()) != 0)
+        if (Settings_Save(metadata.value(QStringLiteral("defaults_complete")).toBool(), QStringLiteral("defaults")) != 0)
         {
-            settingsLoadFailed = true;
             return 1;
         }
         return Settings_Read_Apply();
@@ -376,7 +391,6 @@ int MainWindow::Settings_Read_Apply()
         || !decodeIniValues(metadata.value(QStringLiteral("values")).toObject(), &loadedSettings))
     {
         qWarning() << "Unable to decode settings file:" << settings_ini;
-        settingsLoadFailed = true;
         return 1;
     }
     //=================== 加载全局字体设置 =========================
@@ -437,7 +451,7 @@ int MainWindow::Settings_Read_Apply()
             ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex(),
             ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan,
             ui->spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan)) {
-        settingsLoadFailed = true; return 1;
+        return 1;
     }
     ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_Waifu2xNCNNVulkan").toBool());
     //Realsr_ncnn_vulkan
@@ -450,7 +464,7 @@ int MainWindow::Settings_Read_Apply()
             ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex(),
             ui->checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan,
             ui->spinBox_TileSize_CurrentGPU_MultiGPU_RealsrNcnnVulkan)) {
-        settingsLoadFailed = true; return 1;
+        return 1;
     }
     ui->checkBox_MultiGPU_RealsrNcnnVulkan->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_RealsrNcnnVulkan").toBool());
     //Waifu2x-Converter
@@ -464,7 +478,7 @@ int MainWindow::Settings_Read_Apply()
             ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex(),
             ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter,
             ui->spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xConverter)) {
-        settingsLoadFailed = true; return 1;
+        return 1;
     }
     ui->checkBox_MultiGPU_Waifu2xConverter->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_Waifu2xConverter").toBool());
     //SRMD-NCNN-Vulkan
@@ -477,7 +491,7 @@ int MainWindow::Settings_Read_Apply()
             ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex(),
             ui->checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan,
             ui->spinBox_TileSize_CurrentGPU_MultiGPU_SrmdNCNNVulkan)) {
-        settingsLoadFailed = true; return 1;
+        return 1;
     }
     ui->checkBox_MultiGPU_SrmdNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_SrmdNCNNVulkan").toBool());
     //================= 加载 扩展名 ===========================
@@ -681,9 +695,8 @@ int MainWindow::Settings_Read_Apply()
     on_checkBox_vcodec_copy_2mp4_stateChanged(1);
     on_checkBox_MultiThread_VFI_stateChanged(1);
     //==================================
-    if (Settings_Save() != 0)
+    if (Settings_Save(true, QStringLiteral("apply")) != 0)
     {
-        settingsLoadFailed = true;
         return 1;
     }
     const QJsonObject response = backendClient->runRequestBlocking({
@@ -752,7 +765,6 @@ void MainWindow::on_pushButton_ResetSettings_clicked()
         QMessageBox::warning(this, tr("Error"), tr("Unable to reset settings."));
         return;
     }
-    Settings_isReseted = true;
     //============
     QMessageBox *MSG = new QMessageBox();
     MSG->setWindowTitle(tr("Notification"));

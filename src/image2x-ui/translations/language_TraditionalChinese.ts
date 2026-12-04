@@ -4,6 +4,26 @@
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Finish action cancellation could not be confirmed. The backend stopped; cleanup may be pending and a power child may still be running.</source>
+        <translation>無法確認已取消完成後動作。後端已停止；清理可能尚未完成，電源動作子程序可能仍在執行。</translation>
+    </message>
+    <message>
+        <source>Unable to stop the finish-action backend. The application will remain open.</source>
+        <translation>無法停止完成後動作的後端。應用程式將保持開啟。</translation>
+    </message>
+    <message>
+        <source>Finish action cancellation was not confirmed; backend shutdown requested guarded cleanup.</source>
+        <translation>無法確認已取消完成後動作；關閉後端已要求守護程序清理。</translation>
+    </message>
+    <message>
+        <source>The finish-action backend stopped; guarded cleanup was requested.</source>
+        <translation>完成後動作的後端已停止；已要求守護程序清理。</translation>
+    </message>
+    <message>
+        <source>Unable to save settings. Quit without saving?</source>
+        <translation>無法儲存設定。要放棄儲存並結束嗎？</translation>
+    </message>
+    <message>
         <source>Conversion failed or cleanup could not be confirmed. Output retained at: %1</source>
         <translation>轉換失敗或無法確認清理完成。輸出保留於：%1</translation>
     </message>

@@ -9,14 +9,20 @@
 #include <new>
 #include <QItemSelectionModel>
 
-void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QString &path)
+void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QJsonArray &resolutions, const QString &path)
 {
     const auto fail = [this](const QString &reason) {
         emit Send_TextBrowser_NewMessage(tr("Unable to load file list: ") + reason);
         Table_Read_Saved_Table_Filelist_Finished(QString());
     };
+    QJsonObject state;
+    QString stateError;
+    if (!CustRes_snapshot(&state, &stateError)) {
+        fail(stateError);
+        return;
+    }
     std::unique_ptr<QStandardItemModel> models[3];
-    QList<QMap<QString, QString>> resolutions;
+    int resolutionIndex = 0;
     try {
         for (auto &model : models) model = std::make_unique<QStandardItemModel>();
         const QString titles[]{tr("Image File Name"), tr("Animated Image File Name"), tr("Video File Name")};
@@ -69,13 +75,30 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QString &p
             QString displayResolution;
             if (row.value("has_resolution").toBool()) {
                 displayResolution = width + "x" + height;
-                resolutions.append({{"fullpath", source}, {"height", height}, {"width", width}});
+                if (resolutionIndex >= resolutions.size()) {
+                    fail(tr("Invalid custom resolution response."));
+                    return;
+                }
+                const QJsonValue value = resolutions.at(resolutionIndex++);
+                const QJsonObject record = value.toObject();
+                if (!value.isObject() || !record.value("fullpath").isString()
+                    || !record.value("height").isString() || !record.value("width").isString()
+                    || record.value("fullpath").toString() != source
+                    || record.value("height").toString() != height
+                    || record.value("width").toString() != width) {
+                    fail(tr("Invalid custom resolution response."));
+                    return;
+                }
             }
             models[category]->appendRow({
                 new QStandardItem(row.value("name").toString()),
                 new QStandardItem(row.value("status").toString()),
                 new QStandardItem(source), new QStandardItem(displayResolution)
             });
+        }
+        if (resolutionIndex != resolutions.size()) {
+            fail(tr("Invalid custom resolution response."));
+            return;
         }
         if (queueRestoreTimer.elapsed() >= 40000) {
             fail(tr("Request timed out."));
@@ -84,6 +107,11 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QString &p
 
     } catch (const std::bad_alloc &) {
         fail(tr("Not enough memory to load the file list."));
+        return;
+    }
+    const QByteArray fingerprint = Table_QueueFingerprint(path);
+    if (fingerprint.isEmpty() || fingerprint != queueRestoreBaseline) {
+        fail(tr("The file list changed while loading."));
         return;
     }
     // Keep the original models and selection until all replacement views attach.
@@ -117,6 +145,10 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QString &p
     } catch (const std::bad_alloc &) {
         attached = false;
     }
+    if (attached) {
+        attached = CustRes_mutate({{"action", "restore"}, {"revision", state.value("revision")},
+                                   {"records", resolutions}}, &stateError);
+    }
     if (!attached) {
         for (int i = 0; i < 3; ++i) {
             if (views[i]->model() != previous[i]) views[i]->setModel(previous[i]);
@@ -125,13 +157,17 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QString &p
             views[i]->horizontalScrollBar()->setValue(horizontal[i]);
             views[i]->verticalScrollBar()->setValue(vertical[i]);
         }
-        fail(tr("Unable to attach the file list."));
+        ui_tableViews_setUpdatesEnabled(true);
+        fail(stateError.isEmpty() ? tr("Unable to attach the file list.") : stateError);
         return;
     }
     Table_model_image = models[0].release();
     Table_model_gif = models[1].release();
     Table_model_video = models[2].release();
-    Custom_resolution_list.swap(resolutions);
+    QJsonArray displayRecords;
+    for (int i = resolutions.size() - 1; i >= 0; --i)
+        displayRecords.append(resolutions.at(i));
+    CustRes_renderPaths(displayRecords, false);
     curRow_image = curRow_gif = curRow_video = -1;
     for (QStandardItemModel *model : previous) delete model;
     for (const QJsonValue &value : rows) {

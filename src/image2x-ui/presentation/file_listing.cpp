@@ -50,7 +50,8 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
         bool success = response.value(QStringLiteral("ok")).toBool()
             && response.value(QStringLiteral("event")).toString() == QStringLiteral("discover_files")
             && data.value(QStringLiteral("files")).isArray()
-            && data.value(QStringLiteral("failures")).isArray();
+            && data.value(QStringLiteral("failures")).isArray()
+            && data.value(QStringLiteral("complete")).isBool();
         if (!success) {
             inputDiscoveryActive = false;
             emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
@@ -64,6 +65,7 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
         auto *timer = new QTimer(this);
         const QJsonArray files = data.value(QStringLiteral("files")).toArray();
         const QJsonArray failures = data.value(QStringLiteral("failures")).toArray();
+        const bool complete = data.value(QStringLiteral("complete")).toBool();
         for (const QJsonValue &value : failures) {
             const QJsonObject failure = value.toObject();
             const QString failedPath = failure.value("path").toString();
@@ -74,7 +76,7 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
         ui->progressBar->setRange(0, qMax(1, files.size()));
         ui->progressBar->setValue(0);
         ui->label_progressBar_filenum->setText(QStringLiteral("0/%1").arg(files.size()));
-        connect(timer, &QTimer::timeout, this, [this, timer, files, failures, index = 0]() mutable {
+        connect(timer, &QTimer::timeout, this, [this, timer, files, complete, index = 0]() mutable {
             if (inputDiscoveryStop.load()) {
                 timer->stop();
                 timer->deleteLater();
@@ -85,9 +87,9 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
                 const QJsonValue value = files.at(index++);
                 const QJsonObject file = value.toObject();
                 if (!file.value("name").isString() || !file.value("path").isString()
-                    || !file.value("kind").isString() || !file.value("duplicate").isBool()
+                    || !file.value("kind").isString() || !file.value("insert").isBool()
                     || FileList_Add(file.value("name").toString(), file.value("path").toString(),
-                                    file.value("kind").toString(), file.value("duplicate").toBool()) != 0) {
+                                    file.value("kind").toString(), file.value("insert").toBool()) != 0) {
                     timer->stop();
                     timer->deleteLater();
                     inputDiscoveryActive = false;
@@ -102,7 +104,7 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
                 timer->stop();
                 timer->deleteLater();
                 inputDiscoveryActive = false;
-                emit Send_Read_urls_finfished(failures.isEmpty());
+                emit Send_Read_urls_finfished(complete);
             }
         });
         timer->start(0);
@@ -194,11 +196,11 @@ bool MainWindow::file_getFileNames_in_Folder_nofilter(QString path, QStringList 
 /*
 向文件列表和table添加文件
 */
-int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind, bool duplicate)
+int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind, bool insert)
 {
     if (kind != QStringLiteral("image") && kind != QStringLiteral("video")
-        && kind != QStringLiteral("gif")) return 0;
-    if (!duplicate)
+        && kind != QStringLiteral("gif")) return 1;
+    if (insert)
     {
         if (!Table_insert_with_timeout(kind, fileName, SourceFile_fullPath))
         {

@@ -168,7 +168,16 @@ void MainWindow::RemoveAllCategory(int kind)
             else { curRow_video = -1; ui->tableView_video->clearSelection(); ui->tableView_video->setVisible(false); }
         }
         Table_FileCount_reload();
-        if (data.value("clear_all").toBool()) on_pushButton_ClearList_clicked();
+        if (data.value("clear_all").toBool()) {
+            curRow_image = curRow_gif = curRow_video = -1;
+            Table_Clear();
+            ui->label_DropFile->setVisible(true);
+            ui->tableView_gif->setVisible(false);
+            ui->tableView_image->setVisible(false);
+            ui->tableView_video->setVisible(false);
+            Table_FileCount_reload();
+            progressbar_clear();
+        }
         finish(QString());
     });
     timer->start(3000);

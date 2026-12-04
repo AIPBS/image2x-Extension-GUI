@@ -20,6 +20,8 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QCryptographicHash>
 #include <QWaitCondition>
 #include <QThread>
 #include <QUuid>
@@ -426,6 +428,38 @@ int MainWindow::Table_video_get_rowNum()
 //保存当前文件列表
 QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)
 {
+    QJsonObject state;
+    QString error;
+    if (!CustRes_snapshot(&state, &error)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolutions: ") + error);
+        return {};
+    }
+    if (!state.value("session").isString() || state.value("session").toString().isEmpty()
+        || !state.value("revision").isDouble()) {
+        emit Send_TextBrowser_NewMessage(tr("Invalid custom resolution response."));
+        return {};
+    }
+    if (!state.value("first_by_path").isObject()) {
+        emit Send_TextBrowser_NewMessage(tr("Invalid custom resolution response."));
+        return {};
+    }
+    const QJsonObject firstResolution = state.value("first_by_path").toObject();
+    for (auto it = firstResolution.begin(); it != firstResolution.end(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        if (!it.value().isObject() || entry.value("fullpath").toString() != it.key()
+            || !entry.value("height").isString() || !entry.value("width").isString()) {
+            emit Send_TextBrowser_NewMessage(tr("Invalid custom resolution response."));
+            return {};
+        }
+    }
+    for (const QJsonValue &value : state.value("records").toArray()) {
+        const QJsonObject entry = value.toObject();
+        if (!value.isObject() || !entry.value("fullpath").isString()
+            || !entry.value("height").isString() || !entry.value("width").isString()) {
+            emit Send_TextBrowser_NewMessage(tr("Invalid custom resolution response."));
+            return {};
+        }
+    }
     const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
     QJsonArray tables;
     for (QStandardItemModel *model : models)
@@ -434,7 +468,14 @@ QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)
         for (int i = 0; i < model->rowCount(); ++i)
         {
             const QString path = model->index(i, 2).data().toString();
-            const QString resolution = model->index(i, 3).data().toString();
+            const QJsonObject record = firstResolution.value(path).toObject();
+            const QString resolution = record.isEmpty() ? QString()
+                : record.value("width").toString() + "x" + record.value("height").toString();
+            if (model->index(i, 3).data().toString() != resolution) {
+                emit Send_TextBrowser_NewMessage(tr("Unable to save the file list: ")
+                    + tr("Custom resolution display is out of date."));
+                return {};
+            }
             rows.append(QJsonObject{
                 {QStringLiteral("name"), model->index(i, 0).data().toString()},
                 {QStringLiteral("status"), model->index(i, 1).data().toString()},
@@ -446,23 +487,26 @@ QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)
         }
         tables.append(rows);
     }
-    QJsonArray resolutions;
-    for (const QMap<QString, QString> &entry : Custom_resolution_list)
-        resolutions.append(QJsonObject{
-            {QStringLiteral("path"), entry.value(QStringLiteral("fullpath"))},
-            {QStringLiteral("height"), entry.value(QStringLiteral("height"))},
-            {QStringLiteral("width"), entry.value(QStringLiteral("width"))}
-        });
     return {
         {QStringLiteral("path"), path},
         {QStringLiteral("tables"), tables},
-        {QStringLiteral("resolutions"), resolutions}
+        {QStringLiteral("session"), state.value("session")},
+        {QStringLiteral("revision"), state.value("revision")}
     };
+}
+
+QByteArray MainWindow::Table_QueueFingerprint(const QString &path)
+{
+    const QJsonObject snapshot = Table_QueueSnapshot(path);
+    if (snapshot.isEmpty()) return {};
+    return QCryptographicHash::hash(QJsonDocument(snapshot).toJson(QJsonDocument::Compact),
+                                    QCryptographicHash::Sha256);
 }
 
 int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)
 {
     QJsonObject request = Table_QueueSnapshot(Table_FileList_ini);
+    if (request.isEmpty()) return 1;
     request.insert(QStringLiteral("type"), QStringLiteral("storage"));
     request.insert(QStringLiteral("id"), QStringLiteral("save-queue"));
     request.insert(QStringLiteral("operation"), QStringLiteral("save_queue"));
@@ -587,11 +631,13 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini, quin
     const QJsonObject metadata = response.value(QStringLiteral("data")).toObject();
     const bool valid = response.value(QStringLiteral("ok")).toBool()
         && response.value(QStringLiteral("event")).toString() == QStringLiteral("storage")
-        && metadata.value(QStringLiteral("rows")).isArray();
+        && metadata.value(QStringLiteral("rows")).isArray()
+        && metadata.value(QStringLiteral("resolutions")).isArray();
     const QJsonArray rows = metadata.value(QStringLiteral("rows")).toArray();
+    const QJsonArray resolutions = metadata.value(QStringLiteral("resolutions")).toArray();
     const QString error = metadata.value(QStringLiteral("message")).toString();
     // The receiver owns the callback; a timed-out generation cannot commit later.
-    const bool queued = QMetaObject::invokeMethod(this, [this, generation, valid, rows, error, Table_FileList_ini] {
+    const bool queued = QMetaObject::invokeMethod(this, [this, generation, valid, rows, resolutions, error, Table_FileList_ini] {
         if (!queueRestorePending || generation != queueRestoreGeneration) return;
         if (!valid) {
             emit Send_TextBrowser_NewMessage(tr("Unable to load file list: ")
@@ -599,7 +645,7 @@ int MainWindow::Table_Read_Saved_Table_Filelist(QString Table_FileList_ini, quin
             Table_Read_Saved_Table_Filelist_Finished(QString());
             return;
         }
-        Table_StageLoadedQueue(rows, Table_FileList_ini);
+        Table_StageLoadedQueue(rows, resolutions, Table_FileList_ini);
     }, Qt::QueuedConnection);
     return valid && queued ? 0 : 1;
 }

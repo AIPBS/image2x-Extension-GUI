@@ -193,6 +193,11 @@ pub enum Request {
         #[serde(flatten)]
         operation: crate::file_service::FileOperation,
     },
+    ProgressWatch {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::progress_watch::WatchRequest,
+    },
     FileMovement {
         id: String,
         #[serde(flatten)]

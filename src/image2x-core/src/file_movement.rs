@@ -10,6 +10,10 @@ use serde_json::{json, Value};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Movement {
+    ReplaceDirectory {
+        source: String,
+        destination: String,
+    },
     Output {
         output: String,
         source: String,
@@ -28,6 +32,13 @@ pub enum Movement {
 
 pub fn execute(operation: Movement) -> io::Result<Value> {
     match operation {
+        Movement::ReplaceDirectory {
+            source,
+            destination,
+        } => {
+            crate::directory_swap::replace(checked(&source)?, checked(&destination)?)?;
+            Ok(json!({}))
+        }
         Movement::Output {
             output,
             source,
@@ -88,10 +99,18 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
                     "destination directory is missing",
                 ));
             }
-            for source in sources {
-                let source = checked(&source)?;
-                if !source.exists() {
-                    continue;
+            let mut moves = Vec::new();
+            let mut source_dirs = Vec::new();
+            for source in &sources {
+                let source = checked(source)?;
+                match fs::metadata(source) {
+                    Ok(_) => {}
+                    Err(error)
+                        if error.kind() == ErrorKind::NotFound && !strip_extra_extensions =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
                 }
                 let canonical_source = fs::canonicalize(source)?;
                 let canonical_destination = fs::canonicalize(destination)?;
@@ -120,12 +139,24 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
                             );
                         }
                     }
-                    move_file(&path, &destination.join(name), true)?;
+                    moves.push((path, destination.join(name)));
                 }
                 if remove_sources {
-                    // Never discard entries that were not moved.
-                    fs::remove_dir(source)?;
+                    source_dirs.push(source.to_owned());
                 }
+            }
+            if strip_extra_extensions && moves.is_empty() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "no scaled frames to move",
+                ));
+            }
+            if !moves.is_empty() {
+                crate::frame_transfer::replace(destination, &moves)?;
+            }
+            for source in source_dirs {
+                // Never discard entries that were not moved.
+                fs::remove_dir(source)?;
             }
             Ok(json!({}))
         }

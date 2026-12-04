@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum FileOperation {
     MakeDirectory { path: String },
+    ReserveDirectory { path: String },
     SettingsPath { directory: String, fallback: String },
     RemoveDirectory { path: String },
     WriteMarker { path: String, message: String },
@@ -38,6 +39,9 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
                 Err(error) => return Err(error),
             }
+        }
+        FileOperation::ReserveDirectory { path } => {
+            fs::create_dir(checked_path(path)?)?;
         }
         FileOperation::SettingsPath {
             directory,

@@ -28,8 +28,13 @@ pub enum AnimationFlow {
         aspect: String,
         gif: bool,
     },
+    Cleanup {
+        source: String,
+        workspace: String,
+    },
     Finish {
         source: String,
+        workspace: String,
         interrupted: bool,
         scaled: bool,
         delete_original: bool,
@@ -44,7 +49,10 @@ pub enum AnimationFlow {
     },
 }
 
-fn source_info(source: &str) -> Result<(PathBuf, String, String), String> {
+fn source_location(source: &str) -> Result<(PathBuf, String, String), String> {
+    if source.is_empty() {
+        return Err("animation source is empty".into());
+    }
     let input = Path::new(source);
     let path = if input.is_absolute() {
         input.to_path_buf()
@@ -53,9 +61,6 @@ fn source_info(source: &str) -> Result<(PathBuf, String, String), String> {
             .map_err(|e| format!("current directory: {e}"))?
             .join(input)
     };
-    if !path.is_file() {
-        return Err("animation source is not a file".into());
-    }
     let name = path
         .file_name()
         .and_then(|v| v.to_str())
@@ -63,13 +68,32 @@ fn source_info(source: &str) -> Result<(PathBuf, String, String), String> {
     let (base, ext) = name.rsplit_once('.').unwrap_or(("", ""));
     Ok((path.clone(), base.into(), ext.into()))
 }
-fn paths(source: &Path, base: &str, ext: &str) -> Result<(PathBuf, PathBuf), String> {
+fn source_info(source: &str) -> Result<(PathBuf, String, String), String> {
+    let info = source_location(source)?;
+    if !info.0.is_file() {
+        return Err("animation source is not a file".into());
+    }
+    Ok(info)
+}
+fn paths(
+    source: &Path,
+    base: &str,
+    ext: &str,
+    workspace: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    if workspace.is_empty()
+        || !workspace
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err("invalid animation workspace".into());
+    }
     let dir = source
         .parent()
         .ok_or("animation source directory is missing")?;
     Ok((
-        dir.join(format!("{base}_{ext}_splitFramesFolder_W2xEX")),
-        dir.join(format!("{base}_{ext}_scaledFramesFolder_W2xEX")),
+        dir.join(format!("{base}_{ext}_splitFramesFolder_W2xEX_{workspace}")),
+        dir.join(format!("{base}_{ext}_scaledFramesFolder_W2xEX_{workspace}")),
     ))
 }
 fn dimensions(id: &str, source: &str, application_directory: &Path) -> Result<(i32, i32), String> {
@@ -110,6 +134,12 @@ fn remove_dir(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("animation cache cleanup: {e}")),
     }
+}
+fn cleanup_workspace(split: &Path, scaled: &Path) -> Result<(), String> {
+    let split_result = remove_dir(split);
+    let scaled_result = remove_dir(scaled);
+    split_result?;
+    scaled_result
 }
 fn trash(path: &Path) -> Result<(), String> {
     file_service::execute(&FileOperation::Trash {
@@ -165,7 +195,8 @@ pub(crate) fn run(
                 return Err("invalid animation scale".into());
             }
             let (source_path, base, ext) = source_info(&source)?;
-            let (split, scaled) = paths(&source_path, &base, &ext)?;
+            let workspace = format!("{}-{}", std::process::id(), uuid());
+            let (split, scaled) = paths(&source_path, &base, &ext, &workspace)?;
             let custom = match (custom_width, custom_height) {
                 (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
                 (None, None) => None,
@@ -183,8 +214,13 @@ pub(crate) fn run(
                 .parent()
                 .ok_or("animation directory missing")?
                 .join(format!("{base}_{suffix}_{denoise}n_W2xEX.{ext}"));
+            fs::create_dir(&split).map_err(|e| format!("reserve animation workspace: {e}"))?;
+            if let Err(e) = fs::create_dir(&scaled) {
+                let _ = fs::remove_dir(&split);
+                return Err(format!("reserve animation workspace: {e}"));
+            }
             Ok(
-                json!({"split": split, "scaled": scaled, "result": result, "temporary_width": temporary.map(|v| v.0), "temporary_height": temporary.map(|v| v.1)}),
+                json!({"split": split, "scaled": scaled, "workspace": workspace, "result": result, "temporary_width": temporary.map(|v| v.0), "temporary_height": temporary.map(|v| v.1)}),
             )
         }
         AnimationFlow::Geometry {
@@ -225,8 +261,15 @@ pub(crate) fn run(
             };
             Ok(json!({"geometry": geometry}))
         }
+        AnimationFlow::Cleanup { source, workspace } => {
+            let (path, base, ext) = source_location(&source)?;
+            let (split, scaled) = paths(&path, &base, &ext, &workspace)?;
+            cleanup_workspace(&split, &scaled)?;
+            Ok(json!({}))
+        }
         AnimationFlow::Finish {
             source,
+            workspace,
             interrupted,
             scaled,
             delete_original,
@@ -239,15 +282,22 @@ pub(crate) fn run(
             overwrite,
             result,
         } => {
-            let (path, base, ext) = source_info(&source)?;
-            let (split, scaled_dir) = paths(&path, &base, &ext)?;
-            remove_dir(&split)?;
-            remove_dir(&scaled_dir)?;
+            let (path, base, ext) = source_location(&source)?;
+            let (split, scaled_dir) = paths(&path, &base, &ext, &workspace)?;
+            cleanup_workspace(&split, &scaled_dir)?;
             if interrupted {
                 return Ok(json!({"status":"Interrupted", "progress":false}));
             }
             if !scaled {
                 return Ok(json!({"status":"Failed", "progress":true}));
+            }
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => return Err("animation source is not a file".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err("animation source is not a file".into());
+                }
+                Err(error) => return Err(format!("unable to inspect animation source: {error}")),
             }
             let output = Path::new(&result);
             if !output.is_file() {

@@ -7,6 +7,7 @@
 
 mod animation;
 mod animation_flow;
+mod boot_identity;
 mod compatibility_image;
 mod compatibility_localized;
 mod compatibility_plan;
@@ -14,6 +15,7 @@ mod compatibility_policy;
 mod compatibility_suite;
 mod compatibility_windows;
 pub mod component_install;
+mod directory_swap;
 mod engine_probe;
 mod file_discovery;
 mod file_movement;
@@ -25,6 +27,7 @@ mod frame_cancel;
 pub mod frame_job;
 pub mod frame_plan;
 mod frame_process;
+mod frame_transfer;
 mod gif_job;
 mod gif_media;
 mod gpu_support;
@@ -37,6 +40,7 @@ mod installer_support;
 pub mod manifest;
 mod network_service;
 pub mod process;
+mod progress_watch;
 pub mod protocol;
 mod qt_ini;
 mod queue;
@@ -213,7 +217,7 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
             "hello",
             serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
+            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "process_gif", "video_media", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
             }),
         ),
         Request::ImageMedia { id, operation } => {
@@ -251,6 +255,10 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
         Request::FileOperation { id, operation } => match file_service::execute(&operation) {
             Ok(data) => Response::ok(id, "file_operation", data),
             Err(error) => Response::error(id, error.to_string()),
+        },
+        Request::ProgressWatch { id, operation } => match progress_watch::execute(operation) {
+            Ok(data) => Response::ok(id, "progress_watch", data),
+            Err(error) => Response::error(id, error),
         },
         Request::FileMovement { id, operation } => match file_movement::execute(operation) {
             Ok(data) => Response::ok(id, "file_movement", data),

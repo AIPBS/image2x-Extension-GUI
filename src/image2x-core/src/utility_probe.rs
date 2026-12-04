@@ -35,6 +35,16 @@ fn nonempty(path: &Path) -> bool {
 }
 
 pub(crate) fn guidance(kind: &str) -> String {
+    let policy = guidance_policy(kind);
+    let package = policy["package"].as_str().unwrap_or("");
+    if policy["available"].as_bool().unwrap_or(false) {
+        format!("The installed '{package}' package did not pass its functional check.")
+    } else {
+        format!("Install package '{package}' with your package manager.")
+    }
+}
+
+pub(crate) fn guidance_policy(kind: &str) -> serde_json::Value {
     let (programs, package) = match kind {
         "apng" => (&["apngasm", "apngdis"][..], "apngasm and apngdis"),
         "ffmpeg" => (&["ffmpeg"][..], "ffmpeg"),
@@ -42,7 +52,7 @@ pub(crate) fn guidance(kind: &str) -> String {
         "imagemagick" => (&["convert"][..], "imagemagick"),
         "gifsicle" => (&["gifsicle"][..], "gifsicle"),
         "sox" => (&["sox"][..], "sox"),
-        _ => return String::new(),
+        _ => return serde_json::Value::Null,
     };
     let available = |program: &str| {
         std::env::var_os("PATH").is_some_and(|value| {
@@ -52,11 +62,14 @@ pub(crate) fn guidance(kind: &str) -> String {
             })
         })
     };
-    if programs.iter().all(|program| available(program)) {
-        format!("The installed '{package}' package did not pass its functional check.")
-    } else {
-        format!("Install package '{package}' with your package manager.")
-    }
+    let found = programs.iter().all(|program| available(program));
+    let code = match (kind, found) {
+        ("apng", true) => "apng_installed",
+        ("apng", false) => "apng_missing",
+        (_, true) => "package_installed",
+        (_, false) => "package_missing",
+    };
+    serde_json::json!({"kind":kind, "package":package, "available":found, "code":code})
 }
 
 fn png(path: &Path, color: u8) -> Result<(), String> {

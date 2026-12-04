@@ -55,6 +55,7 @@
 - Report automatic settings-save failures and keep migration paths consistent.
 - Report interrupted compatibility checks and unavailable installer status clearly.
 - Reject invalid Windows compatibility outputs and mark untested checks clearly.
+- Restore translated compatibility and installer messages.
 
 ## v1.6.1 (2026-10-14)
 

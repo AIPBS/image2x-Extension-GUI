@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 struct State {
     suite_id: String,
     running: bool,
+    failed: bool,
     done: usize,
     total: usize,
     events: Vec<Value>,
@@ -49,6 +50,7 @@ pub(crate) fn start(application: String, parent: String, suite_id: String) -> Re
         *state = State {
             suite_id,
             running: true,
+            failed: false,
             done: 0,
             total: 0,
             events: Vec::new(),
@@ -93,13 +95,16 @@ pub(crate) fn start(application: String, parent: String, suite_id: String) -> Re
             };
             if let Ok(mut state) = lock() {
                 if let Err(error) = result {
+                    state.failed = true;
                     state.events.push(json!({"kind":"error", "message":error}));
                 }
                 state.running = false;
             }
         })
     {
-        lock()?.running = false;
+        let mut state = lock()?;
+        state.running = false;
+        state.failed = true;
         return Err(format!("cannot start compatibility suite: {error}"));
     }
     Ok(())
@@ -123,7 +128,12 @@ fn run(application: &str, parent: &str, cancel: &Cancellation) -> Result<(), Str
         crate::compatibility_windows::run(Path::new(application), &directory, cancel, |event| {
             match event["kind"].as_str() {
                 Some("total") => lock()?.total = event["total"].as_u64().unwrap_or(0) as usize,
-                Some("starting" | "not_tested") => lock()?.events.push(event),
+                Some("starting") => lock()?.events.push(event),
+                Some("not_tested") => {
+                    let mut state = lock()?;
+                    state.results.push(event.clone());
+                    state.events.push(event);
+                }
                 _ => publish(event)?,
             }
             Ok(())
@@ -156,7 +166,10 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
                 .any(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available)
         {
             lock()?.show_gpu_support = true;
-            publish(json!({"kind":"unavailable", "name":probe.name}))?;
+            publish(
+                json!({"kind":"unavailable", "key":probe.key, "name":probe.name,
+                           "gpu_passed":false, "cpu_passed":false}),
+            )?;
             continue;
         }
         lock()?
@@ -209,6 +222,7 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
             Err(error) => (false, error),
         };
         let guidance = crate::utility_probe::guidance(utility);
+        let guidance_applies = !passed && error.is_empty();
         let diagnostic = if !passed && error.is_empty() {
             &guidance
         } else {
@@ -216,7 +230,8 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
         };
         publish(
             json!({"kind":"utility", "key":utility, "passed":passed, "diagnostic":diagnostic,
-                       "guidance":guidance}),
+                       "guidance":guidance, "guidance_applies":guidance_applies,
+                       "guidance_policy":crate::utility_probe::guidance_policy(utility)}),
         )?;
     }
     let event = json!({"kind":"unsupported", "options":crate::compatibility_policy::unsupported()});
@@ -240,16 +255,27 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
     }
     state.last_poll = Some(Instant::now());
     let (summary, details) = crate::compatibility_policy::lines(&state.results);
+    let (localized_summary, localized_details) =
+        crate::compatibility_localized::lines(&state.results);
     let recommendation = crate::compatibility_policy::windows_recommendation(&state.results);
+    let pair_policy = crate::compatibility_policy::pair_policy(&state.results);
     let auto_waifu = state.results.iter().any(|event| {
         event["kind"] == "engine"
             && event["key"] == "waifu"
             && event["result"]["gpu_passed"] == true
     });
+    let complete = !state.running
+        && crate::compatibility_policy::complete(
+            &state.results,
+            state.done,
+            state.total,
+            state.failed,
+        );
     Ok(
-        json!({"running":state.running, "done":state.done, "total":state.total, "poll_after_ms":150,
+        json!({"running":state.running, "complete":complete, "done":state.done, "total":state.total, "poll_after_ms":150,
                "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
-               "recommendation":recommendation, "auto_waifu":auto_waifu,
+               "localized_summary":localized_summary, "localized_details":localized_details,
+               "recommendation":recommendation, "auto_waifu":auto_waifu, "pair_policy":pair_policy,
                "events":std::mem::take(&mut state.events)}),
     )
 }

@@ -8,6 +8,7 @@
 mod animation;
 mod animation_flow;
 mod compatibility_image;
+mod compatibility_localized;
 mod compatibility_plan;
 mod compatibility_policy;
 mod compatibility_suite;
@@ -494,11 +495,23 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
         }
         Request::ListModels { id } => {
             let models: Vec<ModelRecord> = model_records(application_directory);
-            Response::ok(id, "models", serde_json::json!({ "models": models }))
+            let proprietary =
+                compatibility_policy::proprietary(&models, &runtime_records(application_directory));
+            Response::ok(
+                id,
+                "models",
+                serde_json::json!({ "models": models, "proprietary": proprietary }),
+            )
         }
         Request::ValidateRuntime { id } => {
             let runtimes: Vec<RuntimeRecord> = runtime_records(application_directory);
-            Response::ok(id, "runtime", serde_json::json!({ "runtimes": runtimes }))
+            let proprietary =
+                compatibility_policy::proprietary(&model_records(application_directory), &runtimes);
+            Response::ok(
+                id,
+                "runtime",
+                serde_json::json!({ "runtimes": runtimes, "proprietary": proprietary }),
+            )
         }
         Request::Run {
             id,

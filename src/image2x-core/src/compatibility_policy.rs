@@ -1,6 +1,35 @@
 //! User-facing compatibility decisions independent of the widgets.
 use serde_json::{json, Value};
 
+/// Decide proprietary-model availability from one consistent inventory snapshot.
+pub(crate) fn proprietary(
+    models: &[crate::manifest::ModelRecord],
+    runtimes: &[crate::runtime::RuntimeRecord],
+) -> Value {
+    let runtime_available = runtimes
+        .iter()
+        .any(|runtime| runtime.engine == "realesrgan-ncnn-vulkan" && runtime.available);
+    let models: Vec<_> = models
+        .iter()
+        .filter(|model| model.distribution == "proprietary")
+        .collect();
+    let count = models.iter().filter(|model| model.available).count();
+    let status = if !runtime_available {
+        "runtime_missing"
+    } else if count == 0 {
+        "models_missing"
+    } else {
+        "available"
+    };
+    json!({
+        "status":status, "group_enabled":runtime_available,
+        "available_count":count, "total_count":models.len(),
+        "models":models.iter().map(|model| json!({
+            "name":model.name, "enabled":runtime_available && model.available
+        })).collect::<Vec<_>>()
+    })
+}
+
 pub(crate) fn unsupported() -> Vec<Value> {
     [
         (
@@ -60,8 +89,32 @@ pub(crate) fn unsupported() -> Vec<Value> {
         ),
     ]
     .into_iter()
-    .map(|(key, name, advice)| json!({"key":key, "name":name, "advice":advice, "passed":false}))
+    .map(|(key, name, advice)| {
+        let code = match key {
+            "waifu_fp16" | "waifu_old" => "legacy_runtime",
+            "srmd_cuda" => "cuda_runtime",
+            "rtx" => "rtx_driver",
+            "maxine" => "nvidia_sdk",
+            _ => "no_runtime",
+        };
+        json!({"key":key, "name":name, "advice":advice, "advice_code":code, "passed":false})
+    })
     .collect()
+}
+
+pub(crate) fn engine_advice(key: &str) -> &'static str {
+    match key {
+        "waifu" => "bundled_runtime",
+        "srmd" => "no_runtime",
+        "realsr" => "realsr_runtime",
+        "rife" => "rife_runtime",
+        "cain" => "cain_runtime",
+        "dain" => "dain_runtime",
+        "realesrgan" => "realesrgan_runtime",
+        "realcugan" => "realcugan_runtime",
+        "ifrnet" => "ifrnet_runtime",
+        _ => "none",
+    }
 }
 
 pub(crate) fn engine(result: &crate::engine_probe::CompatibilityProbe) -> Value {
@@ -76,11 +129,122 @@ pub(crate) fn engine(result: &crate::engine_probe::CompatibilityProbe) -> Value 
         Some(cpu) if cpu.passed => "pass",
         Some(_) => "fail",
     };
-    json!({"gpu_passed":gpu.passed, "gpu_diagnostic":gpu_diagnostic,
+    json!({"gpu_passed":gpu.passed, "compatible":gpu.passed || result.cpu.as_ref().is_some_and(|cpu| cpu.passed), "gpu_diagnostic":gpu_diagnostic,
+           "gpu_diagnostic_code":if !gpu.passed && !gpu.device_accepted && !gpu.device_name.is_empty() { "software_device" } else { "" },
+           "gpu_device_name":gpu.device_name,
            "cpu_passed":result.cpu.as_ref().is_some_and(|cpu| cpu.passed),
            "cpu_tested":result.cpu.is_some(),
            "cpu_diagnostic":result.cpu.as_ref().map(|cpu| cpu.diagnostic.as_str()).unwrap_or(""),
            "gpu_state":if gpu.passed { "pass" } else { "fail" }, "cpu_state":cpu_state})
+}
+
+/// Compute whether each displayed CPU checkbox is enabled.
+pub(crate) fn pair_policy(events: &[Value]) -> Value {
+    let keys = [
+        "waifu",
+        "waifu_fp16",
+        "waifu_old",
+        "srmd",
+        "anime_gpu",
+        "srmd_cuda",
+        "converter",
+        "caffe_gpu",
+        "caffe_cudnn",
+        "realsr",
+        "realesrgan",
+        "realcugan",
+        "rife",
+        "cain",
+        "dain",
+        "ifrnet",
+        "rtx",
+        "maxine",
+    ];
+    let mut enabled = serde_json::Map::new();
+    for key in keys {
+        let not_tested = events.iter().any(|event| {
+            event["kind"] == "not_tested"
+                && event["keys"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|entry| entry == key))
+        });
+        let gpu_passed = events.iter().any(|event| {
+            event["key"] == key
+                && match event["kind"].as_str() {
+                    Some("engine") => event["result"]["gpu_passed"] == true,
+                    Some("windows") => event["passed"] == true,
+                    _ => false,
+                }
+        });
+        enabled.insert(key.into(), Value::Bool(!gpu_passed && !not_tested));
+    }
+    Value::Object(enabled)
+}
+
+/// Only a fully reported suite can replace the previously displayed results.
+pub(crate) fn complete(events: &[Value], done: usize, total: usize, failed: bool) -> bool {
+    if failed || total == 0 || done != total {
+        return false;
+    }
+    if cfg!(target_os = "windows") {
+        let keys = [
+            "waifu",
+            "waifu_old",
+            "waifu_fp16",
+            "srmd",
+            "converter",
+            "anime_cpu",
+            "anime_gpu",
+            "caffe_cpu",
+            "caffe_gpu",
+            "caffe_cudnn",
+            "realsr",
+            "srmd_cuda",
+            "rife",
+            "cain",
+            "dain",
+            "ffmpeg",
+            "ffprobe",
+            "imagemagick",
+            "gifsicle",
+            "sox",
+        ];
+        keys.iter().all(|key| {
+            events
+                .iter()
+                .any(|event| event["kind"] == "windows" && event["key"] == *key)
+        }) && events.iter().any(|event| event["kind"] == "not_tested")
+    } else {
+        let engines = [
+            "waifu",
+            "realsr",
+            "srmd",
+            "realesrgan",
+            "realcugan",
+            "rife",
+            "cain",
+            "dain",
+            "ifrnet",
+        ];
+        let utilities = [
+            "apng",
+            "ffmpeg",
+            "ffprobe",
+            "imagemagick",
+            "gifsicle",
+            "sox",
+        ];
+        engines.iter().all(|key| {
+            events.iter().any(|event| {
+                (event["kind"] == "engine" || event["kind"] == "unavailable")
+                    && event["key"] == *key
+            })
+        }) && utilities.iter().all(|key| {
+            events
+                .iter()
+                .any(|event| event["kind"] == "utility" && event["key"] == *key)
+        }) && events.iter().any(|event| event["kind"] == "unsupported")
+    }
 }
 
 /// Build the summary and result dialog from recorded probe outcomes.

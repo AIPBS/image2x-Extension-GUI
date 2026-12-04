@@ -376,7 +376,8 @@ pub(crate) fn run(
         emit(json!({"kind":"windows", "key":check.key, "passed":passed, "diagnostic":diagnostic}))?;
     }
     emit(
-        json!({"kind":"not_tested", "keys":["realesrgan", "realcugan", "ifrnet", "rtx", "maxine", "apng"]}),
+        json!({"kind":"not_tested", "keys":["realesrgan", "realesrgan_cpu",
+        "realcugan", "realcugan_cpu", "ifrnet", "ifrnet_cpu", "rtx", "maxine", "apng"]}),
     )?;
     Ok(())
 }

@@ -35,12 +35,14 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
+#ifndef PLATFORM_LINUX
     const QString modelRecord = ui->comboBox_model_vulkan->currentIndex() == 1
         ? QStringLiteral("waifu2x-cunet")
         : (ui->comboBox_ImageStyle->currentIndex() == 0
                ? QStringLiteral("waifu2x-upconv-anime")
                : QStringLiteral("waifu2x-upconv-photo"));
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
+#endif
     QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
@@ -95,9 +97,9 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         ? QJsonValue(QJsonArray{customResolution.record.value("width").toInt(),
                                customResolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QString dimensions = customResolution.status == ResolutionLookup::Status::Found
-        ? customResolution.record.value("width") + "x" + customResolution.record.value("height")
-        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const QJsonValue customLabel = customResolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{customResolution.record.value("width"), customResolution.record.value("height")})
+        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID->currentText();
     const int tile = ui->spinBox_TileSize->value();
@@ -109,7 +111,8 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
-        {"denoise", DenoiseLevel}, {"model", modelRecord},
+        {"denoise", DenoiseLevel}, {"model_index", ui->comboBox_model_vulkan->currentIndex()},
+        {"style_index", ui->comboBox_ImageStyle->currentIndex()},
         {"tta", ui->checkBox_TTA_vulkan->isChecked()}, {"multi_gpu", multiGpu},
         {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
         {"tile", tile}, {"timeout_ms", 120000},
@@ -117,8 +120,10 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex() == 0},
-        {"scale_label", dimensions}
+        {"reprocess", ReProcess_MissingAlphaChannel},
+        {"version_index", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()},
+        {"scale_label", QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
+        {"custom_label", customLabel}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {
@@ -364,14 +369,12 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     }
     if(!result.succeeded() || !QFile::exists(OutputPath_tmp))
     {
-        if(SourceFile_fullPath_Original!=SourceFile_fullPath
-#ifdef PLATFORM_LINUX
-           && staging.autoRemove()
-#endif
-        )
+#ifndef PLATFORM_LINUX
+        if(SourceFile_fullPath_Original!=SourceFile_fullPath)
         {
             QFile::remove(SourceFile_fullPath);
         }
+#endif
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original
             +tr("]. Error: [Unable to scale the picture.] ") + result.diagnostic);
         emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -495,6 +498,10 @@ QImage QImage_source(SourceFile_fullPath_Original);
     }
 #endif
     //============================= 删除原文件 & 更新table status ============================
+#ifdef PLATFORM_LINUX
+    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    return 0;
+#else
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {
         QFile::remove(SourceFile_fullPath);
@@ -535,6 +542,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     qInfo().noquote() << "[image2x] image worker complete" << ThreadNumRunning;
     return 0;
+#endif
 }
 
 /*

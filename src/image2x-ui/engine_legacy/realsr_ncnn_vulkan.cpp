@@ -30,7 +30,9 @@
 int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
     //============================= 读取设置 ================================
+#ifndef PLATFORM_LINUX
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
+#endif
     QString modelRecord = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
         ? QStringLiteral("realsr-df2k-jpeg")
         : QStringLiteral("realsr-df2k");
@@ -66,9 +68,9 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QString dimensions = resolution.status == ResolutionLookup::Status::Found
-        ? resolution.record.value("width") + "x" + resolution.record.value("height")
-        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
+        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     QJsonValue sourceAlpha(QJsonValue::Null);
@@ -91,7 +93,9 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_label", dimensions}, {"source_has_alpha", sourceAlpha}
+        {"check_alpha", !ReProcess_MissingAlphaChannel},
+        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
+        {"custom_label", customLabel}, {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
@@ -440,6 +444,10 @@ QImage QImage_source(SourceFile_fullPath_Original);
         }
     }
 #endif
+#ifdef PLATFORM_LINUX
+    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    return 0;
+#else
     //============================= 删除原文件 &  & 更新table status ============================
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {
@@ -480,6 +488,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     ThreadNumRunning--;
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     return 0;
+#endif
 }
 
 /*

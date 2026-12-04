@@ -60,7 +60,9 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->comboBox_Denoise_RealCUGAN->currentIndex();
+#ifndef PLATFORM_LINUX
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
+#endif
     QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
@@ -93,10 +95,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QString dimensions = resolution.status == ResolutionLookup::Status::Found
-        ? resolution.record.value("width") + "x" + resolution.record.value("height")
-        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
-    const bool multiGpu = ui->checkBox_OutPath_isEnabled->isChecked();
+    const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
+        : QJsonValue(QJsonValue::Null);
+    const bool multiGpu = false;
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     QJsonValue sourceAlpha(QJsonValue::Null);
     if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
@@ -112,13 +114,15 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
         {"denoise", DenoiseLevel}, {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
         {"always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
-        {"tta", multiGpu}, {"multi_gpu", multiGpu},
+        {"tta", ui->checkBox_TTA_RealCUGAN->isChecked()}, {"multi_gpu", multiGpu},
         {"gpu", multiGpu ? QStringLiteral("auto") : ui->comboBox_GPUID_RealCUGAN->currentText()},
-        {"tile", QString::number(ui->spinBox_retry->value())}, {"timeout_ms", 120000},
+        {"tile", QString::number(ui->spinBox_TileSize_RealCUGAN->value())}, {"timeout_ms", 120000},
         {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_label", dimensions}, {"source_has_alpha", sourceAlpha}
+        {"check_alpha", !ReProcess_MissingAlphaChannel},
+        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
+        {"custom_label", customLabel}, {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
@@ -483,6 +487,10 @@ QImage QImage_source(SourceFile_fullPath_Original);
         }
     }
 #endif
+#ifdef PLATFORM_LINUX
+    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    return 0;
+#else
     //============================= 删除原文件 &  & 更新table status ============================
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {
@@ -523,6 +531,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     ThreadNumRunning--;
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     return 0;
+#endif
 }
 
 /*

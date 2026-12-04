@@ -32,8 +32,10 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
+#ifndef PLATFORM_LINUX
     const QString modelRecord = QStringLiteral("srmd");
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
+#endif
     QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
@@ -444,6 +446,10 @@ QImage QImage_source(SourceFile_fullPath_Original);
 #endif
 #endif
     //============================= 删除原文件 &  & 更新table status ============================
+#ifdef PLATFORM_LINUX
+    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    return 0;
+#else
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {
         QFile::remove(SourceFile_fullPath);
@@ -483,6 +489,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     ThreadNumRunning--;
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     return 0;
+#endif
 }
 
 /*

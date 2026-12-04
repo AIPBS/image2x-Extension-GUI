@@ -49,6 +49,102 @@
 
 int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
+#ifdef PLATFORM_LINUX
+    const QString original = Table_model_image->item(rowNum, 2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    const auto resolution = CustRes_lookup(original);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
+        return 0;
+    }
+    const bool hasCustom = resolution.status == ResolutionLookup::Status::Found;
+    const QJsonValue custom = hasCustom
+        ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
+        : QJsonValue(QJsonValue::Null);
+    const QString label = hasCustom
+        ? resolution.record.value("width") + "x" + resolution.record.value("height")
+        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const bool anime = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
+    const bool multiGpu = ui->checkBox_TTA_RealESRGAN->isChecked();
+    const QString gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
+    const QString id = QStringLiteral("realesrgan-image-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject job{
+        {"type", "realesrgan_full_job"}, {"id", id}, {"original", original},
+        {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", custom},
+        {"denoise", ui->spinBox_DenoiseLevel_image->value()}, {"anime", anime},
+        {"model_index", anime ? ui->comboBox_Model_2D_RealESRGAN->currentIndex()
+                              : ui->comboBox_Model_3D_RealESRGAN->currentIndex()},
+        {"tta", multiGpu}, {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"tile", ui->spinBox_TileSize_RealESRGAN->value()},
+        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1}, {"timeout_ms", 120000},
+        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"reprocessing", ReProcess_MissingAlphaChannel}, {"scale_label", label}
+    };
+    const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647,
+        [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {
+            if (!multiGpu) return;
+            const QString pollId = QStringLiteral("realesrgan-poll-%1")
+                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            const QJsonObject poll = backendClient->runRequestBlocking({
+                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}}, 1000);
+            if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
+                || poll.value("event").toString() != QStringLiteral("waifu_gpu_poll")) return;
+            const QJsonObject data = poll.value("data").toObject();
+            if (!data.value("count").isDouble() || data.value("count").toDouble() != 1) return;
+            const QJsonValue generationValue = data.value("generation");
+            const double number = generationValue.toDouble(-1);
+            if (!generationValue.isDouble() || number < 0 || number > 9007199254740991.0) return;
+            const qint64 generation = qint64(number);
+            if (double(generation) != number) return;
+            if (!allocations.contains(generation)) {
+                QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+                const int size = GPUIDs_List_MultiGPU_RealESRGAN.size();
+                int cursor = size ? qMax(0, GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU) % size : 0;
+                int searched = 0;
+                while (searched < size && GPUIDs_List_MultiGPU_RealESRGAN.at(cursor).value("isEnabled") != "true") {
+                    cursor = (cursor + 1) % size;
+                    ++searched;
+                }
+                if (searched < size) {
+                    const auto device = GPUIDs_List_MultiGPU_RealESRGAN.at(cursor);
+                    bool valid = false;
+                    const uint tile = device.value("TileSize").toUInt(&valid);
+                    if (valid && !device.value("ID").isEmpty()) {
+                        allocations.insert(generation, QJsonArray{QJsonObject{
+                            {"gpu", device.value("ID")}, {"tile", double(tile)}}});
+                        GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = (cursor + 1) % size;
+                    }
+                }
+            }
+            if (!allocations.contains(generation)) {
+                backendClient->cancelFramesBlocking(jobId);
+                return;
+            }
+            backendClient->runRequestBlocking({
+                {"type", "waifu_gpu_reply"}, {"id", QStringLiteral("realesrgan-gpu-%1")
+                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
+                {"job_id", jobId}, {"generation", number}, {"devices", allocations.value(generation)}}, 1000);
+        });
+    const QJsonObject result = response.value("data").toObject();
+    const QString output = result.value("output_path").toString();
+    if (response.value("id").toString() != id || !response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("realesrgan_still_result") || output.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to process the image: ") + result.value("message").toString());
+        return 0;
+    }
+    if (result.value("retried_alpha").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
+    const QString stagingDiagnostic = result.value("diagnostic").toString();
+    if (!stagingDiagnostic.isEmpty())
+        emit Send_TextBrowser_NewMessage(stagingDiagnostic);
+    FinishStillImageOutcome(rowNum, original, output);
+    return 0;
+#else
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
@@ -518,6 +614,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     ThreadNumRunning--;
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     return 0;
+#endif
 }
 
 /*

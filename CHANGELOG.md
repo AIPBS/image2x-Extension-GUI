@@ -40,6 +40,7 @@
 - Move current-file progress monitoring and finish-action sequencing into Rust.
 - Move image-processing output naming into the Rust backend.
 - Move settings backup and saved-file warning decisions into the Rust backend.
+- Keep custom-resolution records and finish-action coordination in Rust.
 
 ### Fixed
 - Keep progress updates and remaining-time estimates consistent across runs.
@@ -67,6 +68,7 @@
 - Preserve compatibility results on inventory refresh and complete Chinese translations.
 - Refresh existing compatibility results when the language changes.
 - Keep previous compatibility results when a suite is incomplete or cancelled.
+- Preserve the saved queue and report uncertain shutdown outcomes.
 
 ## v1.6.1 (2026-10-14)
 

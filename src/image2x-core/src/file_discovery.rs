@@ -28,6 +28,7 @@ pub struct DiscoveredFile {
     pub path: String,
     pub kind: &'static str,
     pub duplicate: bool,
+    pub insert: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,6 +36,7 @@ pub struct DiscoveryResult {
     pub files: Vec<DiscoveredFile>,
     pub skipped_non_utf8: usize,
     pub failures: Vec<DiscoveryFailure>,
+    pub complete: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +88,7 @@ pub(crate) fn discover(
     Ok(DiscoveryResult {
         files,
         skipped_non_utf8: skipped,
+        complete: failures.is_empty(),
         failures,
     })
 }
@@ -207,6 +210,7 @@ fn visit(
             path,
             kind,
             duplicate,
+            insert: !duplicate,
         });
     } else if metadata.is_dir() {
         let canonical = fs::canonicalize(path)?;

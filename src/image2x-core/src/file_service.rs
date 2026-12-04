@@ -9,10 +9,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum FileOperation {
     MakeDirectory {
@@ -46,14 +46,16 @@ pub enum FileOperation {
         width: Option<i32>,
         height: Option<i32>,
     },
-    PreprocessNames {
+    VideoNames {
         path: String,
     },
-    ConversionName {
-        original: String,
-        scaled: String,
-        format: String,
-        quality: i32,
+    VideoClipName {
+        path: String,
+        token: String,
+        reservation: String,
+    },
+    VideoOutputName {
+        path: String,
         dimensions: String,
         denoise: Option<i32>,
     },
@@ -72,6 +74,8 @@ pub enum FileOperation {
     Trash {
         path: String,
     },
+    TrashOriginal { path: String, output: String },
+    RemoveFile { path: String, output: String },
     Persist {
         path: String,
         source: String,
@@ -150,20 +154,14 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
             };
             return crate::file_naming::image_names(path, source, *scale, *denoise, custom);
         }
-        FileOperation::PreprocessNames { path } => {
-            return crate::file_naming::preprocess_names(path);
+        FileOperation::VideoNames { path } => {
+            return crate::file_naming::video_names(path);
         }
-        FileOperation::ConversionName {
-            original,
-            scaled,
-            format,
-            quality,
-            dimensions,
-            denoise,
-        } => {
-            return crate::file_naming::conversion_name(
-                original, scaled, format, *quality, dimensions, *denoise,
-            );
+        FileOperation::VideoClipName { path, token, reservation } => {
+            return crate::file_naming::video_clip_name(path, token, reservation);
+        }
+        FileOperation::VideoOutputName { path, dimensions, denoise } => {
+            return crate::file_naming::video_output_name(path, dimensions, *denoise);
         }
         FileOperation::DirectoryEmpty { path } => {
             let mut entries = fs::read_dir(checked_path(path)?)?;
@@ -239,36 +237,27 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
         }
         FileOperation::Trash { path } => {
             let path = checked_path(path)?;
-            if !path.exists() {
-                return Ok(json!({}));
+            fs::symlink_metadata(path)?;
+            // Wait for gio to finish before reporting that the file was trashed.
+            let status = Command::new("gio")
+                .arg("trash")
+                .arg("--")
+                .arg(path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!("gio trash failed: {status}")));
             }
-            #[cfg(windows)]
-            crate::file_trash_windows::trash(path)?;
-            #[cfg(target_os = "macos")]
-            {
-                // The script is fixed; the path is a separate argv item, not script text.
-                // The request waits for Finder to finish before reporting success.
-                let status = Command::new("/usr/bin/osascript")
-                    .arg("-e")
-                    .arg("on run argv\n set targetFile to POSIX file (item 1 of argv) as alias\n tell application \"Finder\" to delete targetFile\nend run")
-                    .arg(std::path::absolute(path)?)
-                    .status()?;
-                if !status.success() {
-                    return Err(io::Error::other(format!("Finder trash failed: {status}")));
-                }
-            }
-            #[cfg(all(not(windows), not(target_os = "macos")))]
-            {
-                // Wait for gio to finish before reporting that the file was trashed.
-                let status = Command::new("gio")
-                    .arg("trash")
-                    .arg("--")
-                    .arg(path)
-                    .status()?;
-                if !status.success() {
-                    return Err(io::Error::other(format!("gio trash failed: {status}")));
-                }
-            }
+        }
+        FileOperation::TrashOriginal { .. } => {
+            return Err(io::Error::other(
+                "source recycling requires a durable operation receipt",
+            ));
+        }
+        FileOperation::RemoveFile { path, output } => {
+            let _ = (path, output);
+            return Err(io::Error::other(
+                "source deletion requires a durable operation receipt",
+            ));
         }
         FileOperation::Persist { path, source } => {
             persist(checked_path(path)?, checked_path(source)?)?;

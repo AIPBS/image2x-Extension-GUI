@@ -3,12 +3,12 @@ use crate::file_movement::{self, Movement};
 use crate::file_service::{self, FileOperation};
 use crate::image_media;
 use crate::image_media_request::ImageMediaRequest;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AnimationFlow {
     Plan {
@@ -148,27 +148,11 @@ fn trash(path: &Path) -> Result<(), String> {
     .map_err(|e| format!("trash original: {e}"))?;
     Ok(())
 }
-fn replace(source: &Path, output: &Path, recycle: bool) -> Result<(), String> {
-    if fs::canonicalize(source).map_err(|e| e.to_string())?
-        == fs::canonicalize(output).map_err(|e| e.to_string())?
-    {
-        return Err("animation output is the original".into());
-    }
-    if !recycle {
-        return fs::rename(output, source).map_err(|e| format!("replace original: {e}"));
-    }
-    // The backup keeps the original alive until publication succeeds; no lock is held across trashing.
-    let backup = source.with_file_name(format!(
-        ".image2x-replaced-{}-{}",
-        std::process::id(),
-        uuid()
-    ));
-    fs::hard_link(source, &backup).map_err(|e| format!("original backup: {e}"))?;
-    if let Err(e) = fs::rename(output, source) {
-        let _ = fs::remove_file(&backup);
-        return Err(format!("replace original: {e}"));
-    }
-    trash(&backup)
+fn replace(source: &Path, output: &Path, recycle: bool) -> Result<PathBuf, String> {
+    let source = source.to_str().ok_or("invalid animation source path")?;
+    let output = output.to_str().ok_or("invalid animation output path")?;
+    crate::file_replace::replace(source, output, source, recycle)
+        .map_err(|error| format!("replace original: {error}"))
 }
 fn uuid() -> u128 {
     std::time::SystemTime::now()
@@ -310,9 +294,14 @@ pub(crate) fn run(
             {
                 return Err("animation output is the original".into());
             }
+            if replace_original || delete_original {
+                crate::file_delete::validate(&path, output)
+                    .map_err(|error| format!("invalid animation output: {error}"))?;
+            }
             let mut final_path = result.clone();
+            let mut recovery = None;
             if replace_original {
-                replace(&path, output, trash_replaced)?;
+                recovery = Some(replace(&path, output, trash_replaced)?);
                 final_path = path.to_string_lossy().into_owned();
             } else if delete_original {
                 if trash_original {
@@ -330,13 +319,16 @@ pub(crate) fn run(
                     keep_parent,
                     overwrite,
                 })
-                .map_err(|e| format!("move animation output: {e}"))?["path"]
+                .map_err(|e| match &recovery {
+                    Some(path) => format!("move animation output: {e}; recovery retained at {}", path.display()),
+                    None => format!("move animation output: {e}"),
+                })?["path"]
                     .as_str()
                     .ok_or("output path unavailable")?
                     .to_owned();
             }
             Ok(
-                json!({"status": if replace_original || delete_original { "Finished, original file deleted" } else { "Finished" }, "progress":true, "output": final_path}),
+                json!({"status": if replace_original || delete_original { "Finished, original file deleted" } else { "Finished" }, "progress":true, "output": final_path, "recovery": recovery}),
             )
         }
     }

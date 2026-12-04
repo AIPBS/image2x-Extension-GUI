@@ -4,12 +4,17 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Movement {
+    ReplaceOriginal {
+        original: String,
+        output: String,
+        trash: bool,
+    },
     ReplaceDirectory {
         source: String,
         destination: String,
@@ -32,6 +37,16 @@ pub enum Movement {
 
 pub fn execute(operation: Movement) -> io::Result<Value> {
     match operation {
+        Movement::ReplaceOriginal {
+            original,
+            output,
+            trash,
+        } => {
+            let naming = crate::file_naming::replacement_name(&original, &output)?;
+            let target = naming["path"].as_str().ok_or_else(|| io::Error::other("invalid replacement name"))?;
+            let recovery = crate::file_replace::replace(&original, &output, target, trash)?;
+            Ok(json!({"recovery": recovery}))
+        }
         Movement::ReplaceDirectory {
             source,
             destination,

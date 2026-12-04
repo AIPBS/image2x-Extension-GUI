@@ -201,3 +201,162 @@ fn execute(
     source: &str,
     intent: Value,
     recovery: Option<&Path>,
+    action: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Value> {
+    let id = valid_id(id)?;
+    let source = std::path::absolute(source)?;
+    let parent = source
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid source path"))?;
+    let journal = parent.join(format!("{PREFIX}{id}"));
+    let lock = parent.join(".image2x-operation-lock");
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| io::Error::other("operation receipt lock poisoned"))?;
+    if let Some(result) = receipt(&journal, &intent)? {
+        if let Err(lock_error) = recover_completed_lock(&lock, id) {
+            return Err(match result {
+                Err(error) => io::Error::other(format!("{error}; {lock_error}")),
+                Ok(_) => lock_error,
+            });
+        }
+        if let Ok(data) = &result {
+            finish_cleanup(parent, recovery, data)?;
+        }
+        return result;
+    }
+    // A directory lock prevents two backend processes from starting destructive
+    // operations there; a crash leaves it in place and is treated as uncertain.
+    fs::create_dir(&lock).map_err(|error| {
+        io::Error::other(format!(
+            "operation lock unavailable at {}: {error}",
+            lock.display()
+        ))
+    })?;
+    let owner = lock.join("owner");
+    let mut owner_file = OpenOptions::new().write(true).create_new(true).open(&owner)
+        .map_err(|error| io::Error::other(format!("operation lock retained at {}: {error}", lock.display())))?;
+    writeln!(owner_file, "{id}\n{}", std::process::id())
+        .and_then(|()| owner_file.sync_all())
+        .map_err(|error| io::Error::other(format!("operation lock retained at {}: {error}", lock.display())))?;
+    drop(owner_file);
+    fs::File::open(&lock).and_then(|file| file.sync_all())
+        .and_then(|()| fs::File::open(parent)?.sync_all())
+        .map_err(|error| io::Error::other(format!("operation lock retained at {}: {error}", lock.display())))?;
+    let result = run_locked(&journal, &intent, recovery, action);
+    if !matches!(receipt(&journal, &intent), Ok(Some(_))) {
+        return Err(io::Error::other(format!(
+            "operation outcome is unknown; lock retained at {}",
+            lock.display()
+        )));
+    }
+    if result.is_err()
+        && (recovery.is_some_and(Path::exists)
+            || result
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.to_string().contains("retained")))
+    {
+        return Err(io::Error::other(format!(
+            "{}; operation lock retained at {}",
+            result
+                .err()
+                .map_or_else(|| "operation failed".to_owned(), |error| error.to_string()),
+            lock.display()
+        )));
+    }
+    if let Err(error) = fs::remove_file(&owner).and_then(|()| fs::remove_dir(&lock)) {
+        return Err(io::Error::other(format!(
+            "operation lock retained at {}: {error}",
+            lock.display()
+        )));
+    }
+    result
+}
+
+fn recover_completed_lock(lock: &Path, id: &str) -> io::Result<()> {
+    let owner = lock.join("owner");
+    let text = match fs::read_to_string(&owner) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !lock.exists() => return Ok(()),
+        Err(error) => return Err(io::Error::other(format!("operation receipt exists; lock retained at {}: {error}", lock.display()))),
+    };
+    let mut lines = text.lines();
+    if lines.next() != Some(id) {
+        return Ok(());
+    }
+    let pid: u32 = lines.next().ok_or_else(|| io::Error::other("invalid operation lock owner"))?
+        .parse().map_err(|_| io::Error::other("invalid operation lock owner"))?;
+    if Path::new("/proc").join(pid.to_string()).exists() {
+        return Err(io::Error::other(format!("operation completed; cleanup is still pending at {}", lock.display())));
+    }
+    fs::remove_file(owner).and_then(|()| fs::remove_dir(lock))
+        .map_err(|error| io::Error::other(format!("operation completed; lock retained at {}: {error}", lock.display())))
+}
+
+fn run_locked(
+    journal: &PathBuf,
+    intent: &Value,
+    recovery: Option<&Path>,
+    action: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Value> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(journal)?;
+    writeln!(file, "{intent}")?;
+    file.sync_all()?;
+    fs::File::open(
+        journal
+            .parent()
+            .ok_or_else(|| io::Error::other("missing receipt directory"))?,
+    )?
+    .sync_all()?;
+    let result = action();
+    let outcome = match &result {
+        Ok(data) => json!({"ok":true,"data":data}),
+        Err(error) => json!({"ok":false,"error":error.to_string()}),
+    };
+    if let Err(error) = writeln!(file, "{outcome}").and_then(|()| file.sync_all()) {
+        return Err(io::Error::other(format!(
+            "operation outcome is unknown; receipt retained at {}: {error}",
+            journal.display()
+        )));
+    }
+    if let Ok(data) = &result {
+        let parent = journal.parent().ok_or_else(|| io::Error::other("missing receipt directory"))?;
+        if let Err(error) = finish_cleanup(parent, recovery, data) {
+            let outcome = json!({"ok": false, "error": error.to_string()});
+            writeln!(file, "{outcome}").and_then(|()| file.sync_all())
+                .map_err(|write_error| io::Error::other(format!(
+                    "operation outcome is unknown; receipt retained at {}: {write_error}", journal.display()
+                )))?;
+            return Err(error);
+        }
+    }
+    result
+}
+
+fn finish_cleanup(parent: &Path, recovery: Option<&Path>, data: &Value) -> io::Result<()> {
+    if let Some(recovery) = recovery {
+        match fs::remove_file(recovery) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io::Error::other(format!(
+                "completed deletion recovery retained at {}: {error}", recovery.display()
+            ))),
+        }
+    }
+    if let Some(path) = data.get("recovery").and_then(Value::as_str) {
+        let path = Path::new(path);
+        if path.try_exists()? {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            let directory = path.parent().ok_or_else(|| io::Error::other("invalid replacement recovery"))?;
+            if !name.starts_with(".image2x-replace-") || fs::canonicalize(directory)? != fs::canonicalize(parent)? {
+                return Err(io::Error::other("invalid replacement recovery path"));
+            }
+            crate::file_replace::cleanup_copies(path)?;
+        }
+    }
+    Ok(())
+}

@@ -5,6 +5,7 @@ vendor/models-open-source/
 vendor/models-non-free/
 dependencies/distributable/
 dependencies/non-free/
+/image2x-core/target/
 
 # Qt build artifacts
 *.o

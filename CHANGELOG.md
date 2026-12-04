@@ -36,6 +36,7 @@
 - Move resolution selection and progress counting into the Rust backend.
 - Move platform file handling and finish-action policy into the Rust backend.
 - Move directory enumeration and file monitoring into the Rust backend.
+- Move current-file progress monitoring and finish-action sequencing into Rust.
 - Move settings backup and saved-file warning decisions into the Rust backend.
 
 ### Fixed
@@ -57,6 +58,7 @@
 - Report interrupted compatibility checks and unavailable installer status clearly.
 - Reject invalid Windows compatibility outputs and mark untested checks clearly.
 - Restore translated compatibility and installer messages.
+- Report directory-listing failures and preserve frame folders on replacement errors.
 - Preserve compatibility results on inventory refresh and complete Chinese translations.
 - Refresh existing compatibility results when the language changes.
 

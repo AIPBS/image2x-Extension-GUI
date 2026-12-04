@@ -23,12 +23,15 @@
 #endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
+#include <QJsonArray>
+#include <QTemporaryDir>
+#include <QUuid>
 
 int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
     //============================= 读取设置 ================================
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
-    const QString modelRecord = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
+    QString modelRecord = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
         ? QStringLiteral("realsr-df2k-jpeg")
         : QStringLiteral("realsr-df2k");
     QString OutPutPath_Final ="";
@@ -54,6 +57,84 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
+#ifdef PLATFORM_LINUX
+    QTemporaryDir staging(QFileInfo(SourceFile_fullPath_Original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
+    if (!staging.isValid()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
+        return 0;
+    }
+    const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
+        ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
+        : QJsonValue(QJsonValue::Null);
+    const QString dimensions = resolution.status == ResolutionLookup::Status::Found
+        ? resolution.record.value("width") + "x" + resolution.record.value("height")
+        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    const bool multiGpu = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
+    const QString format = ui->comboBox_ImageSaveFormat->currentText();
+    QJsonValue sourceAlpha(QJsonValue::Null);
+    if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
+        const QImage image(SourceFile_fullPath_Original);
+        if (!image.isNull()) sourceAlpha = image.hasAlphaChannel();
+    }
+    const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject request{
+        {"type", "real_image"}, {"id", requestId}, {"engine", "realsr-ncnn-vulkan"},
+        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
+        {"denoise", 0}, {"variant", ui->comboBox_Model_RealsrNCNNVulkan->currentIndex()},
+        {"always_use_2x", false}, {"tta", ui->checkBox_TTA_RealsrNCNNVulkan->isChecked()},
+        {"multi_gpu", multiGpu},
+        {"gpu", multiGpu ? QStringLiteral("auto") : ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()},
+        {"tile", QString::number(ui->spinBox_TileSize_RealsrNCNNVulkan->value())}, {"timeout_ms", 120000},
+        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
+        {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_label", dimensions}, {"source_has_alpha", sourceAlpha}
+    };
+    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
+        [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
+            if (!multiGpu) return;
+            const QJsonObject polled = backendClient->runRequestBlocking({
+                {"type", "srmd_gpu_poll"}, {"id", "real-gpu-poll"}, {"target_id", jobId}}, 1000);
+            if (!polled.value("ok").toBool() || polled.value("event").toString() != "srmd_gpu_poll") return;
+            const QJsonObject data = polled.value("data").toObject();
+            const QJsonValue stageValue = data.value("stage");
+            const QJsonValue generationValue = data.value("generation");
+            const int stage = stageValue.toInt(-1);
+            const double generation = generationValue.toDouble(-1);
+            if (!stageValue.isDouble() || stage < 0 || double(stage) != stageValue.toDouble()
+                || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
+                || double(qint64(generation)) != generation) return;
+            const qint64 key = qint64(generation);
+            if (!allocations.contains(key)) allocations.insert(key, RealsrNcnnVulkan_MultiGPU());
+            const auto selected = allocations.value(key);
+            backendClient->runRequestBlocking({
+                {"type", "srmd_gpu_supply"}, {"id", "real-gpu-supply"}, {"target_id", jobId},
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
+                {"tile", selected.value("TileSize")}}, 1000);
+        });
+    const QJsonObject data = response.value("data").toObject();
+    if (response.value("id").toString() != requestId || !data.value("cleanup_confirmed").toBool()) {
+        staging.setAutoRemove(false);
+        qWarning().noquote() << "[image2x] unconfirmed image cleanup; staging retained:" << staging.path();
+    }
+    if (response.value("id").toString() != requestId || !response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("real_image_result") || !data.value("succeeded").toBool()) {
+        QString diagnostic = data.value("diagnostic").toString();
+        if (diagnostic.isEmpty()) diagnostic = data.value("message").toString();
+        Image_ProcessingFailed(rowNum, tr("Unable to scale the picture: ") + diagnostic);
+        return 0;
+    }
+    if (data.value("alpha_reprocessed").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+    OutPutPath_Final = data.value("output_path").toString();
+    if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
+        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
+        return 0;
+    }
+#else
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
     if (SourceFile_fullPath.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
@@ -112,19 +193,111 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         }
     }
     //===============
+#ifdef PLATFORM_LINUX
+    QJsonObject names;
+    if (!processingImageNames(backendClient, SourceFile_fullPath, SourceFile_fullPath, ScaleRatio,
+                              0, CustRes_isEnabled, CustRes_width, CustRes_height, &names, true))
+    {
+        Image_ProcessingFailed(rowNum, tr("Unable to plan image output names."));
+        return 0;
+    }
+    const QString file_name = names.value("base_name").toString();
+    const QString file_ext = names.value("extension").toString();
+    const QString file_path = names.value("directory").toString();
+    const QString OutPut_Path = names.value("output").toString();
+#else
     QFileInfo fileinfo(SourceFile_fullPath);
     QString file_name = file_getBaseName(SourceFile_fullPath);
     QString file_ext = fileinfo.suffix();
     QString file_path = file_getFolderPath(fileinfo);
     QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+file_ext+".png";
+#endif
     //============================== 放大 =======================================
+    QList<BackendImageStage> stages;
+    int ScaleRatio_tmp = 0;
+    QString planningError;
+#ifdef PLATFORM_LINUX
+    QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("plan_realsr_image")},
+        {QStringLiteral("id"), QStringLiteral("realsr-image-plan")},
+        {QStringLiteral("input_path"), SourceFile_fullPath},
+        {QStringLiteral("directory"), file_path},
+        {QStringLiteral("base_name"), file_name},
+        {QStringLiteral("extension"), file_ext},
+        {QStringLiteral("scale"), ScaleRatio},
+    };
+    QJsonObject response = backendClient->runRequestBlocking(request, 5000);
+    QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (response.value(QStringLiteral("ok")).toBool()
+        && response.value(QStringLiteral("event")).toString() == QStringLiteral("realsr_image_plan")
+        && data.value(QStringLiteral("stages")).isArray())
+    {
+        QJsonArray devices;
+        const bool multiGpu = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
+        for (const QJsonValue &stage : data.value(QStringLiteral("stages")).toArray())
+        {
+            Q_UNUSED(stage);
+            if (multiGpu)
+            {
+                const QMap<QString, QString> gpu = RealsrNcnnVulkan_MultiGPU();
+                devices.append(QJsonObject{{QStringLiteral("gpu"), gpu.value(QStringLiteral("ID"))},
+                                           {QStringLiteral("tile"), gpu.value(QStringLiteral("TileSize"))}});
+            }
+            else
+            {
+                devices.append(QJsonObject{
+                    {QStringLiteral("gpu"), ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()},
+                    {QStringLiteral("tile"), QString::number(ui->spinBox_TileSize_RealsrNCNNVulkan->value())}});
+            }
+        }
+        request.insert(QStringLiteral("settings"), QJsonObject{
+            {QStringLiteral("variant"), ui->comboBox_Model_RealsrNCNNVulkan->currentIndex()},
+            {QStringLiteral("engine_directory"), resolveEngineDirectory(Current_Path, "realsr-ncnn-vulkan")},
+            {QStringLiteral("tta"), ui->checkBox_TTA_RealsrNCNNVulkan->isChecked()},
+            {QStringLiteral("multi_gpu"), multiGpu},
+            {QStringLiteral("devices"), devices}});
+        response = backendClient->runRequestBlocking(request, 5000);
+        data = response.value(QStringLiteral("data")).toObject();
+    }
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("realsr_image_plan"))
+    {
+        planningError = data.value(QStringLiteral("message")).toString();
+        if (planningError.isEmpty())
+            planningError = QStringLiteral("Rust backend did not provide a RealSR image plan.");
+    }
+    else
+    {
+        ScaleRatio_tmp = data.value(QStringLiteral("scale")).toInt();
+        modelRecord = data.value(QStringLiteral("model")).toString();
+        for (const QJsonValue &value : data.value(QStringLiteral("stages")).toArray())
+        {
+            const QJsonObject stage = value.toObject();
+            const QString input = stage.value(QStringLiteral("input_path")).toString();
+            const QString output = stage.value(QStringLiteral("output_path")).toString();
+            const QJsonValue argsValue = stage.value(QStringLiteral("args"));
+            QStringList arguments;
+            bool valid = !input.isEmpty() && !output.isEmpty() && argsValue.isArray();
+            for (const QJsonValue &argument : argsValue.toArray())
+            {
+                if (!argument.isString())
+                    valid = false;
+                arguments.append(argument.toString());
+            }
+            if (!valid)
+            {
+                planningError = QStringLiteral("Rust backend returned an invalid RealSR image plan.");
+                break;
+            }
+            stages.append(BackendImageStage{input, output, arguments});
+        }
+        if (stages.isEmpty() || ScaleRatio_tmp < 4 || modelRecord.isEmpty())
+            planningError = QStringLiteral("Rust backend returned an invalid RealSR image plan.");
+    }
+#else
     QString program = backendClient->runtimeExecutable(
         QStringLiteral("realsr-ncnn-vulkan"));
-    const QString workingDirectory = backendClient->runtimeDirectory(
-        QStringLiteral("realsr-ncnn-vulkan"));
-    //==========
-    int ScaleRatio_tmp=Calculate_Temporary_ScaleRatio_RealsrNCNNVulkan(ScaleRatio);
-    QList<BackendImageStage> stages;
+    ScaleRatio_tmp = Calculate_Temporary_ScaleRatio_RealsrNCNNVulkan(ScaleRatio);
     QString inputPath = SourceFile_fullPath;
     for(int i=4; i<=ScaleRatio_tmp; i*=4)
     {
@@ -137,9 +310,14 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         stages.append(BackendImageStage{inputPath, outputPath, commandParts.mid(1)});
         inputPath = outputPath;
     }
-    const BackendProcessResult result = backendClient->runImageStagesBlocking(
-        QStringLiteral("realsr-ncnn-vulkan"), modelRecord, stages, 120000,
-        ui->spinBox_retry->value() + ForceRetryCount - 1);
+#endif
+    BackendProcessResult result;
+    if (planningError.isEmpty())
+        result = backendClient->runImageStagesBlocking(
+            QStringLiteral("realsr-ncnn-vulkan"), modelRecord, stages, 120000,
+            ui->spinBox_retry->value() + ForceRetryCount - 1);
+    else
+        result.diagnostic = planningError;
     QString OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
     if (!result.succeeded() || !QFile::exists(OutputPath_tmp))
     {
@@ -213,8 +391,8 @@ QImage qimage_adj(OutputPath_tmp);
     }
     if(CustRes_isEnabled)
     {
-        QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+file_ext+".png";
 #ifdef PLATFORM_LINUX
+        const QString OutPut_Path_CustRes = names.value("custom_output").toString();
         if (!ImageRequest::publish(backendClient, OutPut_Path, OutPut_Path_CustRes, SourceFile_fullPath_Original))
         {
             emit Send_TextBrowser_NewMessage(tr("Unable to save the resized image."));
@@ -226,6 +404,7 @@ QImage qimage_adj(OutputPath_tmp);
             return 0;
         }
 #else
+        QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+file_ext+".png";
         QFile::remove(OutPut_Path_CustRes);
         QFile::rename(OutPut_Path,OutPut_Path_CustRes);
 #endif
@@ -260,6 +439,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
             return Realsr_NCNN_Vulkan_Image(rowNum,true);
         }
     }
+#endif
     //============================= 删除原文件 &  & 更新table status ============================
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {

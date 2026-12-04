@@ -52,6 +52,7 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
+#ifndef PLATFORM_LINUX
     const QStringList animeModels{
         QStringLiteral("realesr-animevideov3-x2"),
         QStringLiteral("realesr-animevideov3-x3"),
@@ -72,6 +73,13 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         && selectedModelIndex < selectedModels.size()
         ? selectedModels.at(selectedModelIndex)
         : QString();
+#else
+    const bool animeStyle = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
+    const int selectedModelIndex = animeStyle
+        ? ui->comboBox_Model_2D_RealESRGAN->currentIndex()
+        : ui->comboBox_Model_3D_RealESRGAN->currentIndex();
+    QString modelRecord;
+#endif
     QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
@@ -159,16 +167,59 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     QString file_path = file_getFolderPath(fileinfo);
     QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
     //============================== 放大 =======================================
+    int ScaleRatio_tmp = 0;
+    QList<BackendImageStage> stages;
+    QString planningError;
+#ifdef PLATFORM_LINUX
+    QJsonObject request{
+        {"type", "plan_realesrgan_image"}, {"id", "realesrgan-image-plan"},
+        {"input_path", SourceFile_fullPath}, {"directory", file_path},
+        {"base_name", file_name}, {"extension", file_ext}, {"scale", ScaleRatio},
+        {"denoise", DenoiseLevel}, {"anime", animeStyle}, {"model_index", selectedModelIndex},
+        {"tta", ui->checkBox_TTA_RealESRGAN->isChecked()},
+        {"gpu_on_demand", ui->checkBox_TTA_RealESRGAN->isChecked()},
+        {"tile", ui->spinBox_TileSize_RealESRGAN->value()}
+    };
+    const QString gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
+    if (gpu != QStringLiteral("auto")) request.insert("gpu", gpu);
+    const QJsonObject response = backendClient->runRequestBlocking(request, 5000);
+    const QJsonObject data = response.value("data").toObject();
+    if (planningError.isEmpty() && (!response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("realesrgan_image_plan")))
+        planningError = data.value("message").toString(QStringLiteral("Unable to plan Real-ESRGAN image."));
+    if (planningError.isEmpty())
+    {
+        modelRecord = data.value("model").toString();
+        ScaleRatio_tmp = data.value("scale").toInt();
+        const QJsonValue stageValues = data.value("stages");
+        if (!stageValues.isArray()) planningError = QStringLiteral("Invalid Real-ESRGAN image plan.");
+        for (const QJsonValue &value : stageValues.toArray())
+        {
+            const QJsonObject stage = value.toObject();
+            const QString input = stage.value("input_path").toString();
+            const QString output = stage.value("output_path").toString();
+            const QJsonValue argumentsValue = stage.value("args");
+            QStringList arguments;
+            bool valid = !input.isEmpty() && !output.isEmpty() && argumentsValue.isArray();
+            for (const QJsonValue &argument : argumentsValue.toArray()) {
+                if (!argument.isString()) valid = false;
+                arguments.append(argument.toString());
+            }
+            if (!valid) {
+                planningError = QStringLiteral("Invalid Real-ESRGAN image plan.");
+                break;
+            }
+            stages.append(BackendImageStage{input, output, arguments});
+        }
+        if (modelRecord.isEmpty() || ScaleRatio_tmp < 2 || stages.isEmpty())
+            planningError = QStringLiteral("Invalid Real-ESRGAN image plan.");
+    }
+#else
     QString program = backendClient->runtimeExecutable(
         QStringLiteral("realesrgan-ncnn-vulkan"));
-    const QString workingDirectory = backendClient->runtimeDirectory(
-        QStringLiteral("realesrgan-ncnn-vulkan"));
-    //==========
     QMap<QString,int> result_map = Calculate_ScaleRatio_RealESRGAN_NCNNVulkan(ScaleRatio);
-    int ScaleRatio_tmp=result_map["ScaleRatio_tmp"];
+    ScaleRatio_tmp=result_map["ScaleRatio_tmp"];
     int Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
-    //======
-    QList<BackendImageStage> stages;
     QString inputPath = SourceFile_fullPath;
     for(int i=Initial_ScaleRatio; i<=ScaleRatio_tmp; i*=Initial_ScaleRatio)
     {
@@ -183,9 +234,127 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         stages.append(BackendImageStage{inputPath, outputPath, commandParts.mid(1)});
         inputPath = outputPath;
     }
-    const BackendProcessResult result = backendClient->runImageStagesBlocking(
-        QStringLiteral("realesrgan-ncnn-vulkan"), modelRecord, stages, 120000,
-        ui->spinBox_retry->value() + ForceRetryCount - 1);
+#endif
+#ifdef PLATFORM_LINUX
+    const QString scaleLabel = customResolution.status == ResolutionLookup::Status::Found
+        ? customResolution.record.value("width") + "x" + customResolution.record.value("height")
+        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
+    QJsonObject finishRequest{
+        {"original_path", SourceFile_fullPath_Original}, {"prepared_path", SourceFile_fullPath},
+        {"output_path", stages.isEmpty() ? QString() : stages.last().outputPath},
+        {"scale", ScaleRatio}, {"actual_scale", ScaleRatio_tmp}, {"aspect", Image_AspectMode()},
+        {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"reprocessing", ReProcess_MissingAlphaChannel}, {"scale_label", scaleLabel},
+        {"denoise", DenoiseLevel}
+    };
+    if (CustRes_isEnabled) {
+        finishRequest.insert("custom_width", CustRes_width);
+        finishRequest.insert("custom_height", CustRes_height);
+    }
+    QJsonObject jobResponse;
+    if (planningError.isEmpty()) {
+        const QString jobId = QStringLiteral("realesrgan-still-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const int retryCount = ui->spinBox_retry->value() + ForceRetryCount - 1;
+        const QJsonObject job{{"type", "realesrgan_still_job"}, {"id", jobId},
+            {"plan", request}, {"finish", finishRequest},
+            {"model", modelRecord}, {"retry_count", retryCount}, {"timeout_ms", 120000},
+            {"preprocess_enabled", ui->checkBox_PreProcessImage->isChecked()}};
+        const qint64 maxWait = qMin<qint64>(2000000000,
+            7200000LL + 240000LL * qMax(1, int(stages.size())) * (qint64(qMax(0, retryCount)) + 1));
+        auto future = std::async(std::launch::async, [this, job, maxWait] {
+            return backendClient->runRequestBlocking(job, int(maxWait));
+        });
+        bool cancelled = false;
+        bool stopObserved = false;
+        QMap<qint64, QJsonArray> allocatedDevices;
+        while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready) {
+            if (waifu2x_STOP || QProcess_stop) {
+                stopObserved = true;
+                if (!cancelled) cancelled = backendClient->cancelFramesBlocking(jobId);
+                continue;
+            }
+            if (!ui->checkBox_TTA_RealESRGAN->isChecked()) continue;
+            const QString pollId = QStringLiteral("realesrgan-poll-%1")
+                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+            const QJsonObject poll = backendClient->runRequestBlocking({
+                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}
+            }, 1000);
+            if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
+                || poll.value("event").toString() != QStringLiteral("waifu_gpu_poll")) continue;
+            const QJsonObject pollData = poll.value("data").toObject();
+            const QJsonValue countValue = pollData.value("count");
+            const int count = countValue.toInt(-1);
+            if (!countValue.isDouble() || count != 1
+                || countValue.toDouble() != count || count < 1) continue;
+            const QJsonValue generationValue = pollData.value("generation");
+            const double number = generationValue.toDouble(-1);
+            if (!generationValue.isDouble() || number < 0 || number > 9007199254740991.0) continue;
+            const qint64 generation = qint64(number);
+            if (double(generation) != number) continue;
+            if (!allocatedDevices.contains(generation)) {
+                // Allocate against the same cursor used by animated jobs, without
+                // holding the lock while either engine process runs.
+                QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+                const int size = GPUIDs_List_MultiGPU_RealESRGAN.size();
+                int cursor = size ? qMax(0, GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU) % size : 0;
+                QJsonArray devices;
+                for (int pass = 0; pass < count && size; ++pass) {
+                    int searched = 0;
+                    while (searched < size && GPUIDs_List_MultiGPU_RealESRGAN.at(cursor).value("isEnabled") != "true") {
+                        cursor = (cursor + 1) % size;
+                        ++searched;
+                    }
+                    if (searched == size) break;
+                    const auto selected = GPUIDs_List_MultiGPU_RealESRGAN.at(cursor);
+                    bool validTile = false;
+                    const uint tile = selected.value("TileSize").toUInt(&validTile);
+                    if (!validTile || selected.value("ID").isEmpty()) break;
+                    devices.append(QJsonObject{{"gpu", selected.value("ID")}, {"tile", double(tile)}});
+                    cursor = (cursor + 1) % size;
+                }
+                if (devices.size() == count) {
+                    allocatedDevices.insert(generation, devices);
+                    GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = cursor;
+                }
+            }
+            if (!allocatedDevices.contains(generation)) {
+                backendClient->cancelFramesBlocking(jobId);
+                continue;
+            }
+            backendClient->runRequestBlocking({
+                {"type", "waifu_gpu_reply"},
+                {"id", QStringLiteral("realesrgan-gpu-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
+                {"job_id", jobId}, {"generation", number}, {"devices", allocatedDevices.value(generation)}
+            }, 1000);
+        }
+        jobResponse = future.get();
+        if (stopObserved && jobResponse.value("ok").toBool())
+            planningError = cancelled
+                ? QStringLiteral("Cancellation was accepted but the image job reported success.")
+                : QStringLiteral("Image cancellation was not confirmed; output was retained.");
+    }
+    const QJsonObject jobData = jobResponse.value("data").toObject();
+    if (!planningError.isEmpty() || !jobResponse.value("ok").toBool()
+        || jobResponse.value("event").toString() != QStringLiteral("realesrgan_still_result")
+        || jobData.value("output_path").toString().isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to process the image: ")
+            + (planningError.isEmpty() ? jobData.value("message").toString() : planningError));
+        return 0;
+    }
+    OutPutPath_Final = jobData.value("output_path").toString();
+    if (jobData.value("retried_alpha").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
+#else
+    BackendProcessResult result;
+    if (planningError.isEmpty())
+        result = backendClient->runImageStagesBlocking(
+            QStringLiteral("realesrgan-ncnn-vulkan"), modelRecord, stages, 120000,
+            ui->spinBox_retry->value() + ForceRetryCount - 1);
+    else
+        result.diagnostic = planningError;
     QString OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
     if (!result.succeeded() || !QFile::exists(OutputPath_tmp))
     {
@@ -306,10 +475,13 @@ QImage QImage_source(SourceFile_fullPath_Original);
             return RealESRGAN_NCNN_Vulkan_Image(rowNum,true);
         }
     }
+#endif
     //============================= 删除原文件 &  & 更新table status ============================
     if(SourceFile_fullPath_Original!=SourceFile_fullPath)
     {
+#ifndef PLATFORM_LINUX
         QFile::remove(SourceFile_fullPath);
+#endif
         SourceFile_fullPath = SourceFile_fullPath_Original;
     }
     if(DelOriginal)

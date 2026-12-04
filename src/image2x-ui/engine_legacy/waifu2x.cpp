@@ -20,6 +20,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QUuid>
 #ifdef PLATFORM_LINUX
 #include <QImageReader>
 #include <memory>
@@ -460,8 +461,13 @@ int MainWindow::Waifu2xMainThread()
             || (video && ui->checkBox_FrameInterpolationOnly_Video->isChecked()))
             return true;
         const QString path = model->index(row, 2).data().toString();
-        if (!CustRes_isContained(path)) return true;
-        const QMap<QString, QString> target = CustRes_getResMap(path);
+        const auto resolution = CustRes_lookup(path);
+        if (resolution.status == ResolutionLookup::Status::Error) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+            return false;
+        }
+        if (resolution.status == ResolutionLookup::Status::Absent) return true;
+        const QMap<QString, QString> target = resolution.record;
         QMap<QString, int> source;
         if (video)
             source = video_get_Resolution(path);
@@ -577,7 +583,14 @@ int MainWindow::Waifu2xMainThread()
                 continue;
             }
             //=========== 判断是不是apng ==========
-            if(APNG_isAnimatedPNG(currentRowNumber)==true)
+            const auto animated = APNG_isAnimatedPNG(currentRowNumber);
+            if (!animated)
+            {
+                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                emit Send_progressbar_Add();
+                continue;
+            }
+            if(*animated)
             {
                 //等待其他线程结束
 #ifdef PLATFORM_LINUX
@@ -867,18 +880,22 @@ int MainWindow::Waifu2xMainThread()
 #endif
                 )
             {
-                isNeedRemoveFromCustResList = Gif_DoubleScaleRatioPrep(currentRowNumber);
-                if (!isNeedRemoveFromCustResList && !CustRes_isContained(sourceFileFullPath))
+                const auto prepared = Gif_DoubleScaleRatioPrep(currentRowNumber);
+                if (!prepared)
                 {
                     emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
                     emit Send_progressbar_Add();
                     continue;
                 }
+                isNeedRemoveFromCustResList = *prepared;
             }
             //=========
 #ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("begin_exclusive"), 1, currentRowNumber))
-            { abortQueue(); return 0; }
+            {
+                if (isNeedRemoveFromCustResList) Gif_RemoveFromCustResList(currentRowNumber);
+                abortQueue(); return 0;
+            }
 #endif
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
@@ -929,7 +946,9 @@ int MainWindow::Waifu2xMainThread()
 #endif
             }
             //========
-            if(isNeedRemoveFromCustResList == true)Gif_RemoveFromCustResList(currentRowNumber);
+            const bool temporaryRemoved = !isNeedRemoveFromCustResList || Gif_RemoveFromCustResList(currentRowNumber);
+            if (!temporaryRemoved)
+                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
             //========
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1

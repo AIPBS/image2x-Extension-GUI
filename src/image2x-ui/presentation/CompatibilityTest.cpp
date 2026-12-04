@@ -233,8 +233,12 @@ void MainWindow::UpdateProprietaryModelAvailability(const QJsonObject &event)
             proprietaryCompatibilityCheckboxes.insert(name, checkbox);
         }
         proprietaryCompatibilityLayout->addWidget(checkbox, index / 3, index % 3);
-        checkbox->setEnabled(model.value(QStringLiteral("enabled")).toBool());
-        checkbox->setChecked(false);
+        const bool enabled = model.value(QStringLiteral("enabled")).toBool();
+        if (!enabled) {
+            checkbox->setChecked(false);
+            checkbox->setToolTip(tr("Proprietary W2xEX model. It is tested only when its model files are installed."));
+        }
+        checkbox->setEnabled(enabled);
     }
     for (auto it = proprietaryCompatibilityCheckboxes.begin(); it != proprietaryCompatibilityCheckboxes.end();) {
         if (present.contains(it.key())) { ++it; continue; }
@@ -732,7 +736,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
     QMetaObject::invokeMethod(this, [this, proprietaryResults] {
         for (auto it = proprietaryResults.cbegin(); it != proprietaryResults.cend(); ++it) {
             QCheckBox *checkbox = proprietaryCompatibilityCheckboxes.value(it.key(), nullptr);
-            if (!checkbox) continue;
+            if (!checkbox || !checkbox->isEnabledTo(proprietaryCompatibilityGroup)) continue;
             const QJsonObject result = it.value();
             checkbox->setChecked(result.value(QStringLiteral("compatible")).toBool());
             checkbox->setToolTip(tr("GPU: %1; CPU fallback: %2").arg(

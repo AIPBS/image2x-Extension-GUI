@@ -57,6 +57,7 @@
 - Report interrupted compatibility checks and unavailable installer status clearly.
 - Reject invalid Windows compatibility outputs and mark untested checks clearly.
 - Restore translated compatibility and installer messages.
+- Preserve compatibility results on inventory refresh and complete Chinese translations.
 
 ## v1.6.1 (2026-10-14)
 

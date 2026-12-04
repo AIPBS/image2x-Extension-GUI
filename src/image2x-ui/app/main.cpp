@@ -20,6 +20,7 @@
 #include "mainwindow.h"
 
 #include <QApplication>
+#include <memory>
 
 int main(int argc, char *argv[])
 {
@@ -55,7 +56,14 @@ int main(int argc, char *argv[])
     }
     if (qEnvironmentVariableIsSet("IMAGE2X_AUTORUN_STILL_IMAGE"))
     {
-        const auto runStillImage = [w] {
+        const auto started = std::make_shared<bool>(false);
+        const auto runStillImage = [w, started] {
+            if (*started) return;
+            *started = true;
+            if (w->inputDiscoveryActive) {
+                qWarning() << "Automatic input scan skipped: a file scan is already in progress.";
+                return;
+            }
             QObject::connect(w, &MainWindow::Send_Read_urls_finfished, w, [w, done = false](bool success) mutable {
                 if (!done && success)
                     QMetaObject::invokeMethod(w, "on_pushButton_Start_clicked", Qt::QueuedConnection);

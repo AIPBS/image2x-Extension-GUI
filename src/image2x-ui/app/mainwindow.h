@@ -142,6 +142,7 @@ public:
     void startInputDiscovery(const QStringList &paths, bool recursive);
     QFuture<QJsonObject> inputDiscoveryFuture;
     std::atomic_bool inputDiscoveryStop{false};
+    bool inputDiscoveryActive = false;
     bool AddNew_gif=false;//判断是否有新增文件-gif
     bool AddNew_image=false;//判断是否有新增文件-图片
     bool AddNew_video=false;//判断是否有新增文件-视频

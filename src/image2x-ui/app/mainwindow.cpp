@@ -1162,6 +1162,10 @@ void MainWindow::on_pushButton_Save_GlobalFontSize_clicked()
 */
 void MainWindow::on_pushButton_BrowserFile_clicked()
 {
+    if (inputDiscoveryActive) {
+        emit Send_TextBrowser_NewMessage(tr("A file scan is already in progress."));
+        return;
+    }
     QString Last_browsed_path = Current_Path+"/LastBrowsedPath_W2xEX.ini";
     //======== 生成 扩展名过滤 字符串 =========
     QStringList nameFilters;
@@ -1230,20 +1234,6 @@ void MainWindow::on_pushButton_BrowserFile_clicked()
     QString folder_lastPath = file_getFolderPath(lastPath);
     configIniWrite->setValue("/Path", folder_lastPath);
     //===============================================================
-    AddNew_gif=false;
-    AddNew_image=false;
-    AddNew_video=false;
-    //================== 界面管制 ========================
-    ui_tableViews_setUpdatesEnabled(false);
-    ui->groupBox_Setting->setEnabled(0);
-    ui->groupBox_FileList->setEnabled(0);
-    ui->groupBox_InputExt->setEnabled(0);
-    pushButton_Start_setEnabled_self(0);
-    ui->checkBox_ScanSubFolders->setEnabled(0);
-    this->setAcceptDrops(0);
-    ui->label_DropFile->setText(tr("Adding files, please wait."));
-    emit Send_TextBrowser_NewMessage(tr("Adding files, please wait."));
-    //===================================================
     startInputDiscovery(Input_path_List, false);
 }
 

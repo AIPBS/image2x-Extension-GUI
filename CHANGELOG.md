@@ -50,6 +50,7 @@
 - Correct image-dimension error handling and restore the Linux application build.
 - Stop video assembly when required frame inspection fails.
 - Report video assembly errors instead of treating an old output as successful.
+- Preserve valid discoveries when another selected path fails.
 - Keep apply-to-all resolution changes consistent when the file list changes.
 - Recognize uppercase image extensions when calculating custom resolutions.
 - Show untested compatibility fallbacks as not tested.

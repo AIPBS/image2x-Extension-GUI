@@ -8,13 +8,23 @@
 
 void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
 {
-    for (const QString &path : paths) {
-        if (path.isEmpty()) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to scan files: the path is not a local file."));
-            emit Send_Read_urls_finfished(false);
-            return;
-        }
+    if (inputDiscoveryActive) {
+        emit Send_TextBrowser_NewMessage(tr("A file scan is already in progress."));
+        return;
     }
+    inputDiscoveryActive = true;
+    AddNew_gif = false;
+    AddNew_image = false;
+    AddNew_video = false;
+    ui_tableViews_setUpdatesEnabled(false);
+    ui->groupBox_Setting->setEnabled(false);
+    ui->groupBox_FileList->setEnabled(false);
+    ui->groupBox_InputExt->setEnabled(false);
+    pushButton_Start_setEnabled_self(false);
+    ui->checkBox_ScanSubFolders->setEnabled(false);
+    setAcceptDrops(false);
+    ui->label_DropFile->setText(tr("Adding files, please wait."));
+    emit Send_TextBrowser_NewMessage(tr("Adding files, please wait."));
     QJsonArray existing;
     for (const QStandardItemModel *model : {Table_model_image, Table_model_gif, Table_model_video})
         for (int row = 0; row < model->rowCount(); ++row)
@@ -28,9 +38,9 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
         {QStringLiteral("video_extensions"), ui->Ext_video->text()},
         {QStringLiteral("existing_paths"), existing}
     };
-    Progressbar_MaxVal = paths.size();
     inputDiscoveryStop.store(false);
-    emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
+    ui->progressBar->setRange(0, 0);
+    ui->label_progressBar_filenum->setText(tr("Scanning..."));
     auto *watcher = new QFutureWatcher<QJsonObject>(this);
     connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [this, watcher] {
         const QJsonObject response = watcher->result();
@@ -39,8 +49,10 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
         bool success = response.value(QStringLiteral("ok")).toBool()
             && response.value(QStringLiteral("event")).toString() == QStringLiteral("discover_files")
-            && data.value(QStringLiteral("files")).isArray();
+            && data.value(QStringLiteral("files")).isArray()
+            && data.value(QStringLiteral("failures")).isArray();
         if (!success) {
+            inputDiscoveryActive = false;
             emit Send_TextBrowser_NewMessage(tr("Unable to scan files: ")
                 + data.value(QStringLiteral("message")).toString());
             emit Send_Read_urls_finfished(false);
@@ -51,7 +63,18 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
             emit Send_TextBrowser_NewMessage(tr("Skipped %1 items with filenames that are not valid UTF-8.").arg(skipped));
         auto *timer = new QTimer(this);
         const QJsonArray files = data.value(QStringLiteral("files")).toArray();
-        connect(timer, &QTimer::timeout, this, [this, timer, files, index = 0]() mutable {
+        const QJsonArray failures = data.value(QStringLiteral("failures")).toArray();
+        for (const QJsonValue &value : failures) {
+            const QJsonObject failure = value.toObject();
+            const QString failedPath = failure.value("path").toString();
+            emit Send_TextBrowser_NewMessage(tr("Unable to scan [%1]: %2")
+                .arg(failedPath.isEmpty() ? tr("non-local input") : failedPath,
+                     failure.value("message").toString()));
+        }
+        ui->progressBar->setRange(0, qMax(1, files.size()));
+        ui->progressBar->setValue(0);
+        ui->label_progressBar_filenum->setText(QStringLiteral("0/%1").arg(files.size()));
+        connect(timer, &QTimer::timeout, this, [this, timer, files, failures, index = 0]() mutable {
             if (inputDiscoveryStop.load()) {
                 timer->stop();
                 timer->deleteLater();
@@ -67,15 +90,19 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
                                     file.value("kind").toString(), file.value("duplicate").toBool()) != 0) {
                     timer->stop();
                     timer->deleteLater();
+                    inputDiscoveryActive = false;
                     emit Send_TextBrowser_NewMessage(tr("Unable to add discovered files."));
                     emit Send_Read_urls_finfished(false);
                     return;
                 }
             }
+            ui->progressBar->setValue(index);
+            ui->label_progressBar_filenum->setText(QStringLiteral("%1/%2").arg(index).arg(files.size()));
             if (index == files.size()) {
                 timer->stop();
                 timer->deleteLater();
-                emit Send_Read_urls_finfished(true);
+                inputDiscoveryActive = false;
+                emit Send_Read_urls_finfished(failures.isEmpty());
             }
         });
         timer->start(0);
@@ -111,7 +138,7 @@ void MainWindow::startInputDiscovery(const QStringList &paths, bool recursive)
         const QJsonObject data = response.value("data").toObject();
         const bool complete = response.value("ok").toBool()
             && response.value("event").toString() == QStringLiteral("discover_files")
-            && data.value("files").isArray();
+            && data.value("files").isArray() && data.value("failures").isArray();
         if ((!complete || stop->load()) && !cancellationSent)
             cancel();
         if (!complete) {

@@ -34,6 +34,13 @@ pub struct DiscoveredFile {
 pub struct DiscoveryResult {
     pub files: Vec<DiscoveredFile>,
     pub skipped_non_utf8: usize,
+    pub failures: Vec<DiscoveryFailure>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiscoveryFailure {
+    pub path: String,
+    pub message: String,
 }
 
 pub(crate) fn discover(
@@ -46,13 +53,14 @@ pub(crate) fn discover(
     let mut ancestors = HashSet::new();
     let mut seen: HashSet<String> = request.existing_paths.iter().cloned().collect();
     let mut skipped = 0;
+    let mut failures = Vec::new();
     let paths = if request.paths.is_empty() {
         std::slice::from_ref(&request.path)
     } else {
         &request.paths
     };
     for path in paths {
-        visit(
+        let result = visit(
             Path::new(path),
             request.recursive,
             (&images, &videos),
@@ -60,11 +68,25 @@ pub(crate) fn discover(
             (&mut files, &mut seen),
             (&mut skipped, cancellation),
             true,
-        )?;
+        );
+        if cancellation.is_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "file discovery cancelled",
+            ));
+        }
+        if let Err(error) = result {
+            failures.push(DiscoveryFailure {
+                path: path.clone(),
+                message: error.to_string(),
+            });
+        }
+        ancestors.clear();
     }
     Ok(DiscoveryResult {
         files,
         skipped_non_utf8: skipped,
+        failures,
     })
 }
 

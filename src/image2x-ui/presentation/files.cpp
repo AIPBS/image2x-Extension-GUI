@@ -50,26 +50,13 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 */
 void MainWindow::dropEvent(QDropEvent *event)
 {
-    //重置 是否有某种类型的新文件加入 的判断标志
-    AddNew_gif=false;
-    AddNew_image=false;
-    AddNew_video=false;
-    //================
+    if (inputDiscoveryActive) {
+        emit Send_TextBrowser_NewMessage(tr("A file scan is already in progress."));
+        return;
+    }
     QList<QUrl> urls = event->mimeData()->urls();
     if(urls.isEmpty())
         return;
-    //================== 界面管制 ========================
-    ui_tableViews_setUpdatesEnabled(false);
-    //================
-    ui->groupBox_Setting->setEnabled(0);
-    ui->groupBox_FileList->setEnabled(0);
-    ui->groupBox_InputExt->setEnabled(0);
-    pushButton_Start_setEnabled_self(0);
-    ui->checkBox_ScanSubFolders->setEnabled(0);
-    this->setAcceptDrops(0);
-    ui->label_DropFile->setText(tr("Adding files, please wait."));
-    emit Send_TextBrowser_NewMessage(tr("Adding files, please wait."));
-    //===================================================
     QStringList paths;
     for (const QUrl &url : urls)
         paths.append(url.toLocalFile());

@@ -86,6 +86,7 @@ QT_END_NAMESPACE
 class QDialog;
 class QLabel;
 class QProgressBar;
+class QGridLayout;
 
 class MainWindow : public QMainWindow
 {
@@ -118,15 +119,15 @@ public:
     bool componentDownloadSucceeded = false;
     bool firstRunWaitingForRuntime = false;
     QGroupBox *proprietaryCompatibilityGroup = nullptr;
+    QGridLayout *proprietaryCompatibilityLayout = nullptr;
     QLabel *proprietaryCompatibilityStatus = nullptr;
     QMap<QString, QCheckBox *> proprietaryCompatibilityCheckboxes;
-    QMap<QString, bool> proprietaryModelAvailability;
     QSet<QString> compatibilityUntested;
     bool compatibilityShowGpuSupport = false;
     bool compatibilityAutoWaifu = false;
     QStringList compatibilityResultLines;
     QJsonObject compatibilityRecommendation;
-    QJsonObject latestModelsEvent;
+    QJsonObject compatibilityPairPolicy;
     QIcon *MainIcon_QIcon = new QIcon();
     TopSupportersList *TopSupportersList_widget;
     //=======

@@ -128,8 +128,6 @@ MainWindow::MainWindow(QWidget *parent)
         on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(
             ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex());
         refreshComponentDownloadButtons();
-        if (!latestModelsEvent.isEmpty())
-            UpdateProprietaryModelAvailability(latestModelsEvent);
         if (firstRunWaitingForRuntime)
         {
             firstRunWaitingForRuntime = false;
@@ -153,14 +151,10 @@ MainWindow::MainWindow(QWidget *parent)
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime"))
         {
             qInfo().noquote() << "[core] runtime discovery completed";
-            if (!latestModelsEvent.isEmpty())
-            {
-                UpdateProprietaryModelAvailability(latestModelsEvent);
-            }
+            UpdateProprietaryModelAvailability(event);
         }
         else if (event.value(QStringLiteral("event")).toString() == QStringLiteral("models"))
         {
-            latestModelsEvent = event;
             UpdateProprietaryModelAvailability(event);
         }
     });

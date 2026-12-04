@@ -230,6 +230,26 @@
         <translation>兼容性测试未完成。</translation>
     </message>
     <message>
+        <source>Compatibility suite was cancelled.</source>
+        <translation>兼容性测试已取消。</translation>
+    </message>
+    <message>
+        <source>Compatibility suite failed. See the diagnostic log for details.</source>
+        <translation>兼容性测试失败。详情请参阅诊断日志。</translation>
+    </message>
+    <message>
+        <source>Compatibility check not reported: %1</source>
+        <translation>未报告兼容性检查：%1</translation>
+    </message>
+    <message>
+        <source>Compatibility model results do not match the plan.</source>
+        <translation>兼容性模型结果与计划不符。</translation>
+    </message>
+    <message>
+        <source>Compatibility results are incomplete or invalid.</source>
+        <translation>兼容性结果不完整或无效。</translation>
+    </message>
+    <message>
         <source>GPU: %1; CPU fallback: %2</source>
         <translation>GPU：%1；CPU 回退：%2</translation>
     </message>

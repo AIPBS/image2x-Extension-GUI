@@ -15,7 +15,12 @@ pub struct Job {
     scale: f64,
     custom: Option<[i32; 2]>,
     denoise: i32,
-    model: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    model_index: Option<i32>,
+    #[serde(default)]
+    style_index: Option<i32>,
     tta: bool,
     multi_gpu: bool,
     gpu: Option<String>,
@@ -26,8 +31,15 @@ pub struct Job {
     format: String,
     quality: u32,
     auto_alpha: bool,
-    check_alpha: bool,
+    #[serde(default)]
+    check_alpha: Option<bool>,
+    #[serde(default)]
+    version_index: Option<i32>,
+    #[serde(default)]
+    reprocess: bool,
     scale_label: String,
+    #[serde(default)]
+    custom_label: Option<[String; 2]>,
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -35,12 +47,27 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
+    let model = match (job.model_index, job.style_index) {
+        (Some(1), Some(_)) => "waifu2x-cunet",
+        (Some(_), Some(0)) => "waifu2x-upconv-anime",
+        (Some(_), Some(_)) => "waifu2x-upconv-photo",
+        (None, None) => job.model.as_deref().ok_or("missing waifu2x model")?,
+        _ => return Err("invalid waifu2x model selection".into()),
+    };
+    let check_alpha = match job.version_index {
+        Some(version) => !job.reprocess && version == 0,
+        None => job.check_alpha.ok_or("missing waifu2x alpha policy")?,
+    };
+    let scale_label = match (&job.custom, &job.custom_label) {
+        (Some(_), Some([width, height])) => format!("{width}x{height}"),
+        _ => job.scale_label.clone(),
+    };
     let runtime = crate::runtime::runtime_records(application).into_iter()
         .find(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available)
         .ok_or("waifu2x runtime is unavailable")?;
     if !crate::manifest::model_records(application).into_iter()
-        .any(|record| record.name == job.model && record.engine == "waifu2x-ncnn-vulkan" && record.available) {
-        return Err(format!("model is unavailable: {}", job.model));
+        .any(|record| record.name == model && record.engine == "waifu2x-ncnn-vulkan" && record.available) {
+        return Err(format!("model is unavailable: {model}"));
     }
     let program = runtime.executable.to_str().ok_or("waifu2x executable path is not UTF-8")?;
     let mut directory = job.directory.clone();
@@ -78,7 +105,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation)
             tile: job.tile,
         }; plan.stages.len()];
         let stages = crate::waifu2x_plan::executable_stages(&plan, &Waifu2xOptions {
-            model: job.model.clone(), tta: job.tta, devices,
+            model: model.to_owned(), tta: job.tta, devices,
         }, &runtime.directory)?;
         // Each pass takes the next shared-cursor device when it starts; retries
         // of that pass reuse the same assignment rather than advancing again.
@@ -118,8 +145,8 @@ pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation)
             original: job.original.clone(), input, source, directory: directory.clone(),
             scale, engine_scale: i32::try_from(plan.scale).map_err(|_| "invalid engine scale")?,
             custom, aspect: job.aspect.clone(), output, format: job.format.clone(),
-            quality: job.quality, auto_alpha: job.auto_alpha, check_alpha: job.check_alpha && pass == 0,
-            scale_label: job.scale_label.clone(), denoise: job.denoise,
+            quality: job.quality, auto_alpha: job.auto_alpha, check_alpha: check_alpha && pass == 0,
+            scale_label: scale_label.clone(), denoise: job.denoise,
             source_has_alpha: None,
         }, application, cancel)?;
         if finished["retry_alpha"].as_bool().ok_or("invalid alpha result")? {

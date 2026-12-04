@@ -433,6 +433,16 @@ pub enum Request {
         #[serde(flatten)]
         job: crate::realesrgan_still_job::Job,
     },
+    RealesrganFullJob {
+        id: String,
+        #[serde(flatten)]
+        job: crate::realesrgan_still_job::FullJob,
+    },
+    Anime4kStill {
+        id: String,
+        #[serde(flatten)]
+        job: crate::anime4k_still_job::Job,
+    },
     PlanSrmdImage {
         id: String,
         #[serde(flatten)]
@@ -442,6 +452,11 @@ pub enum Request {
         id: String,
         #[serde(flatten)]
         job: crate::srmd_job::Job,
+    },
+    SrmdCompletionPlan {
+        id: String,
+        #[serde(flatten)]
+        completion: crate::srmd_job::Completion,
     },
     SrmdGpuPoll {
         id: String,

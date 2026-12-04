@@ -21,6 +21,8 @@ pub struct RealcuganPlanRequest {
 pub struct RealcuganSettings {
     pub variant: i32,
     pub multi_gpu: bool,
+    #[serde(default)]
+    pub tta: Option<bool>,
     pub devices: Vec<RealcuganDevice>,
 }
 
@@ -138,8 +140,11 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
             if device.tile.is_empty() || device.gpu.is_empty() {
                 return Err("invalid Real-CUGAN GPU settings".into());
             }
+            if settings.tta.unwrap_or(settings.multi_gpu) {
+                args.push("-x".into());
+            }
             if settings.multi_gpu {
-                args.extend(["-x".into(), "-j".into(), "1:1:1".into(),
+                args.extend(["-j".into(), "1:1:1".into(),
                     "-g".into(), device.gpu.clone(), "-t".into(), device.tile.clone()]);
             } else {
                 if device.gpu != "auto" {

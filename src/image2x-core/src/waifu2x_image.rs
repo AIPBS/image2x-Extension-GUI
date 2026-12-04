@@ -12,6 +12,10 @@ pub enum Request {
         #[serde(flatten)]
         job: crate::waifu2x_job::Job,
     },
+    CompletionPlan {
+        original: String, output: String, delete_original: bool,
+        replace_original: bool, trash_delete: bool, trash_replace: bool, move_output: bool,
+    },
     Prepare {
         original: String, directory: String, preprocess: bool, alpha: bool,
         scale: f64, custom: Option<[i32; 2]>, denoise: i32,
@@ -49,6 +53,24 @@ pub(crate) fn run_in_scope(request: Request, application: &Path, cancel: &Cancel
 pub(crate) fn run_real_in_scope(request: Request, application: &Path, cancel: &Cancellation, omit_denoise: bool) -> Result<Value, String> {
     match request {
         Request::Run { .. } => Err("nested waifu2x job is invalid".into()),
+        Request::CompletionPlan { original, output, delete_original, replace_original,
+            trash_delete, trash_replace, move_output } => {
+            if original.is_empty() || output.is_empty() {
+                return Err("missing image completion paths".into());
+            }
+            let operation = if replace_original {
+                Some(json!({"type": "file_movement", "action": "replace_original",
+                    "original": original, "output": output, "trash": trash_replace}))
+            } else if delete_original {
+                Some(json!({"type": "file_operation",
+                    "operation": if trash_delete { "trash_original" } else { "remove_file" },
+                    "path": original, "output": output}))
+            } else {
+                None
+            };
+            Ok(json!({"operation": operation, "stop_on_failure": replace_original,
+                "move_output": move_output}))
+        }
         Request::Prepare { original, directory, preprocess, alpha, scale, custom, denoise } => {
             let prepared = media(cancel, ImageMediaRequest::Preprocess {
                 input_path: original.clone(), directory: Some(directory), alpha, enabled: preprocess,

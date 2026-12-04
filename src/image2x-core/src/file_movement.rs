@@ -15,6 +15,18 @@ pub enum Movement {
         output: String,
         trash: bool,
     },
+    FinishImage {
+        original: String,
+        output: String,
+        delete_original: bool,
+        replace_original: bool,
+        trash_original: bool,
+        trash_replaced: bool,
+        output_directory: Option<String>,
+        keep_name: bool,
+        keep_parent: bool,
+        overwrite: bool,
+    },
     ReplaceDirectory {
         source: String,
         destination: String,
@@ -47,6 +59,9 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
             let recovery = crate::file_replace::replace(&original, &output, target, trash)?;
             Ok(json!({"recovery": recovery}))
         }
+        Movement::FinishImage { .. } => Err(io::Error::other(
+            "image outcome requires the durable file operation boundary",
+        )),
         Movement::ReplaceDirectory {
             source,
             destination,

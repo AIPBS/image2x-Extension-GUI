@@ -30,6 +30,27 @@ pub struct Job {
     source_has_alpha: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct Completion {
+    delete_original: bool,
+    replace_original: bool,
+    trash_original: bool,
+    move_output: bool,
+}
+
+pub(crate) fn completion(request: Completion) -> Value {
+    let original = if request.replace_original {
+        "replace"
+    } else if request.delete_original && request.trash_original {
+        "trash"
+    } else if request.delete_original {
+        "remove"
+    } else {
+        "keep"
+    };
+    json!({"original": original, "move_output": request.move_output})
+}
+
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing image {key}"))
 }

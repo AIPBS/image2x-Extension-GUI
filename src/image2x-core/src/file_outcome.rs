@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 // Serializes receipt creation and publication within this backend process.
 static LOCK: Mutex<()> = Mutex::new(());
 const PREFIX: &str = ".image2x-operation-";
+mod image;
 
 pub(crate) fn file_operation(
     id: Option<&str>,
@@ -88,6 +89,9 @@ pub(crate) fn file_operation(
 }
 
 pub(crate) fn movement(id: Option<&str>, operation: file_movement::Movement) -> io::Result<Value> {
+    if matches!(&operation, file_movement::Movement::FinishImage { .. }) {
+        return image::finish(id, operation);
+    }
     if let file_movement::Movement::ReplaceOriginal { original, .. } = &operation {
         let source = original.clone();
         let intent = serde_json::to_value(&operation)?;

@@ -28,7 +28,7 @@ pub struct ImageRequest {
     pub retry_count: u32,
 }
 
-fn plan(job: &ImageRequest) -> Result<ImageJobStage, String> {
+pub(crate) fn plan(job: &ImageRequest) -> Result<ImageJobStage, String> {
     let s = &job.settings;
     if job.input_path.is_empty() || job.output_path.is_empty() || job.scale == 0 {
         return Err("invalid Anime4K image paths or scale".into());
@@ -100,7 +100,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &ImageRequest) -> Result<(P
     Ok((result, attempts))
 }
 
-fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, job: &ImageRequest, cancellation: &Cancellation) -> (ProcessResult, u32) {
+pub(crate) fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, job: &ImageRequest, cancellation: &Cancellation) -> (ProcessResult, u32) {
     for attempt in 0..=job.retry_count {
         let mut result = run_image_job_in_scope(program, cwd, std::slice::from_ref(&stage), job.timeout_ms, 0, cancellation);
         if result.succeeded() || attempt == job.retry_count || cancellation.is_cancelled()

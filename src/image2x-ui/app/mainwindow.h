@@ -403,6 +403,7 @@ public:
     void Image_ProcessingFailed(int rowNum, const QString &reason);
 #ifdef PLATFORM_LINUX
     QString Image_AspectMode() const;
+    void FinishStillImageOutcome(int rowNum, const QString &original, const QString &output);
 #endif
     QString Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel);
     QString SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel);

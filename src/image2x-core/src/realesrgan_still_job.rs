@@ -17,6 +17,31 @@ pub struct Job {
     pub retry_count: u32,
     pub timeout_ms: u64,
     pub preprocess_enabled: bool,
+    #[serde(default)]
+    pub preprocess_alpha: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FullJob {
+    pub original: String,
+    pub preprocess: bool,
+    pub alpha: bool,
+    pub scale: f64,
+    pub custom: Option<[i32; 2]>,
+    pub denoise: i32,
+    pub anime: bool,
+    pub model_index: usize,
+    pub tta: bool,
+    pub gpu: Option<String>,
+    pub tile: i32,
+    pub retry_count: u32,
+    pub timeout_ms: u64,
+    pub aspect: String,
+    pub format: String,
+    pub quality: u32,
+    pub auto_alpha: bool,
+    pub reprocessing: bool,
+    pub scale_label: String,
 }
 
 struct AttemptDirectory {
@@ -74,6 +99,73 @@ impl AttemptDirectory {
 
 pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
+    run_in_scope(id, application, &cancel, &mut job, false)
+}
+
+pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Value, String> {
+    let cancel = Cancellation::register(id)?;
+    let staging = AttemptDirectory::create()?;
+    let prepared = crate::image_media::run_in_scope(
+        ImageMediaRequest::Preprocess {
+            input_path: job.original.clone(), directory: Some(staging.text()?),
+            alpha: job.alpha || job.reprocessing, enabled: job.preprocess,
+        }, application, &cancel,
+    ).map_err(|error| format!("{error}; image staging retained at {}", staging.path.display()))?;
+    let source = prepared["output_path"].as_str().ok_or("missing prepared image")?.to_owned();
+    let (scale, custom) = if job.custom.is_some() || job.scale.fract() != 0.0 {
+        let dimensions = crate::image_media::run_in_scope(
+            ImageMediaRequest::Inspect { input_path: source.clone() }, application, &cancel,
+        )?;
+        let width = dimensions["width"].as_i64().and_then(|v| i32::try_from(v).ok())
+            .ok_or("invalid image width")?;
+        let height = dimensions["height"].as_i64().and_then(|v| i32::try_from(v).ok())
+            .ok_or("invalid image height")?;
+        let target = job.custom.map(|[w, h]| (h, w));
+        let (h, w, ratio) = crate::resolution::scale_resolution(
+            height, width, target, if target.is_none() { Some(job.scale) } else { None }, false,
+        )?;
+        (ratio, Some((w, h)))
+    } else {
+        if !job.scale.is_finite() || job.scale < 1.0 || job.scale > i32::MAX as f64 {
+            return Err("invalid image scale".into());
+        }
+        (job.scale as i32, None)
+    };
+    let names = crate::file_naming::image_names(
+        &source, &job.original, scale, Some(job.denoise), custom,
+    ).map_err(|error| error.to_string())?;
+    let value = |name: &str| names[name].as_str().map(str::to_owned)
+        .ok_or_else(|| format!("missing image {name}"));
+    let plan = RealEsrganPlanRequest {
+        input_path: source.clone(), directory: value("directory")?, base_name: value("base_name")?,
+        extension: value("extension")?, scale, denoise: job.denoise, anime: job.anime,
+        model_index: job.model_index, tta: job.tta, gpu_on_demand: job.tta,
+        gpu: job.gpu, tile: job.tile, gpus: Vec::new(), gpu_cursor: 0,
+    };
+    let initial = realesrgan_plan::plan(&plan)?;
+    let finish = FinishStill {
+        original_path: job.original, prepared_path: source, output_path: String::new(),
+        scale, actual_scale: initial.scale as i32,
+        custom_width: custom.map(|v| v.0), custom_height: custom.map(|v| v.1),
+        aspect: job.aspect, format: job.format, quality: job.quality,
+        auto_alpha: job.auto_alpha, reprocessing: job.reprocessing,
+        scale_label: job.scale_label, denoise: job.denoise,
+        final_output_path: None, work_directory: None,
+    };
+    let mut nested = Job { model: initial.model, plan, finish, retry_count: job.retry_count,
+        timeout_ms: job.timeout_ms, preprocess_enabled: job.preprocess,
+        preprocess_alpha: job.alpha || job.reprocessing };
+    let result = run_in_scope(id, application, &cancel, &mut nested, true)
+        .map_err(|error| format!("{error}; image staging retained at {}", staging.path.display()))?;
+    if let Err(error) = staging.cleanup_confirmed() {
+        let mut result = result;
+        result["diagnostic"] = error.into();
+        return Ok(result);
+    }
+    Ok(result)
+}
+
+fn run_in_scope(id: &str, application: &Path, cancel: &Cancellation, job: &mut Job, source_prepared: bool) -> Result<Value, String> {
     let runtime = crate::runtime::runtime_records(application).into_iter()
         .find(|r| r.engine == "realesrgan-ncnn-vulkan" && r.available)
         .ok_or("Real-ESRGAN runtime is unavailable")?;
@@ -96,8 +188,27 @@ pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, S
         (None, None) => None,
         _ => return Err("invalid custom image resolution".into()),
     };
+    let mut attempt = AttemptDirectory::create()?;
+    if !source_prepared && job.plan.input_path == job.finish.original_path {
+        let prepared = crate::image_media::run_in_scope(
+            ImageMediaRequest::Preprocess {
+                input_path: job.finish.original_path.clone(),
+                directory: Some(attempt.text()?),
+                alpha: job.preprocess_alpha,
+                enabled: job.preprocess_enabled,
+            }, application, cancel,
+        ).map_err(|error| format!("{error}; image staging retained at {}", attempt.path.display()))?;
+        let path = prepared["output_path"].as_str().ok_or("missing preprocessed image")?.to_owned();
+        job.finish.prepared_path = path.clone();
+        job.plan.input_path = path;
+    }
+    // Naming uses the requested output directory, not the private staging directory.
+    let logical_source = Path::new(&job.plan.directory).join(
+        Path::new(&job.finish.original_path).file_name().ok_or("invalid original filename")?
+    );
+    let logical_source = logical_source.to_str().ok_or("invalid image output directory")?;
     let names = crate::file_naming::image_names(
-        &job.finish.prepared_path, &job.finish.prepared_path, job.finish.scale,
+        &job.finish.prepared_path, logical_source, job.finish.scale,
         Some(job.finish.denoise), custom,
     ).map_err(|e| e.to_string())?;
     let final_output = if custom.is_some() {
@@ -105,9 +216,10 @@ pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, S
     } else if job.finish.scale != job.finish.actual_scale {
         names["output"].as_str().ok_or("missing image output")?.to_owned()
     } else {
-        initial.stages.last().ok_or("image has no passes")?.output_path.clone()
+        names["output"].as_str().ok_or("missing image output")?.to_owned()
     };
-    let mut attempt = AttemptDirectory::create()?;
+    job.plan.base_name = names["base_name"].as_str().ok_or("missing image name")?.into();
+    job.plan.extension = names["extension"].as_str().ok_or("missing image extension")?.into();
     job.finish.final_output_path = Some(final_output);
     job.finish.work_directory = Some(attempt.text()?);
     job.plan.directory = attempt.text()?;

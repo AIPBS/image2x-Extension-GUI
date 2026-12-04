@@ -2,9 +2,16 @@
 #include "ui_mainwindow.h"
 #ifdef PLATFORM_LINUX
 #include "animation_request.h"
+#include "cancellable_request.h"
+#include "gif_engine_settings.h"
+#include <QJsonArray>
+#include <QUuid>
+#include <chrono>
+#include <future>
 
 void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
 {
+    CurrentFileProgressScope progressScope(this);
     const QString source = isFromImageList ? Table_model_image->item(rowNum, 2)->text()
                                            : Table_model_gif->item(rowNum, 2)->text();
     const auto status = [this, rowNum, isFromImageList](const QString &value) {
@@ -12,116 +19,193 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, value);
     };
     status("Processing");
-    if (isFromImageList)
-        emit Send_TextBrowser_NewMessage("It is detected that this PNG is actually an APNG(Animated PNG), so it will be processed as an APNG. [" + source + "]");
-    const auto resolution = CustRes_lookup(source);
-    if (resolution.status == ResolutionLookup::Status::Error) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
-        status("Failed");
+    const auto fail = [this, &status](const QString &message, bool interrupted = false) {
+        if (!message.isEmpty()) emit Send_TextBrowser_NewMessage(message);
+        status(interrupted ? "Interrupted" : "Failed");
         emit Send_progressbar_Add();
+    };
+    const QJsonObject settings = GifEngineSettings::read(ui);
+    const QString engine = settings.value("engine").toString();
+    const QString model = settings.value("model").toString();
+    if (engine.isEmpty() || model.isEmpty()) {
+        fail(tr("The selected APNG engine is unavailable on Linux."));
+        return;
+    }
+    const auto resolution = CustRes_lookup(source);
+    const auto sourceSize = Image_Gif_Read_Resolution(source);
+    if (resolution.status == ResolutionLookup::Status::Error || !sourceSize || !backendClient) {
+        fail(tr("Unable to inspect APNG or custom resolution: ") + source);
         return;
     }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
-    const QMap<QString, QString> customSize = resolution.record;
-    const double scale = ui->doubleSpinBox_ScaleRatio_gif->value();
+    const double requested = ui->doubleSpinBox_ScaleRatio_gif->value();
+    const int originalWidth = sourceSize->value("width");
+    const int originalHeight = sourceSize->value("height");
+    if (originalWidth <= 0 || originalHeight <= 0) {
+        fail(tr("Invalid APNG dimensions: ") + source);
+        return;
+    }
+    const bool resize = custom || requested != int(requested);
+    const int width = custom ? resolution.record.value("width").toInt()
+        : resize ? qRound(originalWidth * requested) : 0;
+    const int height = custom ? resolution.record.value("height").toInt()
+        : resize ? qRound(originalHeight * requested) : 0;
+    if (resize && (width <= 0 || height <= 0)) {
+        fail(tr("Invalid APNG output dimensions: ") + source);
+        return;
+    }
+    const int scale = resize
+        ? qMax(1, qMax((width + originalWidth - 1) / originalWidth,
+                       (height + originalHeight - 1) / originalHeight))
+        : int(requested);
     const QJsonObject plan = AnimationRequest::flow(backendClient, {
-        {"action", "plan"}, {"source", source}, {"scale", scale}, {"scale_label", QString("%1").arg(scale)},
-        {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
-        {"custom_width", custom ? QJsonValue(customSize.value("width").toInt()) : QJsonValue()},
-        {"custom_height", custom ? QJsonValue(customSize.value("height").toInt()) : QJsonValue()}});
+        {"action", "plan"}, {"source", source}, {"scale", requested},
+        {"scale_label", QString("%1").arg(requested)}, {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
+        {"custom_width", custom ? QJsonValue(width) : QJsonValue()},
+        {"custom_height", custom ? QJsonValue(height) : QJsonValue()}});
     if (!plan.value("ok").toBool()) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to plan APNG processing: ") + plan.value("data").toObject().value("message").toString());
-        status("Failed");
-        emit Send_progressbar_Add();
+        fail(tr("Unable to plan APNG processing: ") + plan.value("data").toObject().value("message").toString());
         return;
     }
     const QJsonObject data = plan.value("data").toObject();
-    const QString split = data.value("split").toString();
-    const QString scaled = data.value("scaled").toString();
     const QString workspace = data.value("workspace").toString();
+    const QString output = data.value("result").toString();
     const auto cleanup = [this, source, workspace] {
         const QJsonObject result = AnimationRequest::flow(backendClient, {
-            {"action", "cleanup"}, {"source", source}, {"workspace", workspace}
-        });
+            {"action", "cleanup"}, {"source", source}, {"workspace", workspace}});
         if (!result.value("ok").toBool())
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
                 + result.value("data").toObject().value("message").toString());
     };
-    const QString result = data.value("result").toString();
-    const bool temporaryResolution = !data.value("temporary_width").isNull();
-    if (temporaryResolution) {
-        QMap<QString, QString> size;
-        size["fullpath"] = source;
-        size["width"] = QString::number(data.value("temporary_width").toInt());
-        size["height"] = QString::number(data.value("temporary_height").toInt());
-        QString error;
-        if (!CustRes_setTemporary(size, &error)) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to set temporary resolution: ") + error);
+    const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
+    QStringList options;
+    const bool realcugan = engine == QStringLiteral("realcugan-ncnn-vulkan");
+    if (realcugan && gpuOnDemand) {
+        bool enabled = false;
+        {
+            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+            for (const auto &gpu : GPUIDs_List_MultiGPU_RealCUGAN)
+                enabled = enabled || gpu.value("isEnabled") == "true";
+        }
+        if (!enabled) {
             cleanup();
-            status("Failed");
-            emit Send_progressbar_Add();
+            fail(tr("No Real-CUGAN GPU is enabled."));
             return;
         }
     }
-    const auto removeTemporary = [this, source] {
-        QString error;
-        if (!CustRes_removeTemporary(source, &error)) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to remove temporary resolution: ") + error);
-            return false;
+    if (realcugan) {
+        options = QProcess::splitCommand(RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(
+            ui->spinBox_ThreadNum_gif_internal->value()));
+        const int modelIndex = options.indexOf(QStringLiteral("-m"));
+        if (modelIndex >= 0 && modelIndex + 1 < options.size()) {
+            options.removeAt(modelIndex + 1);
+            options.removeAt(modelIndex);
         }
-        return true;
-    };
-    if (!APNG_Split2Frames(source, split)) {
-        cleanup();
-        const bool removed = !temporaryResolution || removeTemporary();
-        status(removed && (waifu2x_STOP || QProcess_stop) ? "Interrupted" : "Failed");
-        if (!removed || (!waifu2x_STOP && !QProcess_stop)) emit Send_progressbar_Add();
+    }
+    const QString id = QStringLiteral("apng-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const int timeout = 3600000;
+    const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
+    QJsonObject request{
+        {"type", "process_apng"}, {"id", id}, {"input_path", source}, {"output_path", output},
+        {"engine", engine}, {"scale", scale}, {"always_use_2x", settings.value("always_use_2x")},
+        {"denoise", engine == "realcugan-ncnn-vulkan" ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
+                                                      : ui->spinBox_DenoiseLevel_gif->value()}, {"model", model},
+        {"options", QJsonArray::fromStringList(options)}, {"resize_mode", resize ? "exact" : "none"},
+        {"width", width}, {"height", height}, {"disable_resize", false}, {"optimize", false},
+        {"retry_count", qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
+        {"timeout_ms", timeout}, {"gpu_on_demand", gpuOnDemand},
+        {"finish", QJsonObject{
+            {"delete_original", ui->checkBox_DelOriginal->isChecked()},
+            {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
+            {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
+            {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
+            {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
+            {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
+            {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
+            {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}}}};
+    if (!realcugan) request.insert(QStringLiteral("engine_settings"), settings);
+    if (isFromImageList) {
+        QMutexLocker lock(&animationRetryMutex);
+        animationRetryJob = id;
+    }
+    bool cancellationAccepted = false;
+    bool stopObserved = false;
+    QMap<qint64, QMap<QString, QString>> allocations;
+    int displayedPass = -1;
+    const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
+        [this] { return waifu2x_STOP || QProcess_stop; }, &stopObserved, &cancellationAccepted,
+        [this, id, source, engine, gpuOnDemand, showProgress, &allocations, &displayedPass] {
+            if (waifu2x_STOP || QProcess_stop) return;
+            if (gpuOnDemand) {
+                const QJsonObject poll = backendClient->runRequestBlocking({
+                    {"type", "srmd_gpu_poll"}, {"id", "animation-gpu-poll"}, {"target_id", id}}, 1000);
+                const QJsonObject data = poll.value("data").toObject();
+                const QJsonValue stageValue = data.value("stage"), generationValue = data.value("generation");
+                const int stage = stageValue.toInt(-1);
+                const double generation = generationValue.toDouble(-1);
+                if (poll.value("ok").toBool() && poll.value("event").toString() == "srmd_gpu_poll"
+                    && stageValue.isDouble() && stage >= 0 && stageValue.toDouble() == stage
+                    && generationValue.isDouble() && generation >= 1 && generation <= 9007199254740991.0
+                    && double(qint64(generation)) == generation) {
+                    const qint64 key = qint64(generation);
+                    if (waifu2x_STOP || QProcess_stop) return;
+                    if (!allocations.contains(key)) {
+                        QMap<QString, QString> selected;
+                        if (engine == "waifu2x-ncnn-vulkan") selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+                        else if (engine == "srmd-ncnn-vulkan") selected = SrmdNcnnVulkan_MultiGPU();
+                        else if (engine == "realsr-ncnn-vulkan") selected = RealsrNcnnVulkan_MultiGPU();
+                        else if (engine == "realesrgan-ncnn-vulkan") selected = RealESRGAN_NCNN_Vulkan_MultiGPU();
+                        else if (engine == "realcugan-ncnn-vulkan") selected = RealCUGAN_NCNN_Vulkan_MultiGPU();
+                        allocations.insert(key, selected);
+                    }
+                    const auto selected = allocations.value(key);
+                    if (selected.value("ID").isEmpty() || selected.value("TileSize").isEmpty()) {
+                        emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected APNG engine."));
+                        backendClient->cancelFramesBlocking(id);
+                        return;
+                    }
+                    if (waifu2x_STOP || QProcess_stop) return;
+                    backendClient->runRequestBlocking({
+                        {"type", "srmd_gpu_supply"}, {"id", "animation-gpu-supply"}, {"target_id", id},
+                        {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
+                        {"tile", selected.value("TileSize")}}, 1000);
+                }
+            }
+            if (!showProgress || waifu2x_STOP || QProcess_stop) return;
+            const QJsonObject poll = backendClient->runRequestBlocking({
+                {"type", "apng_progress"}, {"id", "apng-progress"}, {"target_id", id}}, 1000);
+            const QJsonObject data = poll.value("data").toObject();
+            const int pass = data.value("pass").toInt(-1);
+            const int total = data.value("total").toInt(-1);
+            const int completed = data.value("completed").toInt(-1);
+            if (!poll.value("ok").toBool() || poll.value("event").toString() != "apng_progress"
+                || !data.value("active").toBool() || pass < 0 || total <= 0
+                || completed < 0 || completed > total) return;
+            if (pass != displayedPass) {
+                if (displayedPass < 0) ReportCurrentFileStart(QFileInfo(source).fileName(), total);
+                displayedPass = pass;
+            }
+            ReportCurrentFileSet(completed);
+        });
+    if (isFromImageList) {
+        QMutexLocker lock(&animationRetryMutex);
+        if (animationRetryJob == id) animationRetryJob.clear();
+    }
+    if (displayedPass >= 0) ReportCurrentFileStop();
+    cleanup();
+    const QJsonObject outcome = response.value("data").toObject();
+    const QString finalStatus = outcome.value("status").toString();
+    const QString finalOutput = outcome.value("output_path").toString();
+    if (!response.value("ok").toBool() || response.value("event").toString() != "apng_result"
+        || cancellationAccepted || (finalStatus != "Finished" && finalStatus != "Finished, original file deleted")
+        || finalOutput.isEmpty() || !QFileInfo(finalOutput).isFile()) {
+        fail(outcome.value("message").toString(tr("APNG processing failed.")),
+             cancellationAccepted);
         return;
     }
-    QStringList frames;
-    const bool framesListed = file_getFileNames_in_Folder_nofilter(split, &frames);
-    bool completed = false;
-    if (framesListed && !waifu2x_STOP && !QProcess_stop && !frames.isEmpty()) {
-        switch (ui->comboBox_Engine_GIF->currentIndex()) {
-        case 0: completed = APNG_Waifu2xNCNNVulkan(split, scaled, source, frames, result); break;
-        case 1: completed = APNG_Waifu2xConverter(split, scaled, source, frames, result); break;
-        case 2: completed = APNG_SrmdNCNNVulkan(split, scaled, source, frames, result); break;
-        case 3: completed = APNG_Anime4k(split, scaled, source, frames, result); break;
-        case 4: completed = APNG_Waifu2xCaffe(split, scaled, source, frames, result); break;
-        case 5: completed = APNG_RealsrNCNNVulkan(split, scaled, source, frames, result); break;
-        case 6: completed = APNG_SrmdCUDA(split, scaled, source, frames, result); break;
-        }
-    } else if (!waifu2x_STOP && !QProcess_stop) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to split APNG into frames: ") + source);
-    }
-    const bool removed = !temporaryResolution || removeTemporary();
-    if (!removed) completed = false;
-    if (!framesListed || !completed) {
-        cleanup();
-        status(removed && (waifu2x_STOP || QProcess_stop) ? "Interrupted" : "Failed");
-        emit Send_progressbar_Add();
-        return;
-    }
-    const QJsonObject finish = AnimationRequest::flow(backendClient, {
-        {"action", "finish"}, {"source", source}, {"workspace", workspace}, {"result", result}, {"interrupted", waifu2x_STOP || QProcess_stop},
-        {"scaled", completed}, {"delete_original", ui->checkBox_DelOriginal->isChecked()},
-        {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
-        {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
-        {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
-        {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
-        {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
-        {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}});
-    if (!finish.value("ok").toBool()) {
-        cleanup();
-        emit Send_TextBrowser_NewMessage(tr("Unable to finish APNG processing: ") + finish.value("data").toObject().value("message").toString());
-        status("Failed");
-        emit Send_progressbar_Add();
-        return;
-    }
-    const QJsonObject outcome = finish.value("data").toObject();
-    const QString message = outcome.value("message").toString();
-    if (!message.isEmpty()) emit Send_TextBrowser_NewMessage(message + " [" + source + "]");
-    status(outcome.value("status").toString());
-    if (outcome.value("progress").toBool()) emit Send_progressbar_Add();
+    if (!outcome.value("message").toString().isEmpty())
+        emit Send_TextBrowser_NewMessage(outcome.value("message").toString() + " [" + source + "]");
+    status(finalStatus);
+    emit Send_progressbar_Add();
 }
 #endif

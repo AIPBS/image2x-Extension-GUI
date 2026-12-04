@@ -18,28 +18,6 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include <QElapsedTimer>
-#include <QSaveFile>
-#include <QTemporaryFile>
-
-#ifndef PLATFORM_LINUX
-static bool legacyPreprocessNames(BackendClient *backend, const QString &path, QJsonObject *data)
-{
-    if (!backend || !data) return false;
-    const QJsonObject response = backend->runRequestBlocking({
-        {"type", "file_operation"}, {"id", "preprocess-names"},
-        {"operation", "preprocess_names"}, {"path", path}
-    }, 5000);
-    *data = response.value("data").toObject();
-    if (!response.value("ok").toBool() || response.value("event").toString() != "file_operation"
-        || !data->value("webp").isString() || !data->value("alpha_png").isString()
-        || !data->value("png").isString()) {
-        qWarning() << "Unable to plan preprocessing names:" << data->value("message").toString();
-        return false;
-    }
-    return true;
-}
-#endif
 
 void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
 {
@@ -47,9 +25,8 @@ void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
                                     + Table_model_image->item(rowNum,2)->text());
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
     emit Send_progressbar_Add();
-    mutex_ThreadNumRunning.lock();
-    ThreadNumRunning--;
-    mutex_ThreadNumRunning.unlock();
+    QMutexLocker locker(&mutex_ThreadNumRunning);
+    --ThreadNumRunning;
 }
 /*
 多线程调整文件夹内图片大小
@@ -128,9 +105,14 @@ std::optional<bool> MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif
     {
         SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
     }
-    if(CustRes_isContained(SourceFile_fullPath))
+    const auto resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        return std::nullopt;
+    }
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
-        QMap<QString, QString> Res_map = CustRes_getResMap(SourceFile_fullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;
         int CustRes_height=Res_map["height"].toInt();
         int CustRes_width=Res_map["width"].toInt();
         //=========================
@@ -202,44 +184,6 @@ std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString S
 }
 #endif
 /*
-修改图片的 格式 与 图像质量
-返回修改完成后文件的路径
-*/
-#ifndef PLATFORM_LINUX
-QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
-{
-    QString FinalFile_Ext = "";
-    int ImageQualityLevel = ui->spinBox_ImageQualityLevel->value();
-    //=========== 确定扩展名 ===================
-    FinalFile_Ext = ui->comboBox_ImageSaveFormat->currentText();
-    QImage QImage_OriginalSourceImage_fullPath(OriginalSourceImage_fullPath);
-    if(QImage_OriginalSourceImage_fullPath.hasAlphaChannel()&&ui->checkBox_AutoDetectAlphaChannel->isChecked())
-    {
-        if(FinalFile_Ext=="jpg" || FinalFile_Ext=="tga")
-        {
-            FinalFile_Ext = "png";
-        }
-    }
-    //================ 判断是否要继续 ==================
-    //如果扩展名不变且画质拉满,则直接返回原图片路径
-    QFileInfo ScaledImage_fullPath_fileinfo(ScaledImage_fullPath);
-    if((FinalFile_Ext==ScaledImage_fullPath_fileinfo.suffix())&&(ImageQualityLevel==100))
-    {
-        return ScaledImage_fullPath;
-    }
-    //==========================
-    QString dimensions;
-    if(CustRes_isContained(OriginalSourceImage_fullPath))
-    {
-        QMap<QString, QString> Res_map = CustRes_getResMap(OriginalSourceImage_fullPath);//res_map["fullpath"],["height"],["width"]
-        int CustRes_height=Res_map["height"].toInt();
-        int CustRes_width=Res_map["width"].toInt();
-        dimensions = QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10);
-    }
-    else
-    {
-        dimensions = QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())+"x";
-    }
     if (!backendClient) {
         emit Send_TextBrowser_NewMessage(tr("Unable to save the processed image."));
         return {};

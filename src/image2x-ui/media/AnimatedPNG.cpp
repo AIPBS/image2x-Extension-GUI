@@ -114,23 +114,5 @@ std::optional<bool> MainWindow::APNG_isAnimatedPNG(int rowNum)
         emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
         return std::nullopt;
     }
-    //=========
-    QFile APNG_info_ini(Path_APNG_info_ini);
-    APNG_info_ini.remove();
-    if (APNG_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&APNG_info_ini);
-        stream << ffprobe_output_str;
-    }
-    APNG_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    bool isAPNG = false;
-    QSettings *configIniRead_videoInfo = new QSettings(Path_APNG_info_ini, QSettings::IniFormat);
-    if(configIniRead_videoInfo->value("/streams.stream.0/codec_name") != QVariant())
-    {
-        isAPNG = (configIniRead_videoInfo->value("/streams.stream.0/codec_name").toString().trimmed().toLower() == "apng");
-    }
-    APNG_info_ini.remove();
-    return isAPNG;
-#endif
+    return animated.toBool();
 }

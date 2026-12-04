@@ -14,8 +14,15 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     status("Processing");
     if (isFromImageList)
         emit Send_TextBrowser_NewMessage("It is detected that this PNG is actually an APNG(Animated PNG), so it will be processed as an APNG. [" + source + "]");
-    const bool custom = CustRes_isContained(source);
-    const QMap<QString, QString> customSize = custom ? CustRes_getResMap(source) : QMap<QString, QString>();
+    const auto resolution = CustRes_lookup(source);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        status("Failed");
+        emit Send_progressbar_Add();
+        return;
+    }
+    const bool custom = resolution.status == ResolutionLookup::Status::Found;
+    const QMap<QString, QString> customSize = resolution.record;
     const double scale = ui->doubleSpinBox_ScaleRatio_gif->value();
     const QJsonObject plan = AnimationRequest::flow(backendClient, {
         {"action", "plan"}, {"source", source}, {"scale", scale}, {"scale_label", QString("%1").arg(scale)},
@@ -47,13 +54,28 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         size["fullpath"] = source;
         size["width"] = QString::number(data.value("temporary_width").toInt());
         size["height"] = QString::number(data.value("temporary_height").toInt());
-        Custom_resolution_list.append(size);
+        QString error;
+        if (!CustRes_setTemporary(size, &error)) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to set temporary resolution: ") + error);
+            cleanup();
+            status("Failed");
+            emit Send_progressbar_Add();
+            return;
+        }
     }
+    const auto removeTemporary = [this, source] {
+        QString error;
+        if (!CustRes_removeTemporary(source, &error)) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to remove temporary resolution: ") + error);
+            return false;
+        }
+        return true;
+    };
     if (!APNG_Split2Frames(source, split)) {
         cleanup();
-        if (temporaryResolution) CustRes_remove(source);
-        status(waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed");
-        if (!waifu2x_STOP && !QProcess_stop) emit Send_progressbar_Add();
+        const bool removed = !temporaryResolution || removeTemporary();
+        status(removed && (waifu2x_STOP || QProcess_stop) ? "Interrupted" : "Failed");
+        if (!removed || (!waifu2x_STOP && !QProcess_stop)) emit Send_progressbar_Add();
         return;
     }
     QStringList frames;
@@ -72,10 +94,11 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     } else if (!waifu2x_STOP && !QProcess_stop) {
         emit Send_TextBrowser_NewMessage(tr("Unable to split APNG into frames: ") + source);
     }
-    if (temporaryResolution) CustRes_remove(source);
+    const bool removed = !temporaryResolution || removeTemporary();
+    if (!removed) completed = false;
     if (!framesListed || !completed) {
         cleanup();
-        status(waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed");
+        status(removed && (waifu2x_STOP || QProcess_stop) ? "Interrupted" : "Failed");
         emit Send_progressbar_Add();
         return;
     }

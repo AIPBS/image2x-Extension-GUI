@@ -21,8 +21,16 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     //===============================
     //检查是否需要自动添加到自定义分辨率列表
     double double_ScaleRatio_gif = ui->doubleSpinBox_ScaleRatio_gif->value();
+    const auto resolution = CustRes_lookup(sourceFileFullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return;
+    }
     //如果没自定义分辨率且放大倍率带小数
-    if((CustRes_isContained(sourceFileFullPath) == false) && (double_ScaleRatio_gif != qRound(double_ScaleRatio_gif)))
+    if((resolution.status == ResolutionLookup::Status::Absent) && (double_ScaleRatio_gif != qRound(double_ScaleRatio_gif)))
     {
         //===================== 获取分辨率 =============================
         const auto Map_OrgRes = Image_Gif_Read_Resolution(sourceFileFullPath);
@@ -47,9 +55,24 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
         res_map["fullpath"] = sourceFileFullPath;
         res_map["height"] = QString::number(Height_new,10);
         res_map["width"] = QString::number(width_new,10);
-        Custom_resolution_list.append(res_map);
+        QString error;
+        if (!CustRes_setTemporary(res_map, &error)) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to set temporary resolution: ") + error);
+            if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return;
+        }
         isNeedRemoveFromCustResList = true;
     }
+    const auto removeTemporary = [this, sourceFileFullPath] {
+        QString error;
+        if (!CustRes_removeTemporary(sourceFileFullPath, &error)) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to remove temporary resolution: ") + error);
+            return false;
+        }
+        return true;
+    };
     //======================
     //读取源文件信息
     QFileInfo fileinfo_sourceFileFullPath(sourceFileFullPath);
@@ -61,9 +84,9 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     QString splitFramesFolder = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+sourceFileFullPath_fileExt+"_splitFramesFolder_W2xEX_"+workspace;
     QString scaledFramesFolder = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+sourceFileFullPath_fileExt+"_scaledFramesFolder_W2xEX_"+workspace;
     QString resultFileFullPath="";
-    if(CustRes_isContained(sourceFileFullPath) && isNeedRemoveFromCustResList==false)
+    if(resolution.status == ResolutionLookup::Status::Found && isNeedRemoveFromCustResList==false)
     {
-        QMap<QString, QString> Res_map = CustRes_getResMap(sourceFileFullPath);//res_map["fullpath"],["height"],["width"]
+        QMap<QString, QString> Res_map = resolution.record;
         resultFileFullPath = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+QString::number(Res_map["width"].toInt(), 10)+"x"+QString::number(Res_map["height"].toInt(),10)+"_"+QString("%1").arg(ui->spinBox_DenoiseLevel_gif->value())+"n_W2xEX"+"."+sourceFileFullPath_fileExt;
     }
     else
@@ -77,7 +100,8 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     //是否暂停了
     if(!splitSucceeded || waifu2x_STOP || QProcess_stop)
     {
-        const QString splitStatus = waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed";
+        const bool removed = !isNeedRemoveFromCustResList || removeTemporary();
+        const QString splitStatus = removed && (waifu2x_STOP || QProcess_stop) ? "Interrupted" : "Failed";
         if(isFromImageList)
         {
             emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, splitStatus);
@@ -88,8 +112,7 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
         }
         if (splitOwned && !file_DelDir(splitFramesFolder))
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
-        if(isNeedRemoveFromCustResList)CustRes_remove(sourceFileFullPath);
-        if (!waifu2x_STOP && !QProcess_stop) emit Send_progressbar_Add();
+        if (!removed || (!waifu2x_STOP && !QProcess_stop)) emit Send_progressbar_Add();
         return;
     }
     //检测是否拆分成功
@@ -109,7 +132,7 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
         }
         if (!file_DelDir(splitFramesFolder))
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
-        if(isNeedRemoveFromCustResList)CustRes_remove(sourceFileFullPath);
+        if(isNeedRemoveFromCustResList)removeTemporary();
         emit Send_progressbar_Add();
         return;
     }
@@ -123,7 +146,7 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
             + scaledReservation.value("data").toObject().value("message").toString());
         if (!file_DelDir(splitFramesFolder))
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
-        if (isNeedRemoveFromCustResList) CustRes_remove(sourceFileFullPath);
+        if (isNeedRemoveFromCustResList) removeTemporary();
         if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
@@ -176,10 +199,11 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
         emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
     if (!file_DelDir(scaledFramesFolder))
         emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + scaledFramesFolder);
-    if(isNeedRemoveFromCustResList)CustRes_remove(sourceFileFullPath);
+    const bool temporaryRemoved = !isNeedRemoveFromCustResList || removeTemporary();
+    if (!temporaryRemoved) isSuccessfullyScaled = false;
     //============
     //放大过程中失败 or 暂停
-    if(waifu2x_STOP || QProcess_stop)
+    if(temporaryRemoved && (waifu2x_STOP || QProcess_stop))
     {
         if(isFromImageList)
         {
@@ -223,7 +247,14 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     //删除原文件 更新table
     if(ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked())
     {
-        if(ReplaceOriginalFile(sourceFileFullPath,resultFileFullPath)==false)
+        const auto replacement = ReplaceOriginalFile(sourceFileFullPath,resultFileFullPath);
+        if (replacement == ReplacementResult::Failed) {
+            if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return;
+        }
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {

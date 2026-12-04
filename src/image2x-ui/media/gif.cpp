@@ -19,25 +19,33 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "animation_request.h"
-#endif
 /*
 根据行数从自定义分辨率列表移除gif文件
 */
-void MainWindow::Gif_RemoveFromCustResList(int RowNumber)
+bool MainWindow::Gif_RemoveFromCustResList(int RowNumber)
 {
     QString SourceFile_fullPath = Table_model_gif->item(RowNumber,2)->text();
-    CustRes_remove(SourceFile_fullPath);
+    QString error;
+    if (!CustRes_removeTemporary(SourceFile_fullPath, &error)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to remove temporary resolution: ") + error);
+        return false;
+    }
+    return true;
 }
 
 /*
 当gif没有自定义分辨率且此时放大倍率为double,则计算一个添加到自定义列表里
 */
-bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
+std::optional<bool> MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
 {
     QString SourceFile_fullPath = Table_model_gif->item(RowNumber,2)->text();
-    if(CustRes_isContained(SourceFile_fullPath) == true)
+    const auto resolution = CustRes_lookup(SourceFile_fullPath);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
+        return std::nullopt;
+    }
+    if(resolution.status == ResolutionLookup::Status::Found)
     {
         return false;
     }
@@ -45,7 +53,7 @@ bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
     {
         //===================== 获取分辨率 =============================
         const auto Map_OrgRes = Image_Gif_Read_Resolution(SourceFile_fullPath);
-        if (!Map_OrgRes) return false;
+        if (!Map_OrgRes) return std::nullopt;
         //========= 计算新的高度宽度 ==================
         double ScaleRatio_double = ui->doubleSpinBox_ScaleRatio_gif->value();
         int Height_new = qRound(ScaleRatio_double * Map_OrgRes->value("height"));
@@ -53,14 +61,18 @@ bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
         if(Height_new<1 || width_new<1)
         {
             emit Send_TextBrowser_NewMessage(tr("Unable to calculate GIF dimensions: ") + SourceFile_fullPath);
-            return false;
+            return std::nullopt;
         }
         //======== 存入自定义分辨率列表中 ============
         QMap<QString,QString> res_map;
         res_map["fullpath"] = SourceFile_fullPath;
         res_map["height"] = QString::number(Height_new,10);
         res_map["width"] = QString::number(width_new,10);
-        Custom_resolution_list.append(res_map);
+        QString error;
+        if (!CustRes_setTemporary(res_map, &error)) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to set temporary resolution: ") + error);
+            return std::nullopt;
+        }
         //=========
         return true;
     }
@@ -70,72 +82,8 @@ bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
 */
 int MainWindow::Gif_getDuration(QString gifPath)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "duration"}, {"input", gifPath}}, [this] { return waifu2x_STOP || QProcess_stop; });
     return response.value("data").toObject().value("duration").toInt();
-#else
-    //========================= 调用ffprobe读取GIF信息 ======================
-    QProcess *Get_GifAvgFPS_process = new QProcess();
-    QString cmd = "\""+Current_Path+"/ffprobe_waifu2xEX.exe\" -i \""+gifPath+"\" -select_streams v -show_streams -v quiet -print_format ini -show_format";
-    StartProcessCommand(Get_GifAvgFPS_process, cmd);
-    while(!Get_GifAvgFPS_process->waitForStarted(100)&&!QProcess_stop) {}
-    while(!Get_GifAvgFPS_process->waitForFinished(100)&&!QProcess_stop) {}
-    //============= 保存ffprobe输出的ini格式文本 =============
-    QString ffprobe_output_str = Get_GifAvgFPS_process->readAllStandardOutput();
-    //================ 将ini写入文件保存 ================
-    QFileInfo videoFileInfo(gifPath);
-    QString Path_gif_info_ini = "";
-    QString video_dir = file_getFolderPath(gifPath);
-    int FileNo = 0;
-    do
-    {
-        FileNo++;
-        Path_gif_info_ini = video_dir+"/"+file_getBaseName(gifPath)+"_GifInfo_"+QString::number(FileNo,10)+"_W2xEX.ini";
-    }
-    while(QFile::exists(Path_gif_info_ini));
-    //=========
-    QFile gif_info_ini(Path_gif_info_ini);
-    gif_info_ini.remove();
-    if (gif_info_ini.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&gif_info_ini);
-        stream << ffprobe_output_str;
-    }
-    gif_info_ini.close();
-    //================== 读取ini获得参数 =====================
-    QString FPS_Division = "";
-    QSettings *configIniRead_videoInfo = new QSettings(Path_gif_info_ini, QSettings::IniFormat);
-    if(configIniRead_videoInfo->value("/streams.stream.0/avg_frame_rate") != QVariant())
-    {
-        FPS_Division = configIniRead_videoInfo->value("/streams.stream.0/avg_frame_rate").toString().trimmed();
-    }
-    gif_info_ini.remove();
-    //=======================
-    int Duration = 0;
-    if(FPS_Division!="")
-    {
-        QStringList FPS_Nums = FPS_Division.split("/");
-        if(FPS_Nums.size()==2)
-        {
-            double FPS_Num_0 = FPS_Nums.at(0).toDouble();
-            double FPS_Num_1 = FPS_Nums.at(1).toDouble();
-            if(FPS_Num_0>0&&FPS_Num_1>0)
-            {
-                double Duration_double = 100/(FPS_Num_0/FPS_Num_1);
-                Duration = qRound(Duration_double);
-            }
-        }
-    }
-    if(Duration<=0)
-    {
-        QMovie movie(gifPath);
-        movie.setSpeed(1);
-        movie.start();
-        movie.stop();
-        Duration = ((movie.nextFrameDelay()/100)+1)/10;
-    }
-    return Duration;
-#endif
 }
 /*
 获取gif帧数量的位数

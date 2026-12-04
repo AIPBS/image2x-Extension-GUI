@@ -18,6 +18,7 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 #ifdef PLATFORM_LINUX
 #include "../ipc/frame_request.h"
 #include "../test_support/frame_gpu_probe.h"
@@ -31,6 +32,7 @@
 */
 int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
 {
+    CurrentFileProgressScope progressScope(this);
     //============================= 读取设置 ================================
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
     int SegmentDuration = ui->spinBox_SegmentDuration->value();
@@ -60,22 +62,24 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         return 0;//如果启用stop位,则直接return
     }
     //=================
-    QString AudioPath = SourceFile_FolderPath+"/Audio_"+SourceFile_BaseName+"_"+SourceFile_Suffix+"_W2xEX.wav";//音频
-    QString SplitFramesFolderPath = SourceFile_FolderPath+"/"+SourceFile_BaseName+"_"+SourceFile_Suffix+"_SplitFrames_W2xEX";//拆分后存储frame的文件夹
-    //=================
-    QString VideoClipsFolderPath = "";//存储视频片段的文件夹(完整路径)
-    QString DateStr = "";
-    do
-    {
-        DateStr = video_getClipsFolderNo();
-        VideoClipsFolderPath = SourceFile_FolderPath+"/"+DateStr+"_VideoClipsWaifu2xEX";//存储视频片段的文件夹(完整路径)
+    QJsonObject jobNames;
+    if (!processingVideoNames(backendClient, SourceFile_fullPath, &jobNames)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
     }
-    while(file_isDirExist(VideoClipsFolderPath));
-    QString VideoClipsFolderName = DateStr+"_VideoClipsWaifu2xEX";//存储视频片段的文件夹(名称)
+    QString AudioPath = jobNames.value("audio").toString();
+    QString SplitFramesFolderPath = jobNames.value("split").toString();
+    //=================
+    QString VideoClipsFolderPath, VideoClipsFolderName;
+    if (!processingVideoClips(backendClient, SourceFile_fullPath, video_getClipsFolderNo(), &VideoClipsFolderPath, &VideoClipsFolderName)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
+    }
+    const ProcessingClipReservation clipReservation(VideoClipsFolderPath);
     //==========================
     //   检测之前的视频配置文件
     //==========================
-    QString VideoConfiguration_fullPath = SourceFile_FolderPath+"/VideoConfiguration_"+SourceFile_BaseName+"_"+SourceFile_Suffix+"_Waifu2xEX_VFI.ini";
+    QString VideoConfiguration_fullPath = jobNames.value("vfi_config").toString();
     if(QFile::exists(VideoConfiguration_fullPath))
     {
         QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
@@ -97,7 +101,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
             DelVfiDir(video_mp4_fullpath);
             file_DelDir(SplitFramesFolderPath);
             QFile::remove(VideoConfiguration_fullPath);
-            file_DelDir(VideoClipsFolderPath);
+            if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         }
     }
     else
@@ -115,7 +119,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     {
         QFile::remove(VideoConfiguration_fullPath);
         file_DelDir(SplitFramesFolderPath);
-        file_DelDir(VideoClipsFolderPath);
+        if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         QFile::remove(AudioPath);
         DelVfiDir(video_mp4_fullpath);
         emit Send_video_write_VideoConfiguration(VideoConfiguration_fullPath,0,0,false,0,0,"",true,VideoClipsFolderPath,VideoClipsFolderName,true,ui->spinBox_MultipleOfFPS_VFI->value());
@@ -180,10 +184,10 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     }
     if(ui->checkBox_ShowInterPro->isChecked()&&VideoDuration>SegmentDuration_tmp_progressbar)
     {
-        emit Send_CurrentFileProgress_Start(SourceFile_BaseName+"."+SourceFile_Suffix,VideoDuration);
+        ReportCurrentFileStart(SourceFile_BaseName+"."+SourceFile_Suffix,VideoDuration);
         if(StartTime>0)
         {
-            emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(StartTime);
+            ReportCurrentFileAddDuration(StartTime);
         }
     }
     /*
@@ -194,8 +198,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
 #ifdef PLATFORM_LINUX
     const QString workflowId = QStringLiteral("video-workflow-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QString workflowOutput = SourceFile_FolderPath+"/"+SourceFile_BaseName
-        +"_W2xEX_VFI_"+SourceFile_Suffix+".mp4";
+    const QString workflowOutput = jobNames.value("vfi_output").toString();
     auto workflowRequest = [this, &workflowId](QJsonObject request) {
         request.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
         request.insert("job_id", workflowId);
@@ -256,7 +259,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
                 failure = tr("Unable to assemble video segment.");
             if (failure.isEmpty() && !QFileInfo(clip).isFile()) failure = tr("Unable to assemble video segment.");
             else if (failure.isEmpty() && ui->checkBox_ShowInterPro->isChecked())
-                emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(action.value("duration").toInt());
+                ReportCurrentFileAddDuration(action.value("duration").toInt());
         }
         else if (stage == "finalize")
         {
@@ -280,7 +283,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         if (!failure.isEmpty())
         {
             workflowRequest({{"type", "video_workflow_cancel"}});
-            emit Send_CurrentFileProgress_Stop();
+            ReportCurrentFileStop();
             emit Send_TextBrowser_NewMessage(failure);
             emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed");
             if (!waifu2x_STOP && !QProcess_stop) emit Send_progressbar_Add();
@@ -402,7 +405,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         ==========================*/
         if(ui->checkBox_ShowInterPro->isChecked())
         {
-            emit Send_CurrentFileProgress_progressbar_Add_SegmentDuration(SegmentDuration_tmp);
+            ReportCurrentFileAddDuration(SegmentDuration_tmp);
         }
 #ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
@@ -418,12 +421,12 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
 #endif
     }
 #endif
-    emit Send_CurrentFileProgress_Stop();
+    ReportCurrentFileStop();
     //======================================================
     //                    组装(片段到成片)
     //======================================================
     QString video_mp4_scaled_fullpath = "";
-    video_mp4_scaled_fullpath = SourceFile_FolderPath+"/"+SourceFile_BaseName+"_W2xEX_VFI_"+SourceFile_Suffix+".mp4";
+    video_mp4_scaled_fullpath = jobNames.value("vfi_output").toString();
 #ifndef PLATFORM_LINUX
     const bool clipsAssembled = video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
 #endif
@@ -444,7 +447,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     {
         QFile::remove(VideoConfiguration_fullPath);
         file_DelDir(SplitFramesFolderPath);
-        file_DelDir(VideoClipsFolderPath);
+        if (!clipReservation.isEmptyReserved(VideoClipsFolderPath)) file_DelDir(VideoClipsFolderPath);
         QFile::remove(AudioPath);
         if(SourceFile_fullPath!=video_mp4_fullpath)QFile::remove(video_mp4_fullpath);
     }
@@ -455,18 +458,21 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
         }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -515,8 +521,13 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
         emit Send_progressbar_Add();
         return 0;//如果启用stop位,则直接return
     }
-    QString AudioPath = file_path+"/Audio_"+file_name+"_"+file_ext+"_W2xEX.wav";//音频
-    QString SplitFramesFolderPath = file_path+"/"+file_name+"_"+file_ext+"_SplitFrames_W2xEX";//拆分后存储frame的文件夹
+    QJsonObject jobNames;
+    if (!processingVideoNames(backendClient, SourceFile_fullPath, &jobNames)) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan video file names."));
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0;
+    }
+    QString AudioPath = jobNames.value("audio").toString();
+    QString SplitFramesFolderPath = jobNames.value("split").toString();
     //==========================================
     //                   拆分(正常)
     //==========================================
@@ -539,7 +550,7 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
     }
     //======================================== 组装 ======================================================
     QString video_mp4_scaled_fullpath = "";
-    video_mp4_scaled_fullpath = file_path+"/"+file_name+"_W2xEX_VFI_"+file_ext+".mp4";
+    video_mp4_scaled_fullpath = jobNames.value("vfi_output").toString();
     const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_fullpath,SplitFramesFolderPath,AudioPath,false,1,1,false);
     if(assemblyResult < 0 || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功成功生成视频
     {
@@ -567,18 +578,21 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
     //============================= 删除原文件 &  & 更新table status ============================
     if(DelOriginal)
     {
-        if(ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath)==false)
+        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,video_mp4_scaled_fullpath);
+        if (replacement == ReplacementResult::Failed) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); emit Send_progressbar_Add(); return 0; }
+        bool originalDeleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
         {
             if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
             {
-                file_MoveToTrash(SourceFile_fullPath);
+                originalDeleted = file_TrashOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
             else
             {
-                QFile::remove(SourceFile_fullPath);
+                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, video_mp4_scaled_fullpath);
             }
         }
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished, original file deleted");
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
     }
     else
     {
@@ -601,6 +615,7 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
 */
 std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
 {
+    CurrentFileProgressScope progressScope(this);
 #ifdef PLATFORM_LINUX
     const int selectedEngineIndex = ui->comboBox_Engine_VFI->currentIndex();
     if (QThread::currentThread() == qApp->thread() || selectedEngineIndex < 0 || selectedEngineIndex > 3)
@@ -775,7 +790,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
 #endif
     {
         is_progressBar_CurrentFile_available=true;
-        emit Send_CurrentFileProgress_Start(SourcePath.split("/").last(),FileNum_MAX);
+        ReportCurrentFileStart(SourcePath.split("/").last(),FileNum_MAX);
     }
     //========
     for(int MultiFPS_curr = MultiFPS_Init; MultiFPS_curr<=MultiFPS_MAX; MultiFPS_curr*=2)
@@ -801,7 +816,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
         }
         QStringList currentSourceFrames;
         if (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &currentSourceFrames)) {
-            if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+            if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
             return std::nullopt;
         }
         file_DelDir(OutputPath_Curr);
@@ -814,7 +829,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
             const int expectedFrames = plan.value("expected_frames").toInt();
             if (expectedFrames <= 0) {
                 emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
-                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                 return false;
             }
             if (backendClient && !waifu2x_STOP && !QProcess_stop)
@@ -854,7 +869,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                         if (FileNum_New != FileNum_Old)
                         {
                             if (is_progressBar_CurrentFile_available)
-                                emit Send_CurrentFileProgress_progressbar_SetFinishedValue(FileNum_New);
+                                ReportCurrentFileSet(FileNum_New);
                             else
                                 emit Send_TextBrowser_NewMessage(tr("Interpolating frames in:[")
                                     + SourcePath_Curr + tr("] Progress:[") + QString::number(FileNum_New)
@@ -865,7 +880,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                 }
                 const BackendProcessResult result = future.get();
                 if (listingFailed) {
-                    if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                    if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                     return std::nullopt;
                 }
                 isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded();
@@ -907,7 +922,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                     if(SourcePath_Curr != SourcePath)file_DelDir(SourcePath_Curr);
                     if(is_progressBar_CurrentFile_available)
                     {
-                        emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+                        ReportCurrentFileStop();//停止当前文件进度条
                     }
                     return false;
                 }
@@ -927,7 +942,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                     QStringList outputFrames;
                     if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)) {
                         FrameInterpolation_QProcess.close();
-                        if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                        if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                         return std::nullopt;
                     }
                     FileNum_New = outputFrames.size();
@@ -939,7 +954,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                         }
                         else
                         {
-                            emit Send_CurrentFileProgress_progressbar_SetFinishedValue(FileNum_New);
+                            ReportCurrentFileSet(FileNum_New);
                         }
                         FileNum_Old=FileNum_New;
                     }
@@ -947,7 +962,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
             }
             if (QProcess_stop) {
                 FrameInterpolation_QProcess.close();
-                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                 return false;
             }
             if(FrameInterpolation_QProcess_failed==false)
@@ -965,7 +980,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
             if (!FrameInterpolation_QProcess_failed &&
                 (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &verifiedSourceFrames) ||
                  !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames))) {
-                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
                 return std::nullopt;
             }
             if(FrameInterpolation_QProcess_failed==false && !verifiedSourceFrames.isEmpty()
@@ -1002,7 +1017,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                 emit Send_TextBrowser_NewMessage(tr("Finish interpolating frames in:[")+SourcePath+"]");
                 if(is_progressBar_CurrentFile_available)
                 {
-                    emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+                    ReportCurrentFileStop();//停止当前文件进度条
                 }
                 return true;
             }
@@ -1017,7 +1032,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
             //=======
             if(is_progressBar_CurrentFile_available)
             {
-                emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+                ReportCurrentFileStop();//停止当前文件进度条
             }
             //========
             return false;
@@ -1027,7 +1042,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
     emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames in:[")+SourcePath+"]");
     if(is_progressBar_CurrentFile_available)
     {
-        emit Send_CurrentFileProgress_Stop();//停止当前文件进度条
+        ReportCurrentFileStop();//停止当前文件进度条
     }
     //=======
     return false;
@@ -1520,13 +1535,4 @@ void MainWindow::on_checkBox_MultiThread_VFI_clicked()
         MSG_2->setModal(true);
         MSG_2->show();
     }
-}
-
-QString MainWindow::isPreVFIDone_MarkFilePath(QString VideoPath)
-{
-    QFileInfo vfinfo(VideoPath);
-    QString video_dir = file_getFolderPath(vfinfo);
-    QString video_filename = file_getBaseName(VideoPath);
-    QString video_ext = vfinfo.suffix();
-    return video_dir+"/"+video_filename+"_"+video_ext+"_PreVFIDone.W2xEX";
 }

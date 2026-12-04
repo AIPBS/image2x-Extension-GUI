@@ -157,83 +157,8 @@ int MainWindow::CustRes_RequestSelection(bool cancel)
         }
         finish(QString());
     });
-    return 0;
-#endif
-}
-/*
-取消 自定义分辨率设定
-*/
-int MainWindow::CustRes_CancelCustRes()
-{
-#ifdef PLATFORM_LINUX
-    if (property("image2xVideoResolutionPending").toBool())
-        setProperty("image2xVideoResolutionCancelled", true);
-#endif
-    if(ui->checkBox_custres_isAll->isChecked()&&EnableApply2All_CustRes)
-    {
-        int row_count_image = Table_image_get_rowNum();
-        int row_count_gif = Table_gif_get_rowNum();
-        int row_count_video = Table_video_get_rowNum();
-        if((row_count_image+row_count_gif+row_count_video)==0)
-        {
-            QMessageBox *CustRes_NoItem = new QMessageBox();
-            CustRes_NoItem->setWindowTitle(tr("Error"));
-            CustRes_NoItem->setText(tr("No items are in the list."));
-            CustRes_NoItem->setIcon(QMessageBox::Warning);
-            CustRes_NoItem->setModal(true);
-            CustRes_NoItem->show();
-            return 0;
-        }
-        //====
-        for(int i=0; i<row_count_image; i++)
-        {
-            CustRes_remove(Table_model_image->item(i,2)->text());//从自定义分辨率列表移除
-            Table_image_CustRes_Cancel_rowNumInt(i);//清空指定row的自定义分辨率
-        }
-        for(int i=0; i<row_count_gif; i++)
-        {
-            CustRes_remove(Table_model_gif->item(i,2)->text());//从自定义分辨率列表移除
-            Table_gif_CustRes_Cancel_rowNumInt(i);//清空指定row的自定义分辨率
-        }
-        for(int i=0; i<row_count_video; i++)
-        {
-            CustRes_remove(Table_model_video->item(i,2)->text());//从自定义分辨率列表移除
-            Table_video_CustRes_Cancel_rowNumInt(i);//清空指定row的自定义分辨率
-        }
-        return 0;
-    }
-    //如果没有任何选中的,则弹窗后return
-    if(curRow_image==-1&&curRow_video==-1&&curRow_gif==-1)
-    {
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Error"));
-        MSG->setText(tr("No items are currently selected."));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-        return 0;
-    }
-    if(curRow_image >= 0)//如果已选中图片
-    {
-        QString SourceFile_fullPath = Table_model_image->item(curRow_image,2)->text();
-        CustRes_remove(SourceFile_fullPath);//从自定义分辨率列表移除
-        Table_image_CustRes_Cancel_rowNumInt(curRow_image);//清空指定row的自定义分辨率
-        return 0;
-    }
-    if(curRow_gif >= 0)
-    {
-        QString SourceFile_fullPath = Table_model_gif->item(curRow_gif,2)->text();
-        CustRes_remove(SourceFile_fullPath);//从自定义分辨率列表移除
-        Table_gif_CustRes_Cancel_rowNumInt(curRow_gif);//清空指定row的自定义分辨率
-        return 0;
-    }
-    if(curRow_video >= 0)
-    {
-        QString SourceFile_fullPath = Table_model_video->item(curRow_video,2)->text();
-        CustRes_remove(SourceFile_fullPath);//从自定义分辨率列表移除
-        Table_video_CustRes_Cancel_rowNumInt(curRow_video);//清空指定row的自定义分辨率
-        return 0;
-    }
+    timer->start(3000);
+    socket->connectToServer(backendClient->socketName());
     return 0;
 }
 
@@ -307,7 +232,6 @@ int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int wid
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+fullpath+tr("] [Unable to get resolution.]"));
         return 0;
     }
-#ifdef PLATFORM_LINUX
     if (!backendClient) {
         emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable."));
         return 0;
@@ -323,44 +247,6 @@ int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int wid
         return 0;
     }
     return data.value("ratio").toInt();
-#else
-    //=====================分别计算高和宽的放大倍数=======================
-    //==== 高 ======
-    int ScaleRatio_height;
-    double ScaleRatio_height_double = (double)Height_new/(double)original_height;
-    if((ScaleRatio_height_double-(int)ScaleRatio_height_double)>0)
-    {
-        ScaleRatio_height = (int)(ScaleRatio_height_double)+1;
-    }
-    else
-    {
-        ScaleRatio_height = (int)(ScaleRatio_height_double);
-    }
-    //==== 宽 ======
-    int ScaleRatio_width;
-    double ScaleRatio_width_double = (double)width_new/(double)original_width;
-    if((ScaleRatio_width_double-(int)ScaleRatio_width_double)>0)
-    {
-        ScaleRatio_width = (int)(ScaleRatio_width_double)+1;
-    }
-    else
-    {
-        ScaleRatio_width = (int)(ScaleRatio_width_double);
-    }
-    //========================比较决定取哪个放大倍数值返回=====================
-    if((ScaleRatio_height<=1)&&(ScaleRatio_width<=1))
-    {
-        return 1;
-    }
-    if(ScaleRatio_height>=ScaleRatio_width)
-    {
-        return ScaleRatio_height;
-    }
-    else
-    {
-        return ScaleRatio_width;
-    }
-#endif
 }
 
 QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QString fullpath,double ScaleRatio_double)
@@ -398,7 +284,6 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
         Res_map.clear();
         return Res_map;
     }
-#ifdef PLATFORM_LINUX
     if (!backendClient) {
         emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable."));
         return {};
@@ -418,55 +303,4 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
     Res_map["width_new"] = QString::number(data.value("width").toInt());
     Res_map["ScaleRatio"] = QString::number(data.value("ratio").toInt());
     return Res_map;
-#else
-    //========= 计算新的高度宽度 ==================
-    int Height_new = ScaleRatio_double * original_height;
-    int width_new = ScaleRatio_double * original_width;
-    if(isVideo == true)
-    {
-        if(Height_new%2!=0)Height_new++;
-        if(width_new%2!=0)width_new++;
-    }
-    Res_map["Height_new"] = QString::number(Height_new,10);
-    Res_map["width_new"] = QString::number(width_new,10);
-    //=====================分别计算高和宽的放大倍数=======================
-    //==== 高 ======
-    int ScaleRatio_height;
-    double ScaleRatio_height_double = (double)Height_new/(double)original_height;
-    if((ScaleRatio_height_double-(int)ScaleRatio_height_double)>0)
-    {
-        ScaleRatio_height = (int)(ScaleRatio_height_double)+1;
-    }
-    else
-    {
-        ScaleRatio_height = (int)(ScaleRatio_height_double);
-    }
-    //==== 宽 ======
-    int ScaleRatio_width;
-    double ScaleRatio_width_double = (double)width_new/(double)original_width;
-    if((ScaleRatio_width_double-(int)ScaleRatio_width_double)>0)
-    {
-        ScaleRatio_width = (int)(ScaleRatio_width_double)+1;
-    }
-    else
-    {
-        ScaleRatio_width = (int)(ScaleRatio_width_double);
-    }
-    //========================比较决定取哪个放大倍数值返回=====================
-    if((ScaleRatio_height<=1)&&(ScaleRatio_width<=1))
-    {
-        Res_map["ScaleRatio"] = QString::number(1,10);
-        return Res_map;
-    }
-    if(ScaleRatio_height>=ScaleRatio_width)
-    {
-        Res_map["ScaleRatio"] = QString::number(ScaleRatio_height,10);
-        return Res_map;
-    }
-    else
-    {
-        Res_map["ScaleRatio"] = QString::number(ScaleRatio_width,10);
-        return Res_map;
-    }
-#endif
 }

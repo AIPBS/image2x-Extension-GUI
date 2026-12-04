@@ -1,6 +1,6 @@
 # Change log
 
-## Unreleased
+## [Unreleased]
 
 ### Changed
 - Move Linux video resolution correction and waifu2x still-image stage planning

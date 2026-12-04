@@ -19,7 +19,6 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include <QJsonArray>
 
 static QJsonObject discoverFiles(BackendClient *backend, const QString &path, bool recursive,
@@ -60,7 +59,6 @@ static bool fileOperation(BackendClient *backend, const QString &operation, cons
                    << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
     return response.value(QStringLiteral("ok")).toBool();
 }
-#endif
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
@@ -194,7 +192,6 @@ void MainWindow::Read_urls_finfished()
 */
 void MainWindow::Add_File_Folder(QString Full_Path)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = discoverFiles(backendClient, Full_Path, false,
                                                 ui->Ext_image->text(), ui->Ext_video->text(),
                                                 {Table_model_image, Table_model_gif, Table_model_video});
@@ -214,29 +211,6 @@ void MainWindow::Add_File_Folder(QString Full_Path)
                      file.value(QStringLiteral("kind")).toString(),
                      file.value(QStringLiteral("duplicate")).toBool());
     }
-    return;
-#endif
-    QFileInfo fileinfo(Full_Path);
-    if(fileinfo.isFile())
-    {
-        QString file_name = fileinfo.fileName();
-        FileList_Add(file_name, Full_Path);
-    }
-    else
-    {
-        QStringList FileNameList = file_getFileNames_in_Folder_nofilter(Full_Path);//读取合法的文件名
-        QString Full_Path_File = "";
-        if(!FileNameList.isEmpty())
-        {
-            QString tmp="";
-            for(int i = 0; i < FileNameList.size(); i++)
-            {
-                tmp = FileNameList.at(i);
-                Full_Path_File = Full_Path + "/" + tmp;
-                FileList_Add(tmp, Full_Path_File);
-            }
-        }
-    }
 }
 /*
 添加文件&文件夹
@@ -244,7 +218,6 @@ void MainWindow::Add_File_Folder(QString Full_Path)
 */
 void MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = discoverFiles(backendClient, Full_Path, true,
                                                 ui->Ext_image->text(), ui->Ext_video->text(),
                                                 {Table_model_image, Table_model_gif, Table_model_video});
@@ -263,38 +236,6 @@ void MainWindow::Add_File_Folder_IncludeSubFolder(QString Full_Path)
                      file.value(QStringLiteral("path")).toString(),
                      file.value(QStringLiteral("kind")).toString(),
                      file.value(QStringLiteral("duplicate")).toBool());
-    }
-    return;
-#endif
-    QFileInfo fileinfo(Full_Path);
-    if(fileinfo.isFile())
-    {
-        QString file_name = fileinfo.fileName();
-        FileList_Add(file_name, Full_Path);
-    }
-    else
-    {
-        QStringList FileNameList = getFileNames_IncludeSubFolder(Full_Path);//读取合法的文件名
-        QString Full_Path_File = "";
-        if(!FileNameList.isEmpty())
-        {
-            QString tmp="";
-            for(int i = 0; i < FileNameList.size(); i++)
-            {
-                tmp = FileNameList.at(i);
-                Full_Path_File = Full_Path + "/" + tmp;
-                QFileInfo fileinfo_tmp(Full_Path_File);
-                if(fileinfo_tmp.isFile())
-                {
-                    if(QFile::exists(Full_Path_File))FileList_Add(tmp, Full_Path_File);
-                }
-                else
-                {
-                    //if(QFile::exists(Full_Path_File))
-                    if(file_isDirExist(Full_Path_File))Add_File_Folder_IncludeSubFolder(Full_Path_File);
-                }
-            }
-        }
     }
 }
 /*
@@ -353,7 +294,6 @@ QStringList MainWindow::file_getFileNames_in_Folder_nofilter(QString path)
 */
 int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath, QString kind, bool duplicate)
 {
-#ifdef PLATFORM_LINUX
     if (kind == QStringLiteral("image")) AddNew_image = true;
     else if (kind == QStringLiteral("video")) AddNew_video = true;
     else if (kind == QStringLiteral("gif")) AddNew_gif = true;
@@ -372,115 +312,6 @@ int MainWindow::FileList_Add(QString fileName, QString SourceFile_fullPath, QStr
         while (!Table_insert_finished) Delay_msec_sleep(10);
     }
     return 0;
-#else
-    Q_UNUSED(kind);
-    Q_UNUSED(duplicate);
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_ext = fileinfo.suffix().toLower();
-    //============================  判断是否为图片 ===============================
-    QString Ext_image_str = ui->Ext_image->text().toLower();
-    QStringList nameFilters_image = Ext_image_str.split(":");
-    nameFilters_image.removeAll("gif");
-    nameFilters_image.removeAll("apng");
-    if (nameFilters_image.contains(file_ext))
-    {
-        AddNew_image=true;
-        int rowNum = Table_image_get_rowNum();
-        QMap<QString, QString> map;
-        map["SourceFile_fullPath"] = SourceFile_fullPath;
-        map["rowNum"] = QString::number(rowNum, 10);
-        if(!Deduplicate_filelist(SourceFile_fullPath))
-        {
-            mutex_Table_insert_finished.lock();
-            Table_insert_finished=false;
-            mutex_Table_insert_finished.unlock();
-            emit Send_Table_image_insert_fileName_fullPath(fileName, SourceFile_fullPath);
-            while(!Table_insert_finished)
-            {
-                Delay_msec_sleep(10);
-            }
-        }
-        return 0;
-    }
-    //============================  判断是否为视频 ===============================
-    QString Ext_video_str = ui->Ext_video->text().toLower();
-    QStringList nameFilters_video = Ext_video_str.split(":");
-    nameFilters_video.removeAll("gif");
-    nameFilters_video.removeAll("apng");
-    if (nameFilters_video.contains(file_ext))
-    {
-        AddNew_video=true;
-        int rowNum = Table_video_get_rowNum();
-        QMap<QString, QString> map;
-        map["SourceFile_fullPath"] = SourceFile_fullPath;
-        map["rowNum"] = QString::number(rowNum, 10);
-        if(!Deduplicate_filelist(SourceFile_fullPath))
-        {
-            mutex_Table_insert_finished.lock();
-            Table_insert_finished=false;
-            mutex_Table_insert_finished.unlock();
-            emit Send_Table_video_insert_fileName_fullPath(fileName, SourceFile_fullPath);
-            while(!Table_insert_finished)
-            {
-                Delay_msec_sleep(10);
-            }
-        }
-        return 0;
-    }
-    //============================  最后只能是gif & apng ===============================
-    if(file_ext=="gif" || file_ext=="apng")
-    {
-        int rowNum = Table_gif_get_rowNum();
-        QMap<QString, QString> map;
-        map["SourceFile_fullPath"] = SourceFile_fullPath;
-        map["rowNum"] = QString::number(rowNum, 10);
-        AddNew_gif=true;
-        if(!Deduplicate_filelist(SourceFile_fullPath))
-        {
-            mutex_Table_insert_finished.lock();
-            Table_insert_finished=false;
-            mutex_Table_insert_finished.unlock();
-            emit Send_Table_gif_insert_fileName_fullPath(fileName, SourceFile_fullPath);
-            while(!Table_insert_finished)
-            {
-                Delay_msec_sleep(10);
-            }
-        }
-        return 0;
-    }
-    return 0;
-#endif
-}
-/*
-判断是否已经在文件列表内
-*/
-bool MainWindow::Deduplicate_filelist(QString SourceFile_fullPath)
-{
-    for ( int i = 0; i < Table_model_image->rowCount(); i++ )
-    {
-        QString fullpath_readRow =  Table_model_image->item(i,2)->text();
-        if(fullpath_readRow == SourceFile_fullPath)
-        {
-            return true;
-        }
-    }
-    for ( int i = 0; i < Table_model_gif->rowCount(); i++ )
-    {
-        QString fullpath_readRow =  Table_model_gif->item(i,2)->text();
-        if(fullpath_readRow == SourceFile_fullPath)
-        {
-            return true;
-        }
-    }
-    for ( int i = 0; i < Table_model_video->rowCount(); i++ )
-    {
-        QString fullpath_readRow =  Table_model_video->item(i,2)->text();
-        if(fullpath_readRow == SourceFile_fullPath)
-        {
-            return true;
-        }
-    }
-    return false;
 }
 /*
 文件夹是否存在
@@ -495,13 +326,11 @@ bool MainWindow::file_isDirExist(QString SourceFile_fullPath)
 */
 void MainWindow::file_mkDir(QString SourceFile_fullPath)
 {
-#ifdef PLATFORM_LINUX
     if (backendClient && backendClient->isConnected())
     {
         fileOperation(backendClient, QStringLiteral("make_directory"), SourceFile_fullPath);
         return;
     }
-#endif
     QDir dir(SourceFile_fullPath);
     if(dir.exists() == false)
     {
@@ -513,7 +342,6 @@ void MainWindow::file_mkDir(QString SourceFile_fullPath)
 */
 bool MainWindow::file_isDirEmpty(QString FolderPath)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("file_operation")},
         {QStringLiteral("id"), QStringLiteral("directory-empty")},
@@ -529,10 +357,6 @@ bool MainWindow::file_isDirEmpty(QString FolderPath)
         return false;
     }
     return data.value(QStringLiteral("empty")).toBool();
-#else
-    QDir dir(FolderPath);
-    return dir.isEmpty();
-#endif
 }
 
 /*
@@ -540,33 +364,7 @@ bool MainWindow::file_isDirEmpty(QString FolderPath)
 */
 bool MainWindow::file_DelDir(const QString &path)
 {
-#ifdef PLATFORM_LINUX
     return fileOperation(backendClient, QStringLiteral("remove_directory"), path);
-#else
-    if (path.isEmpty())
-    {
-        return false;
-    }
-    QDir dir(path);
-    if(!dir.exists())
-    {
-        return true;
-    }
-    dir.setFilter(QDir::AllEntries | QDir::NoDotAndDotDot); //设置过滤
-    QFileInfoList fileList = dir.entryInfoList(); // 获取所有的文件信息
-    foreach (QFileInfo file, fileList)  //遍历文件信息
-    {
-        if (file.isFile())  // 是文件，删除
-        {
-            file.dir().remove(file.fileName());
-        }
-        else   // 递归删除
-        {
-            file_DelDir(file.absoluteFilePath());
-        }
-    }
-    return dir.rmpath(dir.absolutePath()); // 删除文件夹
-#endif
 }
 /*
 重写的获取basename函数
@@ -593,28 +391,7 @@ QString MainWindow::file_getBaseName(QString path)
 */
 void MainWindow::file_MoveToTrash( QString file )
 {
-#ifdef PLATFORM_LINUX
     fileOperation(backendClient, QStringLiteral("trash"), file);
-#else
-    QFileInfo fileinfo( file );
-    if( !fileinfo.exists() )
-        return;
-#ifdef PLATFORM_WINDOWS
-    WCHAR from[ MAX_PATH ];
-    memset( from, 0, sizeof( from ));
-    int l = fileinfo.absoluteFilePath().toWCharArray( from );
-    Q_ASSERT( 0 <= l && l < MAX_PATH );
-    from[ l ] = '\0';
-    SHFILEOPSTRUCT fileop;
-    memset( &fileop, 0, sizeof( fileop ) );
-    fileop.wFunc = FO_DELETE;
-    fileop.pFrom = from;
-    fileop.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-    SHFileOperation( &fileop );
-#else
-    QProcess::execute("gio", QStringList() << "trash" << file);
-#endif
-#endif
 }
 
 /*
@@ -634,32 +411,7 @@ QString MainWindow::file_getFolderPath(QFileInfo fileInfo)
 */
 bool MainWindow::file_isDirWritable(QString DirPath)
 {
-#ifdef PLATFORM_LINUX
     return fileOperation(backendClient, QStringLiteral("directory_writable"), DirPath);
-#else
-    if(DirPath.right(1)=="/")
-    {
-        DirPath = DirPath.left(DirPath.length() - 1);
-    }
-    QString TestTemp = DirPath+"/RWTest_W2xEX.tmp";
-    QFile file_TestTemp(TestTemp);
-    file_TestTemp.remove();
-    if (file_TestTemp.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&file_TestTemp);
-        stream << "W2xEX";
-    }
-    if(QFile::exists(TestTemp))
-    {
-        file_TestTemp.remove();
-        return true;
-    }
-    else
-    {
-        file_TestTemp.remove();
-        return false;
-    }
-#endif
 }
 /*
 判断当前处理的文件所在的文件夹是否可以写入
@@ -755,10 +507,8 @@ bool MainWindow::file_OpenFile(QString FilePath)
 
 bool MainWindow::file_generateMarkFile(QString FileFullPath,QString Msg)
 {
-#ifdef PLATFORM_LINUX
     if (backendClient && backendClient->isConnected())
         return fileOperation(backendClient, QStringLiteral("write_marker"), FileFullPath, Msg);
-#endif
     QFile file(FileFullPath);
     file.remove();
     if (file.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写

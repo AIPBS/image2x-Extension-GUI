@@ -239,3 +239,104 @@ fn replace_with_trash(
             "output publication could not be synced; recovery retained at {}: {error}",
             staging.display()
         )));
+    }
+    if let Err(error) = fs::remove_file(output) {
+        return Err(io::Error::other(format!(
+            "output published; originals remain in recycle bin and copies in {}: {error}",
+            staging.display()
+        )));
+    }
+    Ok(staging)
+}
+
+fn restore_copies<T>(
+    error: io::Error,
+    staging: &Path,
+    original: &Path,
+    backup: &Path,
+    target: Option<(&Path, &Path)>,
+) -> io::Result<T> {
+    let target_result = target
+        .map(|(target, backup)| fs::hard_link(backup, target))
+        .transpose();
+    let original_result = fs::hard_link(backup, original);
+    if target_result.is_err() || original_result.is_err() {
+        return Err(io::Error::other(format!(
+            "{error}; recovery copies retained in {}",
+            staging.display()
+        )));
+    }
+    if let Err(cleanup) = cleanup_copies(staging) {
+        return Err(io::Error::other(format!("{error}; {cleanup}")));
+    }
+    Err(error)
+}
+
+pub(crate) fn cleanup_copies(staging: &Path) -> io::Result<()> {
+    for name in ["output", "original", "target"] {
+        match fs::remove_file(staging.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(io::Error::other(format!(
+                    "replacement staging retained at {}: {error}",
+                    staging.display()
+                )))
+            }
+        }
+    }
+    fs::remove_dir(staging).map_err(|error| {
+        io::Error::other(format!(
+            "replacement staging retained at {}: {error}",
+            staging.display()
+        ))
+    })
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+fn reserve(parent: &Path) -> io::Result<PathBuf> {
+    for _ in 0..32 {
+        let path = parent.join(format!(
+            ".image2x-replace-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "unable to reserve replacement staging",
+    ))
+}
+
+fn rollback<T>(
+    error: io::Error,
+    staging: &Path,
+    original: &Path,
+    backup: &Path,
+    target: Option<(&Path, &Path)>,
+) -> io::Result<T> {
+    // Hard links fail if another actor created the destination, unlike rename
+    // which may overwrite it. Keep both backups until all restores succeed.
+    let target_result = target
+        .map(|(target, backup)| fs::hard_link(backup, target))
+        .transpose();
+    let original_result = fs::hard_link(backup, original);
+    if target_result.is_err() || original_result.is_err() {
+        return Err(io::Error::other(format!(
+            "{error}; originals retained in {}",
+            staging.display()
+        )));
+    }
+    if let Err(cleanup) = cleanup_copies(staging) {
+        return Err(io::Error::other(format!("{error}; {cleanup}")));
+    }
+    Err(error)
+}

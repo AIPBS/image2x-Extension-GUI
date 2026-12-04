@@ -137,6 +137,8 @@ int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
     configIniWrite->setValue("/settings/TileSize_SRMD", ui->spinBox_TileSize_srmd->value());
     configIniWrite->setValue("/settings/TTA_RealCUGAN", ui->checkBox_TTA_RealCUGAN->isChecked());
     configIniWrite->setValue("/settings/TileSize_RealCUGAN", ui->spinBox_TileSize_RealCUGAN->value());
+    configIniWrite->setValue("/settings/RealCUGAN_ImageMultiGPU", ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked());
+    configIniWrite->setValue("/settings/RealCUGAN_ImageGPUIds", ui->lineEdit_RealCUGAN_ImageGPUIds->text());
     configIniWrite->setValue("/settings/Version_Waifu2xNCNNVulkan", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex());
     //===
     configIniWrite->setValue("/settings/TTA_Waifu2xCaffe", ui->checkBox_TTA_Waifu2xCaffe->isChecked());
@@ -429,6 +431,8 @@ int MainWindow::Settings_Read_Apply()
     ui->spinBox_TileSize_srmd->setValue(Settings_Read_value("settings/TileSize_SRMD").toInt());
     ui->checkBox_TTA_RealCUGAN->setChecked(Settings_Read_value("settings/TTA_RealCUGAN").toBool());
     ui->spinBox_TileSize_RealCUGAN->setValue(Settings_Read_value("settings/TileSize_RealCUGAN").toInt());
+    ui->checkBox_RealCUGAN_ImageMultiGPU->setChecked(Settings_Read_value("settings/RealCUGAN_ImageMultiGPU").toBool());
+    ui->lineEdit_RealCUGAN_ImageGPUIds->setText(Settings_Read_value("settings/RealCUGAN_ImageGPUIds").toString());
     ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(Settings_Read_value("settings/Version_Waifu2xNCNNVulkan").toInt());
     //===
     ui->checkBox_TTA_RealsrNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_TTA_RealsrNCNNVulkan").toBool());

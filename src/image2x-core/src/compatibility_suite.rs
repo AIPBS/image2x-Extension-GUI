@@ -15,6 +15,7 @@ struct State {
     total: usize,
     events: Vec<Value>,
     results: Vec<Value>,
+    planned_models: Vec<(String, String)>,
     show_gpu_support: bool,
     cancel: Option<Arc<AtomicBool>>,
     last_poll: Option<Instant>,
@@ -55,6 +56,7 @@ pub(crate) fn start(application: String, parent: String, suite_id: String) -> Re
             total: 0,
             events: Vec::new(),
             results: Vec::new(),
+            planned_models: Vec::new(),
             show_gpu_support: false,
             cancel: Some(Arc::clone(&flag)),
             last_poll: Some(Instant::now()),
@@ -90,13 +92,29 @@ pub(crate) fn start(application: String, parent: String, suite_id: String) -> Re
                 }
             });
             let result = match watchdog {
-                Ok(_) => run(&application, &parent, &Cancellation::shared(flag)),
+                Ok(_) => run(
+                    &application,
+                    &parent,
+                    &Cancellation::shared(Arc::clone(&flag)),
+                ),
                 Err(error) => Err(format!("cannot supervise compatibility suite: {error}")),
             };
             if let Ok(mut state) = lock() {
+                let result = if flag.load(Ordering::Acquire) && result.is_ok() {
+                    Err("Compatibility suite cancelled.".into())
+                } else {
+                    result
+                };
                 if let Err(error) = result {
                     state.failed = true;
-                    state.events.push(json!({"kind":"error", "message":error}));
+                    let key = if error.starts_with("Compatibility suite cancelled.") {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    };
+                    state
+                        .events
+                        .push(json!({"kind":"error", "key":key, "detail":error}));
                 }
                 state.running = false;
             }
@@ -155,7 +173,15 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
     crate::compatibility_plan::prepare(directory)
         .map_err(|e| format!("cannot prepare fixtures: {e}"))?;
     let probes = crate::compatibility_plan::plan(Path::new(application), directory);
-    lock()?.total = probes.len() + 6;
+    {
+        let mut state = lock()?;
+        state.total = probes.len() + 6;
+        state.planned_models = probes
+            .iter()
+            .filter(|probe| probe.proprietary)
+            .map(|probe| (probe.key.clone(), probe.name.clone()))
+            .collect();
+    }
     for mut probe in probes {
         if cancel.is_cancelled() {
             return Err("Compatibility suite cancelled.".into());
@@ -264,15 +290,37 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
             && event["key"] == "waifu"
             && event["result"]["gpu_passed"] == true
     });
-    let complete = !state.running
-        && crate::compatibility_policy::complete(
+    let final_result = if state.running {
+        None
+    } else {
+        Some(crate::compatibility_result::snapshot(
             &state.results,
             state.done,
             state.total,
             state.failed,
-        );
+            &state.planned_models,
+        ))
+    };
+    let (complete, final_results, incomplete_reason) = match final_result {
+        Some(Ok(results)) => (true, Some(results), None),
+        Some(Err(reason)) => {
+            let (key, detail) =
+                if let Some(name) = reason.strip_prefix("compatibility check not reported: ") {
+                    ("missing_check", Some(name))
+                } else if reason == "compatibility model results do not match the plan" {
+                    ("model_mismatch", None)
+                } else if state.failed {
+                    ("failed", None)
+                } else {
+                    ("invalid_results", None)
+                };
+            (false, None, Some(json!({"key":key, "detail":detail})))
+        }
+        None => (false, None, None),
+    };
     Ok(
-        json!({"running":state.running, "complete":complete, "done":state.done, "total":state.total, "poll_after_ms":150,
+        json!({"running":state.running, "complete":complete, "final_results":final_results,
+               "incomplete_reason":incomplete_reason, "done":state.done, "total":state.total, "poll_after_ms":150,
                "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
                "localized_summary":localized_summary, "localized_details":localized_details,
                "recommendation":recommendation, "auto_waifu":auto_waifu, "pair_policy":pair_policy,
@@ -284,6 +332,9 @@ pub(crate) fn cancel(suite_id: &str) -> Result<(), String> {
     let state = lock()?;
     if state.suite_id != suite_id {
         return Err("Compatibility suite not found.".into());
+    }
+    if !state.running {
+        return Err("Compatibility suite is no longer running.".into());
     }
     if let Some(flag) = &state.cancel {
         flag.store(true, Ordering::Release);

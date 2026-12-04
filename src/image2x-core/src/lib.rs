@@ -12,6 +12,7 @@ mod compatibility_image;
 mod compatibility_localized;
 mod compatibility_plan;
 mod compatibility_policy;
+mod compatibility_result;
 mod compatibility_suite;
 mod compatibility_windows;
 pub mod component_install;

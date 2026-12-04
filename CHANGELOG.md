@@ -63,6 +63,7 @@
 - Report directory-listing failures and preserve frame folders on replacement errors.
 - Preserve compatibility results on inventory refresh and complete Chinese translations.
 - Refresh existing compatibility results when the language changes.
+- Keep previous compatibility results when a suite is incomplete or cancelled.
 
 ## v1.6.1 (2026-10-14)
 

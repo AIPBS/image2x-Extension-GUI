@@ -168,18 +168,25 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
         }
         else
         {
-            QMap<QString,int> res_map_OriginalFile = Image_Gif_Read_Resolution(SourceFile_fullPath);
+            const auto dimensions = Image_Gif_Read_Resolution(SourceFile_fullPath);
+            if (!dimensions) {
 #ifdef PLATFORM_LINUX
-            if (res_map_OriginalFile.isEmpty()) {
                 Image_ProcessingFailed(rowNum, tr("Unable to read image dimensions."));
+#else
+                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                mutex_ThreadNumRunning.lock();
+                ThreadNumRunning--;
+                mutex_ThreadNumRunning.unlock();
+#endif
                 return 0;
             }
-#endif
-            New_height = res_map_OriginalFile["height"]*ScaleRatio;
-            New_width = res_map_OriginalFile["width"]*ScaleRatio;
+            const auto &res_map_OriginalFile = *dimensions;
+            New_height = res_map_OriginalFile.value("height")*ScaleRatio;
+            New_width = res_map_OriginalFile.value("width")*ScaleRatio;
         }
         #ifdef PLATFORM_LINUX
-        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutputPath_tmp, OutPut_Path, New_width, New_height, CustRes_AspectRatioMode);
+        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutputPath_tmp, OutPut_Path, New_width, New_height, Image_AspectMode());
 #else
 QImage qimage_adj(OutputPath_tmp);
         //读取放大后的图片并调整大小
@@ -787,13 +794,14 @@ int MainWindow::SRMD_NCNN_Vulkan_Video(int rowNum)
             if(finfo.suffix()=="png")break;
         }
 #ifdef PLATFORM_LINUX
-        int Frame_height = Image_Gif_Read_Resolution(Full_Path_File).value("height");
-        if (Frame_height <= 0) {
+        const auto dimensions = Image_Gif_Read_Resolution(Full_Path_File);
+        if (!dimensions) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect cached frame dimensions: ") + Full_Path_File);
             emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
             emit Send_progressbar_Add();
             return 0;
         }
+        const int Frame_height = dimensions->value("height");
 #else
         QImage qimage_original;
         qimage_original.load(Full_Path_File);
@@ -1365,13 +1373,14 @@ int MainWindow::SRMD_NCNN_Vulkan_Video_BySegment(int rowNum)
                     if(finfo.suffix()=="png")break;
                 }
 #ifdef PLATFORM_LINUX
-                int Frame_height = Image_Gif_Read_Resolution(Full_Path_File).value("height");
-                if (Frame_height <= 0) {
+                const auto dimensions = Image_Gif_Read_Resolution(Full_Path_File);
+                if (!dimensions) {
                     emit Send_TextBrowser_NewMessage(tr("Unable to inspect cached frame dimensions: ") + Full_Path_File);
                     emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
                     emit Send_progressbar_Add();
                     return 0;
                 }
+                const int Frame_height = dimensions->value("height");
 #else
                 QImage qimage_original;
                 qimage_original.load(Full_Path_File);

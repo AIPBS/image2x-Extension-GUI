@@ -34,6 +34,7 @@
 - Keep runtime discovery responsive and preserve valid cached donation images.
 - Use consistent proprietary model locations for compatibility checks.
 - Preserve disabled transparency detection and report missing image dimensions.
+- Correct image-dimension error handling and restore the Linux application build.
 
 ## v1.6.1 (2026-10-14)
 

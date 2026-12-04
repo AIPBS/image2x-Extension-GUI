@@ -93,10 +93,11 @@ bool MainWindow::APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFrame
         int New_height=0;
         if(isOverScaled==true && CustRes_isEnabled==false)
         {
-            QMap<QString,int> res_map = Image_Gif_Read_Resolution(sourceFileFullPath);
+            const auto res_map = Image_Gif_Read_Resolution(sourceFileFullPath);
+            if (!res_map) return false;
             int OriginalScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
-            New_width = res_map["width"]*OriginalScaleRatio;
-            New_height = res_map["height"]*OriginalScaleRatio;
+            New_width = res_map->value("width")*OriginalScaleRatio;
+            New_height = res_map->value("height")*OriginalScaleRatio;
         }
         if(CustRes_isEnabled==true)
         {

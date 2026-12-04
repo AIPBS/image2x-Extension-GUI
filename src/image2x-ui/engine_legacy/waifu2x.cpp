@@ -457,7 +457,14 @@ int MainWindow::Waifu2xMainThread()
         const QString path = model->index(row, 2).data().toString();
         if (!CustRes_isContained(path)) return true;
         const QMap<QString, QString> target = CustRes_getResMap(path);
-        const QMap<QString, int> source = video ? video_get_Resolution(path) : Image_Gif_Read_Resolution(path);
+        QMap<QString, int> source;
+        if (video)
+            source = video_get_Resolution(path);
+        else {
+            const auto dimensions = Image_Gif_Read_Resolution(path);
+            if (!dimensions) return false;
+            source = *dimensions;
+        }
         if (source.value(QStringLiteral("width")) <= 0 || source.value(QStringLiteral("height")) <= 0)
         {
             emit Send_TextBrowser_NewMessage(tr("Unable to read source dimensions: ") + path);
@@ -549,7 +556,13 @@ int MainWindow::Waifu2xMainThread()
             }
             if (skipImage)
 #else
-            if(Image_Gif_AutoSkip_CustRes(currentRowNumber,false)==true)
+            const auto skipImage = Image_Gif_AutoSkip_CustRes(currentRowNumber,false);
+            if (!skipImage) {
+                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                emit Send_progressbar_Add();
+                continue;
+            }
+            if(*skipImage)
 #endif
             {
                 emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
@@ -801,7 +814,13 @@ int MainWindow::Waifu2xMainThread()
             }
             if(skipGif)
 #else
-            if(Image_Gif_AutoSkip_CustRes(currentRowNumber,true))
+            const auto skipGif = Image_Gif_AutoSkip_CustRes(currentRowNumber,true);
+            if (!skipGif) {
+                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
+                emit Send_progressbar_Add();
+                continue;
+            }
+            if(*skipGif)
 #endif
             {
                 emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
@@ -844,14 +863,12 @@ int MainWindow::Waifu2xMainThread()
                 )
             {
                 isNeedRemoveFromCustResList = Gif_DoubleScaleRatioPrep(currentRowNumber);
-#ifdef PLATFORM_LINUX
                 if (!isNeedRemoveFromCustResList && !CustRes_isContained(sourceFileFullPath))
                 {
                     emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
                     emit Send_progressbar_Add();
                     continue;
                 }
-#endif
             }
             //=========
 #ifdef PLATFORM_LINUX

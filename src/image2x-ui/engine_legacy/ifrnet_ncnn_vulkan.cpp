@@ -106,7 +106,9 @@ bool MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath
             QFileInfo ImgName_tmp_info(ImgName_tmp);
             if(ImgName_tmp_info.suffix()=="png")
             {
-                res_map = Image_Gif_Read_Resolution(SourcePath+"/"+ImgName_tmp);
+                const auto dimensions = Image_Gif_Read_Resolution(SourcePath+"/"+ImgName_tmp);
+                if (!dimensions) continue;
+                res_map = *dimensions;
                 original_height = res_map["height"];
                 original_width = res_map["width"];
                 if(original_height>0 && original_width>0)//判断是否读取失败
@@ -526,8 +528,9 @@ int MainWindow::IFRNet_DetectGPU()
             QStringLiteral("-m"), QStringLiteral("IFRNet_Vimeo90K")};
         const BackendProcessResult result = backendClient->runCommandBlocking(
             program, arguments, QFileInfo(program).absolutePath(), OutputPath, 60000);
-        const bool valid = result.succeeded() && QFileInfo(OutputPath).size() > 0
-            && Image_Gif_Read_Resolution(OutputPath).value("width") > 0
+        const auto dimensions = result.succeeded() && QFileInfo(OutputPath).size() > 0
+            ? Image_Gif_Read_Resolution(OutputPath) : std::nullopt;
+        const bool valid = dimensions.has_value()
             && !result.standardError.toLower().contains("failed")
             && !result.standardOutput.toLower().contains("failed");
         if (valid)

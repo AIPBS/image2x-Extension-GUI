@@ -82,7 +82,7 @@ void MainWindow::ResizeImage_MultiThread(int New_width,int New_height,QString Im
 根据分辨率判断是否跳过
 true = 跳过
 */
-bool MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
+std::optional<bool> MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
 {
     if(ui->checkBox_AutoSkip_CustomRes->isChecked()==false)return false;
     QString SourceFile_fullPath = "";
@@ -100,12 +100,13 @@ bool MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
         int CustRes_height=Res_map["height"].toInt();
         int CustRes_width=Res_map["width"].toInt();
         //=========================
-        QMap<QString,int> res_map = Image_Gif_Read_Resolution(SourceFile_fullPath);
-        int original_height = res_map["height"];
-        int original_width = res_map["width"];
+        const auto res_map = Image_Gif_Read_Resolution(SourceFile_fullPath);
+        if (!res_map) return std::nullopt;
+        int original_height = res_map->value("height");
+        int original_width = res_map->value("width");
         if(original_height<=0||original_width<=0)//判断是否读取失败
         {
-            return false;
+            return std::nullopt;
         }
         //==========================
         if((CustRes_height*CustRes_width) <= (original_height*original_width))
@@ -126,7 +127,7 @@ bool MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
 读取图片和GIF的分辨率
 */
 #if !defined(PLATFORM_LINUX) && !defined(PLATFORM_WINDOWS)
-QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
+std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
     QString program = Current_Path+"/identify_waifu2xEX.exe";
     QProcess QProcess_Read_Resolution;
@@ -155,10 +156,7 @@ QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPa
     if(original_height<=0||original_width<=0)
     {
         emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to read the resolution of the GIF. [")+SourceFileFullPath+"]");
-        QMap<QString,int> empty;
-        empty["height"] = 0;
-        empty["width"] = 0;
-        return empty;
+        return std::nullopt;
     }
     else
     {

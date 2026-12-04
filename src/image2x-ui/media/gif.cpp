@@ -44,18 +44,15 @@ bool MainWindow::Gif_DoubleScaleRatioPrep(int RowNumber)
     else
     {
         //===================== 获取分辨率 =============================
-        QMap<QString,int> Map_OrgRes = Image_Gif_Read_Resolution(SourceFile_fullPath);
+        const auto Map_OrgRes = Image_Gif_Read_Resolution(SourceFile_fullPath);
+        if (!Map_OrgRes) return false;
         //========= 计算新的高度宽度 ==================
         double ScaleRatio_double = ui->doubleSpinBox_ScaleRatio_gif->value();
-        int Height_new = qRound(ScaleRatio_double * Map_OrgRes["height"]);
-        int width_new = qRound(ScaleRatio_double * Map_OrgRes["width"]);
+        int Height_new = qRound(ScaleRatio_double * Map_OrgRes->value("height"));
+        int width_new = qRound(ScaleRatio_double * Map_OrgRes->value("width"));
         if(Height_new<1 || width_new<1)
         {
-#ifdef PLATFORM_LINUX
             emit Send_TextBrowser_NewMessage(tr("Unable to calculate GIF dimensions: ") + SourceFile_fullPath);
-#else
-            emit Send_TextBrowser_NewMessage("Warning! Unable to read the resolution of ["+SourceFile_fullPath+"]. This file will only be scaled to "+QString::number((int)ScaleRatio_double,10)+"X.");
-#endif
             return false;
         }
         //======== 存入自定义分辨率列表中 ============
@@ -213,9 +210,10 @@ bool MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int
         {
             if(isOverScaled==true && CustRes_isEnabled==false)
             {
-                QMap<QString,int> res_map = Image_Gif_Read_Resolution(SourceGifFullPath);
+                const auto res_map = Image_Gif_Read_Resolution(SourceGifFullPath);
+                if (!res_map) return false;
                 int OriginalScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
-                resize_cmd =" -resize "+QString::number(res_map["width"]*OriginalScaleRatio,10)+"x"+QString::number(res_map["height"]*OriginalScaleRatio,10)+"! ";
+                resize_cmd =" -resize "+QString::number(res_map->value("width")*OriginalScaleRatio,10)+"x"+QString::number(res_map->value("height")*OriginalScaleRatio,10)+"! ";
             }
             if(CustRes_AspectRatioMode==Qt::IgnoreAspectRatio && CustRes_isEnabled==true)
             {
@@ -269,10 +267,11 @@ bool MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int
         int New_height=0;
         if(isOverScaled==true && CustRes_isEnabled==false)
         {
-            QMap<QString,int> res_map = Image_Gif_Read_Resolution(SourceGifFullPath);
+            const auto res_map = Image_Gif_Read_Resolution(SourceGifFullPath);
+            if (!res_map) return false;
             int OriginalScaleRatio = ui->doubleSpinBox_ScaleRatio_gif->value();
-            New_width = res_map["width"]*OriginalScaleRatio;
-            New_height = res_map["height"]*OriginalScaleRatio;
+            New_width = res_map->value("width")*OriginalScaleRatio;
+            New_height = res_map->value("height")*OriginalScaleRatio;
         }
         if(CustRes_isEnabled==true)
         {

@@ -1034,9 +1034,10 @@ QString MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledF
         }
     }
 #ifdef PLATFORM_LINUX
-    const QMap<QString,int> frameResolution = Image_Gif_Read_Resolution(Full_Path_File);
-    int original_height = frameResolution.value("height");
-    int original_width = frameResolution.value("width");
+    const auto frameResolution = Image_Gif_Read_Resolution(Full_Path_File);
+    if (!frameResolution) return {};
+    int original_height = frameResolution->value("height");
+    int original_width = frameResolution->value("width");
 #else
     QImage qimage_original;
     qimage_original.load(Full_Path_File);
@@ -1433,13 +1434,14 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
     {
         const QStringList frameNames = QDir(ScaledFrameFolderPath).entryList(
             QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
-        if (!frameNames.isEmpty())
-            frameResolution = Image_Gif_Read_Resolution(QDir(ScaledFrameFolderPath).filePath(frameNames.first()));
-        if (frameResolution.isEmpty())
+        const auto dimensions = frameNames.isEmpty()
+            ? std::nullopt : Image_Gif_Read_Resolution(QDir(ScaledFrameFolderPath).filePath(frameNames.first()));
+        if (!dimensions)
         {
             emit Send_TextBrowser_NewMessage(tr("Unable to read frame dimensions for video output: ") + VideoPath);
             return -1;
         }
+        frameResolution = *dimensions;
     }
     const QSize frameSize(frameResolution.value("width"), frameResolution.value("height"));
     const QMap<QString, int> sourceSize = isOverScaled && !CustRes_isEnabled

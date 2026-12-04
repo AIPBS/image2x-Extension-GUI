@@ -4,13 +4,19 @@
 #include "image_request.h"
 
 #ifdef PLATFORM_LINUX
+QString MainWindow::Image_AspectMode() const
+{
+    return CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("ignore")
+        : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit") : QStringLiteral("expand");
+}
+
 void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
 {
-    ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", ImageRequest::aspect(CustRes_AspectRatioMode)}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", Image_AspectMode()}}, [this] { return waifu2x_STOP || QProcess_stop; });
 }
 #endif
 
-QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
+std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
     const QJsonObject response = ImageRequest::inspect(backendClient, SourceFileFullPath);
     const QJsonObject data = response.value("data").toObject();
@@ -20,9 +26,9 @@ QMap<QString,int> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPa
         || response.value("event").toString() != QStringLiteral("image_media_result")
         || width <= 0 || height <= 0) {
         emit Send_TextBrowser_NewMessage(tr("ERROR! Unable to read the resolution of the image. [") + SourceFileFullPath + "]");
-        return {};
+        return std::nullopt;
     }
-    return {{"width", width}, {"height", height}};
+    return QMap<QString,int>{{"width", width}, {"height", height}};
 }
 
 #ifdef PLATFORM_LINUX

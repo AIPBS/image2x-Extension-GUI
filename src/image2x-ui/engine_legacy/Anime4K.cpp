@@ -31,7 +31,17 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     int denoiseLevel = ui->spinBox_DenoiseLevel_image->value();//获取降噪等级
     bool isDenoiseEnabled = (denoiseLevel != -1);//若降噪等级等于-1就是没启用降噪
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
-#ifndef PLATFORM_LINUX
+#ifdef PLATFORM_LINUX
+    const QJsonObject inspection = ImageRequest::inspect(backendClient, Table_model_image->item(rowNum,2)->text());
+    const QJsonValue alpha = inspection.value("data").toObject().value("alpha");
+    if (!inspection.value("ok").toBool()
+        || inspection.value("event").toString() != QStringLiteral("image_media_result")
+        || !alpha.isBool()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+        return 0;
+    }
+    const bool PreserveAlphaChannel = alpha.toBool();
+#else
     bool PreserveAlphaChannel = Imgae_hasAlphaChannel(rowNum);
 #endif
     QString OutPutPath_Final ="";
@@ -177,7 +187,7 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         do
         {
             #ifdef PLATFORM_LINUX
-        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutPut_Path, OutPut_Path, CustRes_width, CustRes_height, CustRes_AspectRatioMode);
+        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutPut_Path, OutPut_Path, CustRes_width, CustRes_height, Image_AspectMode());
 #else
 QImage qimage_adj(OutPut_Path);
             //读取放大后的图片并调整大小

@@ -657,7 +657,9 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
             QFileInfo ImgName_tmp_info(ImgName_tmp);
             if(ImgName_tmp_info.suffix()=="png")
             {
-                res_map = Image_Gif_Read_Resolution(SourcePath+"/"+ImgName_tmp);
+                const auto dimensions = Image_Gif_Read_Resolution(SourcePath+"/"+ImgName_tmp);
+                if (!dimensions) continue;
+                res_map = *dimensions;
                 original_height = res_map["height"];
                 original_width = res_map["width"];
                 if(original_height>0 && original_width>0)//判断是否读取失败

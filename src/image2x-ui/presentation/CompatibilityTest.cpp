@@ -1504,8 +1504,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
         while(!convert_QProcess.waitForFinished(100)&&!QProcess_stop) {}
     }
     //identify
-    QMap<QString,int> res_map_Compatibility_Test = Image_Gif_Read_Resolution(convert_InputPath);
-    if(QFile::exists(convert_OutputPath)&&res_map_Compatibility_Test["height"]>0&&res_map_Compatibility_Test["width"]>0)
+    const auto res_map_Compatibility_Test = Image_Gif_Read_Resolution(convert_InputPath);
+    if(QFile::exists(convert_OutputPath)&&res_map_Compatibility_Test.has_value())
     {
         emit Send_TextBrowser_NewMessage(tr("Compatible with ImageMagick: Yes."));
         isCompatible_ImageMagick=true;

@@ -516,9 +516,10 @@ int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int wid
     if (nameFilters_image.contains(file_ext_lower) || file_ext_lower=="gif" || file_ext_lower=="apng")
     {
         //是图片或动态图
-        QMap<QString,int> res_map = Image_Gif_Read_Resolution(fullpath);
-        original_height = res_map["height"];
-        original_width = res_map["width"];
+        const auto res_map = Image_Gif_Read_Resolution(fullpath);
+        if (!res_map) return 0;
+        original_height = res_map->value("height");
+        original_width = res_map->value("width");
     }
     else//不是图片&动态图就是视频了
     {
@@ -586,9 +587,10 @@ QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QStr
     if (nameFilters_image.contains(file_ext_lower) || file_ext_lower=="gif" || file_ext_lower=="apng")
     {
         //是图片或动态图
-        QMap<QString,int> res_map = Image_Gif_Read_Resolution(fullpath);
-        original_height = res_map["height"];
-        original_width = res_map["width"];
+        const auto res_map = Image_Gif_Read_Resolution(fullpath);
+        if (!res_map) return {};
+        original_height = res_map->value("height");
+        original_width = res_map->value("width");
     }
     else//不是图片&动态图就是视频了
     {

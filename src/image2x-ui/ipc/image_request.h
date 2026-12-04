@@ -24,11 +24,6 @@ inline QJsonObject run(BackendClient *client, QJsonObject request, const std::fu
         qWarning().noquote() << "Image processing:" << response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString();
     return response;
 }
-inline QString aspect(Qt::AspectRatioMode mode)
-{
-    return mode == Qt::IgnoreAspectRatio ? QStringLiteral("ignore")
-        : mode == Qt::KeepAspectRatio ? QStringLiteral("fit") : QStringLiteral("expand");
-}
 inline QJsonObject inspect(BackendClient *client, const QString &path)
 {
     return run(client, {{"action", "inspect"}, {"input_path", path}});
@@ -46,10 +41,10 @@ inline std::optional<bool> alphaLost(BackendClient *client, const QString &sourc
     return value.toBool();
 }
 inline bool resize(BackendClient *client, const QString &input, const QString &output,
-                   int width, int height, Qt::AspectRatioMode mode)
+                   int width, int height, const QString &mode)
 {
     return run(client, {{"action", "resize"}, {"input_path", input}, {"output_path", output},
-                        {"width", width}, {"height", height}, {"aspect", aspect(mode)}}).value("ok").toBool();
+                        {"width", width}, {"height", height}, {"aspect", mode}}).value("ok").toBool();
 }
 inline bool publish(BackendClient *client, const QString &input, const QString &output, const QString &original)
 {

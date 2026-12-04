@@ -184,7 +184,7 @@ int MainWindow::Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChanne
         do
         {
             #ifdef PLATFORM_LINUX
-        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutPut_Path, OutPut_Path, CustRes_width, CustRes_height, CustRes_AspectRatioMode);
+        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutPut_Path, OutPut_Path, CustRes_width, CustRes_height, Image_AspectMode());
 #else
 QImage qimage_adj(OutPut_Path);
             //读取放大后的图片并调整大小

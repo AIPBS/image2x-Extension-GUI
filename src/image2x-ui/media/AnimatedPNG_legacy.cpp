@@ -24,11 +24,19 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     if((CustRes_isContained(sourceFileFullPath) == false) && (double_ScaleRatio_gif != qRound(double_ScaleRatio_gif)))
     {
         //===================== 获取分辨率 =============================
-        QMap<QString,int> Map_OrgRes = Image_Gif_Read_Resolution(sourceFileFullPath);
+        const auto Map_OrgRes = Image_Gif_Read_Resolution(sourceFileFullPath);
+        if (!Map_OrgRes) {
+            if (isFromImageList)
+                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            else
+                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return;
+        }
         //========= 计算新的高度宽度 ==================
         double ScaleRatio_double = ui->doubleSpinBox_ScaleRatio_gif->value();
-        int Height_new = qRound(ScaleRatio_double * Map_OrgRes["height"]);
-        int width_new = qRound(ScaleRatio_double * Map_OrgRes["width"]);
+        int Height_new = qRound(ScaleRatio_double * Map_OrgRes->value("height"));
+        int width_new = qRound(ScaleRatio_double * Map_OrgRes->value("width"));
         if(Height_new<1 || width_new<1)
         {
             emit Send_TextBrowser_NewMessage("Warning! Unable to read the resolution of ["+sourceFileFullPath+"]. This file will only be scaled to "+QString::number((int)ScaleRatio_double,10)+"X.");

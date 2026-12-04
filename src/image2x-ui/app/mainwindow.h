@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QList>
 #include <QMap>
+#include <optional>
 #include <QtConcurrent>
 #include <QProcess>
 #include <QFutureWatcher>
@@ -377,11 +378,12 @@ public:
     bool RTXSuperRes_CompatibilityTest();
     bool NvidiaMaxine_CompatibilityTest();
     //======================== 图片处理 ================================
-    bool Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif);
-    QMap<QString,int> Image_Gif_Read_Resolution(QString SourceFileFullPath);//获取图片&GIF分辨率
+    std::optional<bool> Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif);
+    std::optional<QMap<QString,int>> Image_Gif_Read_Resolution(QString SourceFileFullPath);
     bool Imgae_hasAlphaChannel(int rowNum);
 #ifdef PLATFORM_LINUX
     void Image_ProcessingFailed(int rowNum, const QString &reason);
+    QString Image_AspectMode() const;
 #endif
     QString Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel);
     QString SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel);

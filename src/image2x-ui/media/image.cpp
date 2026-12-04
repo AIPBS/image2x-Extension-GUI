@@ -22,9 +22,9 @@
 多线程调整文件夹内图片大小
 */
 #ifndef PLATFORM_LINUX
-void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
+bool MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
 {
-    if(file_isDirExist(ImagesFolderPath)==false)return;
+    if(file_isDirExist(ImagesFolderPath)==false)return false;
     //====
     QMutex_ResizeImage_MultiThread.lock();
     //=====
@@ -35,8 +35,9 @@ void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QS
     //=====
     QMutex_ResizeImage_MultiThread.unlock();
     //================
-    QStringList Frames_QStringList = file_getFileNames_in_Folder_nofilter(ImagesFolderPath);
-    if(Frames_QStringList.isEmpty())return;
+    QStringList Frames_QStringList;
+    if (!file_getFileNames_in_Folder_nofilter(ImagesFolderPath, &Frames_QStringList)) return false;
+    if(Frames_QStringList.isEmpty())return false;
     for(int i=0; i<Frames_QStringList.size(); i++)
     {
         QString OutPut_Path = ImagesFolderPath+"/"+Frames_QStringList.at(i);
@@ -55,7 +56,7 @@ void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QS
     {
         Delay_msec_sleep(300);
     }
-    return;
+    return !waifu2x_STOP && !QProcess_stop;
 }
 #endif
 

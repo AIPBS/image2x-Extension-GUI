@@ -28,43 +28,59 @@
 /*
 拆分apng
 */
-void MainWindow::APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder)
+bool MainWindow::APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder, bool *workspaceOwned)
 {
+    if (workspaceOwned) *workspaceOwned = false;
 #ifdef PLATFORM_LINUX
-    AnimationRequest::run(backendClient, {{"operation", "split"}, {"input", sourceFileFullPath}, {"folder", splitFramesFolder}, {"format", "apng"}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "split"}, {"input", sourceFileFullPath}, {"folder", splitFramesFolder}, {"format", "apng"}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    if (!response.value("ok").toBool()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to split APNG: ") + response.value("data").toObject().value("message").toString());
+        return false;
+    }
+    return !waifu2x_STOP && !QProcess_stop;
 #else
     emit Send_TextBrowser_NewMessage(tr("Start splitting APNG:[")+sourceFileFullPath+"]");
     //========================
-    file_DelDir(splitFramesFolder);
-    file_mkDir(splitFramesFolder);
+    const QJsonObject reserved = backendClient->runRequestBlocking({
+        {"type", "file_operation"}, {"id", "apng-reserve"},
+        {"operation", "reserve_directory"}, {"path", splitFramesFolder}
+    }, 30000);
+    if (!reserved.value("ok").toBool()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to reserve APNG frame folder: ")
+            + reserved.value("data").toObject().value("message").toString());
+        return false;
+    }
+    if (workspaceOwned) *workspaceOwned = true;
     //========================
     QString sourceFileFullPath_baseName = file_getBaseName(sourceFileFullPath);
     QString splitCopy = splitFramesFolder+"/W2xEX_"+sourceFileFullPath_baseName+".apng";
-    QFile::copy(sourceFileFullPath,splitCopy);
+    if (!QFile::copy(sourceFileFullPath,splitCopy)) return false;
     //========================
     QString program = Current_Path+"/apngdis_waifu2xEX.exe";
     QString cmd = "\""+program+"\" \""+splitCopy+"\" \"0\"";
-    QProcess *SplitAPNG=new QProcess();
+    QProcess SplitAPNG;
     StartProcessCommand(SplitAPNG, cmd);
-    while(!SplitAPNG->waitForStarted(100)&&!QProcess_stop) {}
-    while(!SplitAPNG->waitForFinished(100)&&!QProcess_stop)
+    while(!SplitAPNG.waitForStarted(100) && !QProcess_stop && !waifu2x_STOP)
     {
-        if(waifu2x_STOP)
-        {
-            SplitAPNG->close();
-            return;
-        }
+        if (SplitAPNG.state() == QProcess::NotRunning) return false;
     }
+    while(!SplitAPNG.waitForFinished(100) && !QProcess_stop && !waifu2x_STOP) {}
+    if (waifu2x_STOP || QProcess_stop) {
+        SplitAPNG.close();
+        return false;
+    }
+    if (SplitAPNG.exitStatus() != QProcess::NormalExit || SplitAPNG.exitCode() != 0) return false;
     //========================
+    QStringList framesFileName_qStrList;
+    if (!file_getFileNames_in_Folder_nofilter(splitFramesFolder, &framesFileName_qStrList)) return false;
     QFile::remove(splitCopy);
-    QStringList framesFileName_qStrList = file_getFileNames_in_Folder_nofilter(splitFramesFolder);
     foreach (QString fname, framesFileName_qStrList)
     {
         if(fname.toLower().contains(".txt"))QFile::remove(splitFramesFolder+"/"+fname);
     }
     //========================
     emit Send_TextBrowser_NewMessage(tr("Finish splitting APNG:[")+sourceFileFullPath+"]");
-    return;
+    return true;
 #endif
 }
 /*
@@ -105,7 +121,7 @@ bool MainWindow::APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFrame
             New_width = Res_map["width"].toInt();
             New_height = Res_map["height"].toInt();
         }
-        ImagesResize_Folder_MultiThread(New_width,New_height,scaledFramesFolder);
+        if (!ImagesResize_Folder_MultiThread(New_width,New_height,scaledFramesFolder)) return false;
     }
     //========================= 调用ffprobe读取APNG信息 ======================
     QProcess *Get_APNGAvgFPS_process = new QProcess();

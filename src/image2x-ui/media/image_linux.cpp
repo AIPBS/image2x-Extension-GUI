@@ -10,9 +10,11 @@ QString MainWindow::Image_AspectMode() const
         : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit") : QStringLiteral("expand");
 }
 
-void MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
+bool MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
 {
-    ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", Image_AspectMode()}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    const QJsonObject result = ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", Image_AspectMode()}}, [this] { return waifu2x_STOP || QProcess_stop; });
+    if (!result.value("ok").toBool()) emit Send_TextBrowser_NewMessage(tr("Unable to resize image frames: ") + ImagesFolderPath);
+    return result.value("ok").toBool() && !waifu2x_STOP && !QProcess_stop;
 }
 #endif
 

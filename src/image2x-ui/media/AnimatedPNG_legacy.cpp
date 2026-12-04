@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QUuid>
 #ifndef PLATFORM_LINUX
 void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
 {
@@ -56,8 +57,9 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     QString sourceFileFullPath_fileExt = fileinfo_sourceFileFullPath.suffix();
     QString sourceFileFullPath_folderPath = file_getFolderPath(fileinfo_sourceFileFullPath);
     //生成各种路径
-    QString splitFramesFolder = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+sourceFileFullPath_fileExt+"_splitFramesFolder_W2xEX";
-    QString scaledFramesFolder = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+sourceFileFullPath_fileExt+"_scaledFramesFolder_W2xEX";
+    const QString workspace = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QString splitFramesFolder = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+sourceFileFullPath_fileExt+"_splitFramesFolder_W2xEX_"+workspace;
+    QString scaledFramesFolder = sourceFileFullPath_folderPath+"/"+sourceFileFullPath_baseName+"_"+sourceFileFullPath_fileExt+"_scaledFramesFolder_W2xEX_"+workspace;
     QString resultFileFullPath="";
     if(CustRes_isContained(sourceFileFullPath) && isNeedRemoveFromCustResList==false)
     {
@@ -70,27 +72,31 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     }
     //=======================
     //开始拆分
-    APNG_Split2Frames(sourceFileFullPath,splitFramesFolder);
+    bool splitOwned = false;
+    const bool splitSucceeded = APNG_Split2Frames(sourceFileFullPath,splitFramesFolder, &splitOwned);
     //是否暂停了
-    if(waifu2x_STOP)
+    if(!splitSucceeded || waifu2x_STOP || QProcess_stop)
     {
+        const QString splitStatus = waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed";
         if(isFromImageList)
         {
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, splitStatus);
         }
         else
         {
-            emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+            emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, splitStatus);
         }
-        file_DelDir(splitFramesFolder);
-        file_DelDir(scaledFramesFolder);
+        if (splitOwned && !file_DelDir(splitFramesFolder))
+            emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
         if(isNeedRemoveFromCustResList)CustRes_remove(sourceFileFullPath);
+        if (!waifu2x_STOP && !QProcess_stop) emit Send_progressbar_Add();
         return;
     }
     //检测是否拆分成功
     //获取拆分后的文件列表
-    QStringList framesFileName_qStrList = file_getFileNames_in_Folder_nofilter(splitFramesFolder);
-    if(framesFileName_qStrList.isEmpty())//检查是否成功拆分gif
+    QStringList framesFileName_qStrList;
+    const bool framesListed = file_getFileNames_in_Folder_nofilter(splitFramesFolder, &framesFileName_qStrList);
+    if(!framesListed || framesFileName_qStrList.isEmpty())//检查是否成功拆分gif
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+sourceFileFullPath+tr("]. Error: [Can't split GIF into frames.]"));
         if(isFromImageList)
@@ -101,9 +107,25 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
         {
             emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         }
-        file_DelDir(splitFramesFolder);
-        file_DelDir(scaledFramesFolder);
+        if (!file_DelDir(splitFramesFolder))
+            emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
         if(isNeedRemoveFromCustResList)CustRes_remove(sourceFileFullPath);
+        emit Send_progressbar_Add();
+        return;
+    }
+    const QJsonObject scaledReservation = backendClient->runRequestBlocking({
+        {"type", "file_operation"}, {"id", "apng-scaled-reserve"},
+        {"operation", "reserve_directory"}, {"path", scaledFramesFolder}
+    }, 30000);
+    if (!scaledReservation.value("ok").toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to reserve APNG workspace: ")
+            + scaledReservation.value("data").toObject().value("message").toString());
+        if (!file_DelDir(splitFramesFolder))
+            emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
+        if (isNeedRemoveFromCustResList) CustRes_remove(sourceFileFullPath);
+        if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         return;
     }
@@ -150,12 +172,14 @@ void MainWindow::APNG_Main(int rowNum,bool isFromImageList)
     }
     //============
     //删除缓存
-    file_DelDir(splitFramesFolder);
-    file_DelDir(scaledFramesFolder);
+    if (!file_DelDir(splitFramesFolder))
+        emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + splitFramesFolder);
+    if (!file_DelDir(scaledFramesFolder))
+        emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ") + scaledFramesFolder);
     if(isNeedRemoveFromCustResList)CustRes_remove(sourceFileFullPath);
     //============
     //放大过程中失败 or 暂停
-    if(waifu2x_STOP)
+    if(waifu2x_STOP || QProcess_stop)
     {
         if(isFromImageList)
         {

@@ -278,7 +278,7 @@ bool MainWindow::Gif_assembleGif(QString ResGifPath,QString ScaledFramesPath,int
             New_width = CustRes_width;
             New_height = CustRes_height;
         }
-        ImagesResize_Folder_MultiThread(New_width,New_height,ScaledFramesPath);
+        if (!ImagesResize_Folder_MultiThread(New_width,New_height,ScaledFramesPath)) return false;
     }
     QString cmd = "\"" + program + "\" \"" + ScaledFramesPath + "/*png\" -delay " + QString::number(Duration, 10) + " -loop 0 \""+ResGifPath+"\"";
     QProcess *AssembleGIF_1=new QProcess();

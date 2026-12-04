@@ -25,6 +25,17 @@
 #include <QImageReader>
 #include <QJsonArray>
 #endif
+
+static bool replaceFrameDirectory(BackendClient *backend, const QString &source, const QString &destination)
+{
+    const QJsonObject response = backend->runRequestBlocking({
+        {"type", "file_movement"}, {"id", "replace-frame-directory"},
+        {"action", "replace_directory"}, {"source", source}, {"destination", destination}
+    }, 120000);
+    if (!response.value("ok").toBool())
+        qWarning() << "Unable to replace frame directory:" << response.value("data").toObject().value("message").toString();
+    return response.value("ok").toBool();
+}
 /*
 根据行数从自定义分辨率列表移除视频文件
 */
@@ -358,7 +369,7 @@ QString MainWindow::video_getClipsFolderNo()
 /*
 组装视频(从mp4片段组装)
 */
-void MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,QString video_mp4_scaled_fullpath,QString AudioPath)
+bool MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,QString video_mp4_scaled_fullpath,QString AudioPath)
 {
     emit Send_TextBrowser_NewMessage(tr("Start assembling video with clips:[")+video_mp4_scaled_fullpath+"]");
     //=================
@@ -376,26 +387,29 @@ void MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
     if (!VideoRequest::policySucceeded(clipPlan))
     {
         emit Send_TextBrowser_NewMessage(clipPlan.value("data").toObject().value("message").toString());
-        return;
+        return false;
     }
     for (const QJsonValue &clip : clipPlan.value("data").toObject().value("clips").toArray())
         VideoClips_fileName_list.append(clip.toString());
 #else
-    QStringList VideoClips_Scan_list = file_getFileNames_in_Folder_nofilter(VideoClipsFolderPath);
+    QStringList VideoClips_Scan_list;
+    if (!file_getFileNames_in_Folder_nofilter(VideoClipsFolderPath, &VideoClips_Scan_list)) return false;
     for (int VideoNameNo = 0; VideoNameNo<VideoClips_Scan_list.size(); VideoNameNo++)
     {
         QString VideoClip_FullPath_tmp = VideoClipsFolderPath+"/"+QString::number(VideoNameNo,10)+".mp4";
-        if(QFile::exists(VideoClip_FullPath_tmp))
+        if (!QFileInfo(VideoClip_FullPath_tmp).isFile())
         {
-            VideoClips_fileName_list.append(VideoClip_FullPath_tmp);
+            emit Send_TextBrowser_NewMessage(tr("Missing video clip: ") + VideoClip_FullPath_tmp);
+            return false;
         }
+        VideoClips_fileName_list.append(VideoClip_FullPath_tmp);
     }
 #endif
     //获取一个有效的mp4片段文件完整路径
     if (VideoClips_fileName_list.isEmpty())
     {
         emit Send_TextBrowser_NewMessage(tr("No video clips are available for assembly."));
-        return;
+        return false;
     }
     QString Mp4Clip_forReadInfo = VideoClips_fileName_list.at(0);
     /*
@@ -518,7 +532,7 @@ void MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
         emit Send_TextBrowser_NewMessage(assembly.value("data").toObject().value("message").toString());
         if (Del_DenoisedAudio) QFile::remove(AudioPath);
         QFile::remove(Path_FFMpegFileList);
-        return;
+        return false;
     }
     const QString warning = assembly.value("data").toObject().value("warning").toString();
     if (!warning.isEmpty()) emit Send_TextBrowser_NewMessage(warning);
@@ -542,11 +556,13 @@ void MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
             AssembleVideo.close();
             QFile::remove(video_mp4_scaled_fullpath);
             QFile::remove(Path_FFMpegFileList);
-            return;
+            if(Del_DenoisedAudio)QFile::remove(AudioPath);
+            return false;
         }
     }
     //检查是否发生错误
-    if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
+    if(QProcess_stop || AssembleVideo.exitStatus() != QProcess::NormalExit
+       || AssembleVideo.exitCode() != 0 || !QFile::exists(video_mp4_scaled_fullpath))
     {
         MultiLine_ErrorOutput_QMutex.lock();
         emit Send_TextBrowser_NewMessage(tr("Error output for FFmpeg when processing:[")+video_mp4_scaled_fullpath+"]");
@@ -557,6 +573,9 @@ void MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
         emit Send_TextBrowser_NewMessage(AssembleVideo.readAllStandardError());
         emit Send_TextBrowser_NewMessage("\n--------------------------------------");
         MultiLine_ErrorOutput_QMutex.unlock();
+        QFile::remove(Path_FFMpegFileList);
+        if(Del_DenoisedAudio)QFile::remove(AudioPath);
+        return false;
     }
 #endif
     QFile::remove(Path_FFMpegFileList);//删除文件列表
@@ -564,11 +583,12 @@ void MainWindow::video_AssembleVideoClips(QString VideoClipsFolderPath,QString,Q
     if(Del_DenoisedAudio)QFile::remove(AudioPath);
     //==============================
     emit Send_TextBrowser_NewMessage(tr("Finish assembling video with clips:[")+video_mp4_scaled_fullpath+"]");
+    return true;
 }
 /*
 将视频拆分到帧(分段的)
 */
-void MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString FrameFolderPath,int StartTime,int SegmentDuration)
+bool MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString FrameFolderPath,int StartTime,int SegmentDuration)
 {
     emit Send_TextBrowser_NewMessage(tr("Start splitting video: [")+VideoPath+"]");
     //=================
@@ -583,7 +603,7 @@ void MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
     }
     //=====================
     int FrameNumDigits = video_get_frameNumDigits(video_mp4_fullpath);
-    if(FrameNumDigits==0)return;
+    if(FrameNumDigits==0)return false;
     QFile::remove(isPreVFIDone_MarkFilePath(VideoPath));
     //=====================
 #ifdef PLATFORM_LINUX
@@ -595,7 +615,7 @@ void MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
     if (!VideoRequest::succeeded(split))
     {
         emit Send_TextBrowser_NewMessage(split.value("data").toObject().value("message").toString());
-        return;
+        return false;
     }
 #else
     QProcess video_splitFrame;
@@ -609,6 +629,9 @@ void MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
         while(!video_splitFrame.waitForStarted(100)&&!QProcess_stop) {}
         while(!video_splitFrame.waitForFinished(100)&&!QProcess_stop) {}
     }
+    if (QProcess_stop || video_splitFrame.exitStatus() != QProcess::NormalExit
+        || video_splitFrame.exitCode() != 0)
+        return false;
 #endif
     //======== 插帧 =========
     QFileInfo vfinfo(VideoPath);
@@ -618,23 +641,23 @@ void MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
     if(ui->checkBox_VfiAfterScale_VFI->isChecked()==false && ui->groupBox_FrameInterpolation->isChecked()==true && ui->checkBox_FrameInterpolationOnly_Video->isChecked()==false) //如果启用了插帧
     {
         //如果检测到完整的已经插帧的帧缓存
-        if(file_isDirExist(VFI_FolderPath_tmp) && (file_getFileNames_in_Folder_nofilter(FrameFolderPath).size() * ui->spinBox_MultipleOfFPS_VFI->value() == file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp).size()))
+        QStringList sourceFrames, cachedFrames;
+        const bool hasCache = file_isDirExist(VFI_FolderPath_tmp);
+        if (hasCache && (!file_getFileNames_in_Folder_nofilter(FrameFolderPath, &sourceFrames)
+                         || !file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp, &cachedFrames))) return false;
+        if(hasCache && !sourceFrames.isEmpty() && sourceFrames.size() * ui->spinBox_MultipleOfFPS_VFI->value() == cachedFrames.size())
         {
-            file_DelDir(FrameFolderPath);
-            QDir VFI_FolderPath_tmp_qdir(VFI_FolderPath_tmp);
-            VFI_FolderPath_tmp_qdir.rename(VFI_FolderPath_tmp,FrameFolderPath);
-            return;
+            return replaceFrameDirectory(backendClient, VFI_FolderPath_tmp, FrameFolderPath);
         }
         else
         {
-            if(FrameInterpolation(FrameFolderPath,VFI_FolderPath_tmp)==true)
+            const auto interpolation = FrameInterpolation(FrameFolderPath,VFI_FolderPath_tmp);
+            if (!interpolation) return false;
+            if (*interpolation)
             {
                 //如果插帧成功
-                file_DelDir(FrameFolderPath);
-                QDir VFI_FolderPath_tmp_qdir(VFI_FolderPath_tmp);
-                VFI_FolderPath_tmp_qdir.rename(VFI_FolderPath_tmp,FrameFolderPath);
-                file_generateMarkFile(isPreVFIDone_MarkFilePath(VideoPath),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
-                return;
+                if (!replaceFrameDirectory(backendClient, VFI_FolderPath_tmp, FrameFolderPath)) return false;
+                return file_generateMarkFile(isPreVFIDone_MarkFilePath(VideoPath),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
             }
             else
             {
@@ -642,12 +665,13 @@ void MainWindow::video_video2images_ProcessBySegment(QString VideoPath,QString F
                 file_mkDir(FrameFolderPath);
                 file_DelDir(VFI_FolderPath_tmp);
                 if(waifu2x_STOP==false)emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+"]");
-                return;
+                return false;
             }
         }
     }
     //====================================
     emit Send_TextBrowser_NewMessage(tr("Finish splitting video: [")+VideoPath+"]");
+    return !waifu2x_STOP && !QProcess_stop;
 }
 
 /*
@@ -1021,7 +1045,8 @@ int MainWindow::video_UseRes2CalculateBitrate(QString VideoFileFullPath)
 
 std::optional<QString> MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledFrameFolderPath,QString VideoPath)
 {
-    QStringList flist = file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath);
+    QStringList flist;
+    if (!file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath, &flist)) return std::nullopt;
     QString Full_Path_File = "";
     if(!flist.isEmpty())
     {
@@ -1331,7 +1356,7 @@ int MainWindow::video_get_frameNumDigits(QString videoPath)
     return frameNumDigits;
 }
 
-void MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath)
+bool MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath)
 {
     emit Send_TextBrowser_NewMessage(tr("Start splitting video: [")+VideoPath+"]");
     //=================
@@ -1345,7 +1370,7 @@ void MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
     }
     //=====================
     int FrameNumDigits = video_get_frameNumDigits(VideoPath);
-    if(FrameNumDigits==0)return;
+    if(FrameNumDigits==0)return false;
     QFile::remove(isPreVFIDone_MarkFilePath(VideoPath));
     //=====================
 #ifdef PLATFORM_LINUX
@@ -1356,7 +1381,7 @@ void MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
     if (!VideoRequest::succeeded(split))
     {
         emit Send_TextBrowser_NewMessage(split.value("data").toObject().value("message").toString());
-        return;
+        return false;
     }
 #else
     QProcess video_splitFrame;
@@ -1370,6 +1395,9 @@ void MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
         while(!video_splitFrame.waitForStarted(100)&&!QProcess_stop) {}
         while(!video_splitFrame.waitForFinished(100)&&!QProcess_stop) {}
     }
+    if (QProcess_stop || video_splitFrame.exitStatus() != QProcess::NormalExit
+        || video_splitFrame.exitCode() != 0)
+        return false;
 #endif
     video_get_audio(VideoPath,AudioPath);//拆分音频
     //======== 插帧 =========
@@ -1380,46 +1408,43 @@ void MainWindow::video_video2images(QString VideoPath,QString FrameFolderPath,QS
     if(ui->checkBox_VfiAfterScale_VFI->isChecked()==false && ui->groupBox_FrameInterpolation->isChecked()==true && ui->checkBox_FrameInterpolationOnly_Video->isChecked()==false) //如果启用了插帧
     {
         //如果检测到完整的已经插帧的帧缓存
-        if(file_isDirExist(VFI_FolderPath_tmp) && (file_getFileNames_in_Folder_nofilter(FrameFolderPath).size() * ui->spinBox_MultipleOfFPS_VFI->value() == file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp).size()))
+        QStringList sourceFrames, cachedFrames;
+        const bool hasCache = file_isDirExist(VFI_FolderPath_tmp);
+        if (hasCache && (!file_getFileNames_in_Folder_nofilter(FrameFolderPath, &sourceFrames)
+                         || !file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp, &cachedFrames))) return false;
+        if(hasCache && !sourceFrames.isEmpty() && sourceFrames.size() * ui->spinBox_MultipleOfFPS_VFI->value() == cachedFrames.size())
         {
-            file_DelDir(FrameFolderPath);
-            QDir VFI_FolderPath_tmp_qdir(VFI_FolderPath_tmp);
-            VFI_FolderPath_tmp_qdir.rename(VFI_FolderPath_tmp,FrameFolderPath);
-            return;
+            return replaceFrameDirectory(backendClient, VFI_FolderPath_tmp, FrameFolderPath);
         }
         else
         {
-            if(FrameInterpolation(FrameFolderPath,VFI_FolderPath_tmp)==true)
+            const auto interpolation = FrameInterpolation(FrameFolderPath,VFI_FolderPath_tmp);
+            if (!interpolation) return false;
+            if (*interpolation)
             {
                 //如果插帧成功
-                file_DelDir(FrameFolderPath);
-                QDir VFI_FolderPath_tmp_qdir(VFI_FolderPath_tmp);
-                VFI_FolderPath_tmp_qdir.rename(VFI_FolderPath_tmp,FrameFolderPath);
-                file_generateMarkFile(isPreVFIDone_MarkFilePath(VideoPath),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
-                return;
+                if (!replaceFrameDirectory(backendClient, VFI_FolderPath_tmp, FrameFolderPath)) return false;
+                return file_generateMarkFile(isPreVFIDone_MarkFilePath(VideoPath),QString("%1").arg(ui->spinBox_MultipleOfFPS_VFI->value()));
             }
             else
             {
-                //如果插帧失败且启用了仅插帧模式
-                if(ui->checkBox_FrameInterpolationOnly_Video->isChecked()==true)
+                if (waifu2x_STOP || QProcess_stop) return false;
+                if(ui->checkBox_FrameInterpolationOnly_Video->isChecked())
                 {
                     file_DelDir(FrameFolderPath);
                     file_mkDir(FrameFolderPath);
                     file_DelDir(VFI_FolderPath_tmp);
-                    if(waifu2x_STOP==false)emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+"]");
-                    return;
+                    emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+"]");
+                    return false;
                 }
-                //如果插帧失败但是已经超分辨率
-                else
-                {
-                    file_DelDir(VFI_FolderPath_tmp);
-                    if(waifu2x_STOP==false)emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+tr("]. Gonna generate a video without frame Interpolation."));
-                }
+                file_DelDir(VFI_FolderPath_tmp);
+                emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+tr("]. Gonna generate a video without frame Interpolation."));
             }
         }
     }
     //====================================
     emit Send_TextBrowser_NewMessage(tr("Finish splitting video: [")+VideoPath+"]");
+    return !waifu2x_STOP && !QProcess_stop;
 }
 
 int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fullpath,QString ScaledFrameFolderPath,QString AudioPath,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled)
@@ -1558,7 +1583,9 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
         {
             if(isPreVFIDone==true)
             {
-                FrameNumDigits = CalNumDigits((file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath).size()));
+                QStringList frames;
+                if (!file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath, &frames)) return -1;
+                FrameNumDigits = CalNumDigits(frames.size());
                 //==========
                 int Old_MultipleOfFPS = ui->spinBox_MultipleOfFPS_VFI->value();
                 QFile f(isPreVFIDone_MarkFilePath(VideoPath));
@@ -1586,9 +1613,13 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
         else
         {
             //如果检测到完整的已经插帧的帧缓存
-            if(file_isDirExist(VFI_FolderPath_tmp) && (file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath).size() * ui->spinBox_MultipleOfFPS_VFI->value() == file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp).size()))
+            QStringList sourceFrames, cachedFrames;
+            const bool hasCache = file_isDirExist(VFI_FolderPath_tmp);
+            if (hasCache && (!file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath, &sourceFrames)
+                             || !file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp, &cachedFrames))) return -1;
+            if(hasCache && !sourceFrames.isEmpty() && sourceFrames.size() * ui->spinBox_MultipleOfFPS_VFI->value() == cachedFrames.size())
             {
-                FrameNumDigits = CalNumDigits((file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp).size()));
+                FrameNumDigits = CalNumDigits(cachedFrames.size());
                 ScaledFrameFolderPath = VFI_FolderPath_tmp;
 #ifdef PLATFORM_LINUX
                 fps = VideoRequest::multiplyFps(backendClient, fps, ui->spinBox_MultipleOfFPS_VFI->value());
@@ -1601,9 +1632,12 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
             else
             {
                 //如果插帧成功
-                if(FrameInterpolation(ScaledFrameFolderPath,VFI_FolderPath_tmp)==true)
+                const auto interpolation = FrameInterpolation(ScaledFrameFolderPath,VFI_FolderPath_tmp);
+                if (!interpolation) return -1;
+                if (*interpolation)
                 {
-                    FrameNumDigits = CalNumDigits((file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp).size()));
+                    if (!file_getFileNames_in_Folder_nofilter(VFI_FolderPath_tmp, &cachedFrames)) return -1;
+                    FrameNumDigits = CalNumDigits(cachedFrames.size());
                     ScaledFrameFolderPath = VFI_FolderPath_tmp;
 #ifdef PLATFORM_LINUX
                     fps = VideoRequest::multiplyFps(backendClient, fps, ui->spinBox_MultipleOfFPS_VFI->value());
@@ -1615,19 +1649,14 @@ int MainWindow::video_images2video(QString VideoPath,QString video_mp4_scaled_fu
                 }
                 else
                 {
-                    //如果插帧失败且启用了分段处理或仅插帧模式
-                    if(ui->checkBox_ProcessVideoBySegment->isChecked()==true || ui->checkBox_FrameInterpolationOnly_Video->isChecked()==true)
+                    if (waifu2x_STOP || QProcess_stop) return -1;
+                    file_DelDir(VFI_FolderPath_tmp);
+                    if(ui->checkBox_ProcessVideoBySegment->isChecked() || ui->checkBox_FrameInterpolationOnly_Video->isChecked())
                     {
-                        file_DelDir(VFI_FolderPath_tmp);
-                        if(waifu2x_STOP==false)emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+"]");
+                        emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+"]");
                         return -1;
                     }
-                    //如果插帧失败但是已经超分辨率且没分段
-                    else
-                    {
-                        file_DelDir(VFI_FolderPath_tmp);
-                        if(waifu2x_STOP==false)emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+tr("]. Gonna generate a video without frame Interpolation."));
-                    }
+                    emit Send_TextBrowser_NewMessage(tr("Failed to interpolate frames of video:[")+VideoPath+tr("]. Gonna generate a video without frame Interpolation."));
                 }
             }
         }

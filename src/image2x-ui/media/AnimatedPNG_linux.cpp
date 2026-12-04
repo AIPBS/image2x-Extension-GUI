@@ -31,6 +31,15 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const QJsonObject data = plan.value("data").toObject();
     const QString split = data.value("split").toString();
     const QString scaled = data.value("scaled").toString();
+    const QString workspace = data.value("workspace").toString();
+    const auto cleanup = [this, source, workspace] {
+        const QJsonObject result = AnimationRequest::flow(backendClient, {
+            {"action", "cleanup"}, {"source", source}, {"workspace", workspace}
+        });
+        if (!result.value("ok").toBool())
+            emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
+                + result.value("data").toObject().value("message").toString());
+    };
     const QString result = data.value("result").toString();
     const bool temporaryResolution = !data.value("temporary_width").isNull();
     if (temporaryResolution) {
@@ -40,10 +49,17 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         size["height"] = QString::number(data.value("temporary_height").toInt());
         Custom_resolution_list.append(size);
     }
-    APNG_Split2Frames(source, split);
-    const QStringList frames = file_getFileNames_in_Folder_nofilter(split);
+    if (!APNG_Split2Frames(source, split)) {
+        cleanup();
+        if (temporaryResolution) CustRes_remove(source);
+        status(waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed");
+        if (!waifu2x_STOP && !QProcess_stop) emit Send_progressbar_Add();
+        return;
+    }
+    QStringList frames;
+    const bool framesListed = file_getFileNames_in_Folder_nofilter(split, &frames);
     bool completed = false;
-    if (!waifu2x_STOP && !QProcess_stop && !frames.isEmpty()) {
+    if (framesListed && !waifu2x_STOP && !QProcess_stop && !frames.isEmpty()) {
         switch (ui->comboBox_Engine_GIF->currentIndex()) {
         case 0: completed = APNG_Waifu2xNCNNVulkan(split, scaled, source, frames, result); break;
         case 1: completed = APNG_Waifu2xConverter(split, scaled, source, frames, result); break;
@@ -57,8 +73,14 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         emit Send_TextBrowser_NewMessage(tr("Unable to split APNG into frames: ") + source);
     }
     if (temporaryResolution) CustRes_remove(source);
+    if (!framesListed || !completed) {
+        cleanup();
+        status(waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed");
+        emit Send_progressbar_Add();
+        return;
+    }
     const QJsonObject finish = AnimationRequest::flow(backendClient, {
-        {"action", "finish"}, {"source", source}, {"result", result}, {"interrupted", waifu2x_STOP || QProcess_stop},
+        {"action", "finish"}, {"source", source}, {"workspace", workspace}, {"result", result}, {"interrupted", waifu2x_STOP || QProcess_stop},
         {"scaled", completed}, {"delete_original", ui->checkBox_DelOriginal->isChecked()},
         {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
         {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
@@ -67,6 +89,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
         {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}});
     if (!finish.value("ok").toBool()) {
+        cleanup();
         emit Send_TextBrowser_NewMessage(tr("Unable to finish APNG processing: ") + finish.value("data").toObject().value("message").toString());
         status("Failed");
         emit Send_progressbar_Add();

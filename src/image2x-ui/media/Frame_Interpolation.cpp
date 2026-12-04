@@ -212,6 +212,7 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         emit Send_progressbar_Add();
         return 0;
     }
+    bool clipsAssembled = false;
     while (true)
     {
         if (waifu2x_STOP || QProcess_stop)
@@ -237,9 +238,11 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         {
             file_DelDir(SplitFramesFolderPath);
             file_mkDir(SplitFramesFolderPath);
-            video_video2images_ProcessBySegment(video_mp4_fullpath, SplitFramesFolderPath,
-                action.value("start").toInt(), action.value("duration").toInt());
-            if (file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath).isEmpty())
+            if (!video_video2images_ProcessBySegment(video_mp4_fullpath, SplitFramesFolderPath,
+                action.value("start").toInt(), action.value("duration").toInt()))
+                failure = tr("Unable to extract video frames.");
+            QStringList frames;
+            if (failure.isEmpty() && (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &frames) || frames.isEmpty()))
                 failure = tr("Unable to extract video frames.");
         }
         else if (stage == "assemble")
@@ -257,9 +260,8 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         }
         else if (stage == "finalize")
         {
-            QFile::remove(workflowOutput);
-            video_AssembleVideoClips(VideoClipsFolderPath, VideoClipsFolderName, workflowOutput, AudioPath);
-            if (!QFileInfo(workflowOutput).isFile()) failure = tr("Unable to assemble video clips.");
+            clipsAssembled = video_AssembleVideoClips(VideoClipsFolderPath, VideoClipsFolderName, workflowOutput, AudioPath);
+            if (!clipsAssembled) failure = tr("Unable to assemble video clips.");
         }
         else failure = tr("Unknown video workflow stage.");
         if (waifu2x_STOP || QProcess_stop) failure = tr("Video workflow interrupted.");
@@ -273,6 +275,15 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
             emit Send_TextBrowser_NewMessage(ack.value("data").toObject().value("message").toString());
             emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
             emit Send_progressbar_Add();
+            return 0;
+        }
+        if (!failure.isEmpty())
+        {
+            workflowRequest({{"type", "video_workflow_cancel"}});
+            emit Send_CurrentFileProgress_Stop();
+            emit Send_TextBrowser_NewMessage(failure);
+            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, waifu2x_STOP || QProcess_stop ? "Interrupted" : "Failed");
+            if (!waifu2x_STOP && !QProcess_stop) emit Send_progressbar_Add();
             return 0;
         }
     }
@@ -330,7 +341,11 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
             {
                 file_mkDir(SplitFramesFolderPath);
             }
-            video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp);
+            if (!video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp)) {
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            }
         }
         /*==========================
                处理视频片段的帧
@@ -338,7 +353,12 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
         if(isScaleComplete==false)
         {
             //============================== 扫描获取文件名 ===============================
-            QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
+            QStringList Frame_fileName_list;
+            if (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list)) {
+                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                emit Send_progressbar_Add();
+                return 0;
+            }
             if(isSplitComplete==false)
             {
                 if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
@@ -405,10 +425,9 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     QString video_mp4_scaled_fullpath = "";
     video_mp4_scaled_fullpath = SourceFile_FolderPath+"/"+SourceFile_BaseName+"_W2xEX_VFI_"+SourceFile_Suffix+".mp4";
 #ifndef PLATFORM_LINUX
-    QFile::remove(video_mp4_scaled_fullpath);
-    video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
+    const bool clipsAssembled = video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
 #endif
-    if(QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
+    if(!clipsAssembled || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
     {
         if(waifu2x_STOP)
         {
@@ -504,10 +523,14 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
     file_DelDir(SplitFramesFolderPath);
     file_mkDir(SplitFramesFolderPath);
     QFile::remove(AudioPath);
-    video_video2images(video_mp4_fullpath,SplitFramesFolderPath,AudioPath);
+    if (!video_video2images(video_mp4_fullpath,SplitFramesFolderPath,AudioPath)) {
+        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     //============================== 扫描获取文件名 ===============================
-    QStringList Frame_fileName_list = file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath);
-    if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
+    QStringList Frame_fileName_list;
+    if(!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list) || Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
     {
         emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
         emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
@@ -576,7 +599,7 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
 /*
 视频补帧
 */
-bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
+std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
 {
 #ifdef PLATFORM_LINUX
     const int selectedEngineIndex = ui->comboBox_Engine_VFI->currentIndex();
@@ -603,6 +626,8 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     {
         return IFRNet_FrameInterpolation(SourcePath, OutputPath);
     }
+    QStringList sourceFrames;
+    if (!file_getFileNames_in_Folder_nofilter(SourcePath, &sourceFrames)) return std::nullopt;
     //=======
     emit Send_TextBrowser_NewMessage(tr("Starting to interpolate frames in:[")+SourcePath+"]");
     //==== 检测是否启用了自动调整线程数量,若启用则强制设定重试次数大于6 ====
@@ -627,7 +652,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     // Capture values once. Later widget edits must not change an active job's
     // backend route, model, CLI settings, frame multiplier, or retry budget.
     const int selectedFpsMultiple = ui->spinBox_MultipleOfFPS_VFI->value();
-    const int targetFrames = file_getFileNames_in_Folder_nofilter(SourcePath).size() * selectedFpsMultiple;
+    const int targetFrames = sourceFrames.size() * selectedFpsMultiple;
     const FrameRequest::JobSettings frameSettings{
         selectedEngineIndex, ui->comboBox_Model_VFI->currentText().trimmed(),
         QProcess::splitCommand(FrameInterpolation_ReadConfig(false, targetFrames)),
@@ -643,7 +668,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     if(ui->comboBox_Engine_VFI->currentIndex()==0 && ui->checkBox_UHD_VFI->isChecked()==false)
 #endif
     {
-        QStringList SourceImagesNames = file_getFileNames_in_Folder_nofilter(SourcePath);
+        const QStringList &SourceImagesNames = sourceFrames;
         QString ImgName_tmp;
         QMap<QString,int> res_map;
         int original_height;
@@ -682,9 +707,9 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
     if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================
 #ifdef PLATFORM_LINUX
-    int FileNum_MAX = file_getFileNames_in_Folder_nofilter(SourcePath).size() * frameSettings.fpsMultiple;
+    int FileNum_MAX = sourceFrames.size() * frameSettings.fpsMultiple;
 #else
-    int FileNum_MAX = file_getFileNames_in_Folder_nofilter(SourcePath).size() * ui->spinBox_MultipleOfFPS_VFI->value();
+    int FileNum_MAX = sourceFrames.size() * ui->spinBox_MultipleOfFPS_VFI->value();
 #endif
     int FileNum_New = 0;
     int FileNum_Old = 0;
@@ -731,7 +756,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
 #endif
 #ifdef PLATFORM_LINUX
     const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
-        file_getFileNames_in_Folder_nofilter(SourcePath).size(), FileNum_MAX, isUhdInput);
+        sourceFrames.size(), FileNum_MAX, isUhdInput);
     const int MultiFPS_Init = initialPlan.value("initial_multiplier").toInt();
     if (MultiFPS_Init <= 0) {
         emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
@@ -774,16 +799,22 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
         {
             OutputPath_Curr = OutputPath+"_"+QString::number(MultiFPS_curr);
         }
+        QStringList currentSourceFrames;
+        if (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &currentSourceFrames)) {
+            if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+            return std::nullopt;
+        }
         file_DelDir(OutputPath_Curr);
         file_mkDir(OutputPath_Curr);
         //=======
 #ifdef PLATFORM_LINUX
         {
             const QJsonObject plan = FrameRequest::plan(backendClient, frameSettings, SourcePath_Curr, OutputPath_Curr,
-                file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size(), FileNum_MAX, isUhdInput);
+                currentSourceFrames.size(), FileNum_MAX, isUhdInput);
             const int expectedFrames = plan.value("expected_frames").toInt();
             if (expectedFrames <= 0) {
                 emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
+                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
                 return false;
             }
             if (backendClient && !waifu2x_STOP && !QProcess_stop)
@@ -795,6 +826,7 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                 const int retryCount = frameSettings.retryCount;
                 const QString requestId = FrameRequest::newId();
                 std::atomic_bool stopRequested{false};
+                bool listingFailed = false;
                 // A dedicated request task avoids blocking Qt's shared worker pool.
                 std::future<BackendProcessResult> future = std::async(std::launch::async,
                     [this, engine, model, SourcePath_Curr, OutputPath_Curr, arguments, expectedFrames,
@@ -810,9 +842,15 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                         if (!backendClient->cancelFramesBlocking(requestId))
                             emit Send_TextBrowser_NewMessage(tr("Frame-engine cancellation was not acknowledged; waiting for bounded cleanup."));
                     }
-                    if (frameSettings.showProgress)
+                    if (frameSettings.showProgress && !listingFailed)
                     {
-                        FileNum_New = file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size();
+                        QStringList outputFrames;
+                        if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)) {
+                            listingFailed = true;
+                            if (!stopRequested.exchange(true)) backendClient->cancelFramesBlocking(requestId);
+                            continue;
+                        }
+                        FileNum_New = outputFrames.size();
                         if (FileNum_New != FileNum_Old)
                         {
                             if (is_progressBar_CurrentFile_available)
@@ -826,6 +864,10 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                     }
                 }
                 const BackendProcessResult result = future.get();
+                if (listingFailed) {
+                    if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                    return std::nullopt;
+                }
                 isThisRoundSucceed = !waifu2x_STOP && !QProcess_stop && result.succeeded();
                 if (!isThisRoundSucceed)
                 {
@@ -882,7 +924,13 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                 //=========
                 if(ui->checkBox_ShowInterPro->isChecked())
                 {
-                    FileNum_New = file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size();
+                    QStringList outputFrames;
+                    if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)) {
+                        FrameInterpolation_QProcess.close();
+                        if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                        return std::nullopt;
+                    }
+                    FileNum_New = outputFrames.size();
                     if(FileNum_New!=FileNum_Old)
                     {
                         if(is_progressBar_CurrentFile_available==false)
@@ -897,6 +945,11 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                     }
                 }
             }
+            if (QProcess_stop) {
+                FrameInterpolation_QProcess.close();
+                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                return false;
+            }
             if(FrameInterpolation_QProcess_failed==false)
             {
                 ErrorMSG.append(FrameInterpolation_QProcess.readAllStandardError().toLower());
@@ -908,7 +961,15 @@ bool MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
                 }
             }
             //========= 检测是否成功,是否需要重试 ============
-            if(FrameInterpolation_QProcess_failed==false && (file_getFileNames_in_Folder_nofilter(SourcePath_Curr).size() * MultiFPS_Init == file_getFileNames_in_Folder_nofilter(OutputPath_Curr).size()))
+            QStringList verifiedSourceFrames, outputFrames;
+            if (!FrameInterpolation_QProcess_failed &&
+                (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &verifiedSourceFrames) ||
+                 !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames))) {
+                if (is_progressBar_CurrentFile_available) emit Send_CurrentFileProgress_Stop();
+                return std::nullopt;
+            }
+            if(FrameInterpolation_QProcess_failed==false && !verifiedSourceFrames.isEmpty()
+               && (verifiedSourceFrames.size() * MultiFPS_Init == outputFrames.size()))
             {
                 isThisRoundSucceed = true;
                 break;

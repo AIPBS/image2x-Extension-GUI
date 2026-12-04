@@ -15,19 +15,60 @@ use serde_json::{json, Value};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum FileOperation {
-    MakeDirectory { path: String },
-    ReserveDirectory { path: String },
-    SettingsPath { directory: String, fallback: String },
-    RemoveDirectory { path: String },
-    WriteMarker { path: String, message: String },
-    DirectoryWritable { path: String },
-    DirectoryEmpty { path: String },
-    DirectoryExists { path: String },
-    ProgressFileCount { path: String },
-    ListDirectory { path: String },
-    Trash { path: String },
-    Persist { path: String, source: String },
-    FinishAction { program: String, action: String },
+    MakeDirectory {
+        path: String,
+    },
+    ReserveDirectory {
+        path: String,
+    },
+    SettingsPath {
+        directory: String,
+        fallback: String,
+    },
+    RemoveDirectory {
+        path: String,
+    },
+    WriteMarker {
+        path: String,
+        message: String,
+    },
+    DirectoryWritable {
+        path: String,
+    },
+    SourceDirectoryWritable {
+        path: String,
+    },
+    ImageNames {
+        path: String,
+        source: String,
+        scale: i32,
+        denoise: i32,
+        width: Option<i32>,
+        height: Option<i32>,
+    },
+    DirectoryEmpty {
+        path: String,
+    },
+    DirectoryExists {
+        path: String,
+    },
+    ProgressFileCount {
+        path: String,
+    },
+    ListDirectory {
+        path: String,
+    },
+    Trash {
+        path: String,
+    },
+    Persist {
+        path: String,
+        source: String,
+    },
+    FinishAction {
+        program: String,
+        action: String,
+    },
 }
 
 pub fn execute(operation: &FileOperation) -> io::Result<Value> {
@@ -73,6 +114,30 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
         }
         FileOperation::DirectoryWritable { path } => {
             check_writable(checked_path(path)?)?;
+        }
+        FileOperation::SourceDirectoryWritable { path } => {
+            let folder = crate::file_naming::folder(path)?;
+            check_writable(checked_path(&folder)?)?;
+        }
+        FileOperation::ImageNames {
+            path,
+            source,
+            scale,
+            denoise,
+            width,
+            height,
+        } => {
+            let custom = match (width, height) {
+                (None, None) => None,
+                (Some(width), Some(height)) => Some((*width, *height)),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "incomplete image dimensions",
+                    ))
+                }
+            };
+            return crate::file_naming::image_names(path, source, *scale, *denoise, custom);
         }
         FileOperation::DirectoryEmpty { path } => {
             let mut entries = fs::read_dir(checked_path(path)?)?;

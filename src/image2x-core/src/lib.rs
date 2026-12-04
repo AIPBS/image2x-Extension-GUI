@@ -19,6 +19,7 @@ mod directory_swap;
 mod engine_probe;
 mod file_discovery;
 mod file_movement;
+mod file_naming;
 mod file_service;
 #[cfg(windows)]
 mod file_trash_windows;

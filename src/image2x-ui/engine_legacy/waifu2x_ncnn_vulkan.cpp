@@ -20,6 +20,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -132,16 +133,28 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         }
     }
     //===============
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_name = file_getBaseName(SourceFile_fullPath);
-    QString file_ext = fileinfo.suffix();
-    QString file_path =
+    const QString namingSource =
 #ifdef PLATFORM_LINUX
-        file_getFolderPath(QFileInfo(SourceFile_fullPath_Original));
+        SourceFile_fullPath_Original;
 #else
-        file_getFolderPath(fileinfo);
+        SourceFile_fullPath;
 #endif
-    QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
+    QJsonObject names;
+    if (!processingImageNames(backendClient, SourceFile_fullPath, namingSource, ScaleRatio,
+                              DenoiseLevel, CustRes_isEnabled, CustRes_width, CustRes_height, &names))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan image output names."));
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        mutex_ThreadNumRunning.lock();
+        ThreadNumRunning--;
+        mutex_ThreadNumRunning.unlock();
+        return 0;
+    }
+    const QString file_name = names.value("base_name").toString();
+    const QString file_ext = names.value("extension").toString();
+    const QString file_path = names.value("directory").toString();
+    const QString OutPut_Path = names.value("output").toString();
     //============================== 放大 =======================================
     QList<BackendImageStage> stages;
     int ScaleRatio_tmp = 0;
@@ -287,11 +300,7 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         }
         OutPutPath_Final = resized;
     }
-    QString finalPath = CustRes_isEnabled
-        ? file_path + "/" + file_name + "_waifu2x_" + QString::number(CustRes_width)
-            + "x" + QString::number(CustRes_height) + "_" + QString::number(DenoiseLevel)
-            + "n_" + file_ext + ".png"
-        : OutPut_Path;
+    QString finalPath = CustRes_isEnabled ? names.value("custom_output").toString() : OutPut_Path;
     const QString dimensions = CustRes_isContained(SourceFile_fullPath_Original)
         ? QString::number(CustRes_width) + "x" + QString::number(CustRes_height)
         : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
@@ -366,7 +375,7 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     }
     if(CustRes_isEnabled)
     {
-        QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
+        QString OutPut_Path_CustRes = names.value("custom_output").toString();
         QFile::remove(OutPut_Path_CustRes);
         QFile::rename(OutPut_Path,OutPut_Path_CustRes);
         OutPutPath_Final = OutPut_Path_CustRes;

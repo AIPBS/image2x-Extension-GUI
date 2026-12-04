@@ -290,9 +290,7 @@ bool MainWindow::file_isDirWritable(QString DirPath)
 bool MainWindow::file_isFilesFolderWritable_row_image(int rowNum)
 {
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_FolderPath = file_getFolderPath(fileinfo);
-    if(file_isDirWritable(file_FolderPath))
+    if(fileOperation(backendClient, QStringLiteral("source_directory_writable"), SourceFile_fullPath))
     {
         return true;
     }
@@ -308,9 +306,7 @@ bool MainWindow::file_isFilesFolderWritable_row_image(int rowNum)
 bool MainWindow::file_isFilesFolderWritable_row_gif(int rowNum)
 {
     QString SourceFile_fullPath = Table_model_gif->item(rowNum,2)->text();
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_FolderPath = file_getFolderPath(fileinfo);
-    if(file_isDirWritable(file_FolderPath))
+    if(fileOperation(backendClient, QStringLiteral("source_directory_writable"), SourceFile_fullPath))
     {
         return true;
     }
@@ -326,9 +322,7 @@ bool MainWindow::file_isFilesFolderWritable_row_gif(int rowNum)
 bool MainWindow::file_isFilesFolderWritable_row_video(int rowNum)
 {
     QString SourceFile_fullPath = Table_model_video->item(rowNum,2)->text();
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_FolderPath = file_getFolderPath(fileinfo);
-    if(file_isDirWritable(file_FolderPath))
+    if(fileOperation(backendClient, QStringLiteral("source_directory_writable"), SourceFile_fullPath))
     {
         return true;
     }

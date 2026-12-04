@@ -45,6 +45,7 @@
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
+#include "processing_names.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #ifdef PLATFORM_LINUX
@@ -137,11 +138,22 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         }
     }
     //===============
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_name = file_getBaseName(SourceFile_fullPath);
-    QString file_ext = fileinfo.suffix();
-    QString file_path = file_getFolderPath(fileinfo);
-    QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
+    QJsonObject names;
+    if (!processingImageNames(backendClient, SourceFile_fullPath, SourceFile_fullPath, ScaleRatio,
+                              DenoiseLevel, CustRes_isEnabled, CustRes_width, CustRes_height, &names))
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan image output names."));
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        mutex_ThreadNumRunning.lock();
+        ThreadNumRunning--;
+        mutex_ThreadNumRunning.unlock();
+        return 0;
+    }
+    const QString file_name = names.value("base_name").toString();
+    const QString file_ext = names.value("extension").toString();
+    const QString file_path = names.value("directory").toString();
+    const QString OutPut_Path = names.value("output").toString();
     //============================== 放大 =======================================
     int ScaleRatio_tmp = 0;
     int Initial_ScaleRatio = 0;
@@ -306,7 +318,7 @@ QImage qimage_adj(OutputPath_tmp);
     }
     if(CustRes_isEnabled)
     {
-        QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
+        QString OutPut_Path_CustRes = names.value("custom_output").toString();
 #ifdef PLATFORM_LINUX
         if (!ImageRequest::publish(backendClient, OutPut_Path, OutPut_Path_CustRes, SourceFile_fullPath_Original))
         {

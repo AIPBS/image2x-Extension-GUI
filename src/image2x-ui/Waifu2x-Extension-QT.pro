@@ -109,6 +109,7 @@ SOURCES += \
 HEADERS += \
     app/mainwindow.h \
     ipc/backend_client.h \
+    ipc/processing_names.h \
     ipc/frame_request.h \
     presentation/compatibility_presentation.h \
     presentation/ui_routing.h \

@@ -37,6 +37,7 @@
 - Move platform file handling and finish-action policy into the Rust backend.
 - Move directory enumeration and file monitoring into the Rust backend.
 - Move current-file progress monitoring and finish-action sequencing into Rust.
+- Move image-processing output naming into the Rust backend.
 - Move settings backup and saved-file warning decisions into the Rust backend.
 
 ### Fixed

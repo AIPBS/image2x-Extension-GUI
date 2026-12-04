@@ -83,6 +83,10 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     }
 #else
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
+    if (SourceFile_fullPath.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
+        return 0;
+    }
 #endif
     //===============
     int ScaleRatio=2;

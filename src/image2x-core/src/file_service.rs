@@ -46,6 +46,17 @@ pub enum FileOperation {
         width: Option<i32>,
         height: Option<i32>,
     },
+    PreprocessNames {
+        path: String,
+    },
+    ConversionName {
+        original: String,
+        scaled: String,
+        format: String,
+        quality: i32,
+        dimensions: String,
+        denoise: Option<i32>,
+    },
     DirectoryEmpty {
         path: String,
     },
@@ -138,6 +149,21 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                 }
             };
             return crate::file_naming::image_names(path, source, *scale, *denoise, custom);
+        }
+        FileOperation::PreprocessNames { path } => {
+            return crate::file_naming::preprocess_names(path);
+        }
+        FileOperation::ConversionName {
+            original,
+            scaled,
+            format,
+            quality,
+            dimensions,
+            denoise,
+        } => {
+            return crate::file_naming::conversion_name(
+                original, scaled, format, *quality, dimensions, *denoise,
+            );
         }
         FileOperation::DirectoryEmpty { path } => {
             let mut entries = fs::read_dir(checked_path(path)?)?;

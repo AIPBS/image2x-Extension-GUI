@@ -53,3 +53,54 @@ pub(crate) fn image_names(
               "output": output, "custom_output": custom_output}),
     )
 }
+
+pub(crate) fn preprocess_names(path: &str) -> io::Result<Value> {
+    let (base, extension) = filename(path)?;
+    let directory = folder(path)?;
+    Ok(json!({
+        "extension": extension,
+        "webp": format!("{directory}/{base}_W2xEX_temp.webp"),
+        "alpha_png": format!("{directory}/{base}_W2xEX_PPAC.png"),
+        "png": format!("{directory}/{base}_W2xEX_{extension}.png")
+    }))
+}
+
+pub(crate) fn conversion_name(
+    original: &str,
+    scaled: &str,
+    format: &str,
+    quality: i32,
+    dimensions: &str,
+    denoise: Option<i32>,
+) -> io::Result<Value> {
+    if format.is_empty()
+        || !format.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        || dimensions.is_empty()
+        || dimensions.contains(['/', '\\'])
+        || !(0..=100).contains(&quality)
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid image conversion settings",
+        ));
+    }
+    let (base, original_extension) = filename(original)?;
+    let (_, scaled_extension) = filename(scaled)?;
+    if format == scaled_extension && quality == 100 {
+        return Ok(json!({"convert": false, "path": scaled}));
+    }
+    let directory = folder(original)?;
+    let noise = denoise
+        .map(|value| format!("_{value}n"))
+        .unwrap_or_default();
+    let compressed = if quality < 100 { "_compressed" } else { "" };
+    let original_suffix = if original_extension != format {
+        format!("_{original_extension}")
+    } else {
+        String::new()
+    };
+    Ok(json!({
+        "convert": true,
+        "path": format!("{directory}/{base}_waifu2x_{dimensions}{noise}{compressed}{original_suffix}.{format}")
+    }))
+}

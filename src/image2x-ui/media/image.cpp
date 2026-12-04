@@ -22,6 +22,25 @@
 #include <QSaveFile>
 #include <QTemporaryFile>
 
+#ifndef PLATFORM_LINUX
+static bool legacyPreprocessNames(BackendClient *backend, const QString &path, QJsonObject *data)
+{
+    if (!backend || !data) return false;
+    const QJsonObject response = backend->runRequestBlocking({
+        {"type", "file_operation"}, {"id", "preprocess-names"},
+        {"operation", "preprocess_names"}, {"path", path}
+    }, 5000);
+    *data = response.value("data").toObject();
+    if (!response.value("ok").toBool() || response.value("event").toString() != "file_operation"
+        || !data->value("webp").isString() || !data->value("alpha_png").isString()
+        || !data->value("png").isString()) {
+        qWarning() << "Unable to plan preprocessing names:" << data->value("message").toString();
+        return false;
+    }
+    return true;
+}
+#endif
+
 void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
 {
     emit Send_TextBrowser_NewMessage(reason + tr(" The original file was retained: ")
@@ -189,10 +208,7 @@ std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString S
 #ifndef PLATFORM_LINUX
 QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
 {
-    QString FinalFile_FullName = "";
     QString FinalFile_Ext = "";
-    QString FinalFile_Folder = "";
-    QString FinalFile_FullPath = "";
     int ImageQualityLevel = ui->spinBox_ImageQualityLevel->value();
     //=========== 确定扩展名 ===================
     FinalFile_Ext = ui->comboBox_ImageSaveFormat->currentText();
@@ -212,41 +228,38 @@ QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_ful
         return ScaledImage_fullPath;
     }
     //==========================
-    QFileInfo OriginalSourceImage_fileinfo(OriginalSourceImage_fullPath);
-    QString OriginalSourceImage_file_name = file_getBaseName(OriginalSourceImage_fullPath);
-    QString OriginalSourceImage_file_ext = OriginalSourceImage_fileinfo.suffix();
-    //============ 确定文件夹 ==============
-    FinalFile_Folder = file_getFolderPath(OriginalSourceImage_fileinfo);
-    //============== 确定文件名 ============
-    QString Compressed_str = "";
-    if(ImageQualityLevel<100)
-    {
-        Compressed_str = "_compressed";
-    }
-    QString OriginalExt_str = "";
-    if(OriginalSourceImage_file_ext!=FinalFile_Ext)
-    {
-        OriginalExt_str="_"+OriginalSourceImage_file_ext;
-    }
-    QString DenoiseLevel_str = "";
-    if(isDenoiseLevelEnabled)
-    {
-        DenoiseLevel_str="_"+QString::number(DenoiseLevel,10)+"n";
-    }
-    //===
+    QString dimensions;
     if(CustRes_isContained(OriginalSourceImage_fullPath))
     {
         QMap<QString, QString> Res_map = CustRes_getResMap(OriginalSourceImage_fullPath);//res_map["fullpath"],["height"],["width"]
         int CustRes_height=Res_map["height"].toInt();
         int CustRes_width=Res_map["width"].toInt();
-        FinalFile_FullName = OriginalSourceImage_file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+DenoiseLevel_str+Compressed_str+OriginalExt_str+"."+FinalFile_Ext;
+        dimensions = QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10);
     }
     else
     {
-        FinalFile_FullName = OriginalSourceImage_file_name + "_waifu2x_"+QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())+"x"+DenoiseLevel_str+Compressed_str+OriginalExt_str+"."+FinalFile_Ext;
+        dimensions = QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())+"x";
     }
-    //============ 组装完整路径 ==============
-    FinalFile_FullPath = FinalFile_Folder+"/"+FinalFile_FullName;
+    if (!backendClient) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to save the processed image."));
+        return {};
+    }
+    const QJsonObject plan = backendClient->runRequestBlocking({
+        {"type", "file_operation"}, {"id", "conversion-name"}, {"operation", "conversion_name"},
+        {"original", OriginalSourceImage_fullPath}, {"scaled", ScaledImage_fullPath},
+        {"format", FinalFile_Ext}, {"quality", ImageQualityLevel}, {"dimensions", dimensions},
+        {"denoise", isDenoiseLevelEnabled ? QJsonValue(DenoiseLevel) : QJsonValue()}
+    }, 5000);
+    const QJsonObject data = plan.value("data").toObject();
+    if (!plan.value("ok").toBool() || plan.value("event").toString() != "file_operation"
+        || !data.value("convert").isBool() || !data.value("path").isString()
+        || data.value("path").toString().isEmpty()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to save the processed image.") + " " + data.value("message").toString());
+        return {};
+    }
+    if (!data.value("convert").toBool()) return ScaledImage_fullPath;
+    const QString FinalFile_FullPath = data.value("path").toString();
+    const QString FinalFile_Folder = file_getFolderPath(QFileInfo(OriginalSourceImage_fullPath));
     //==========================
 #ifdef PLATFORM_LINUX
     QByteArray outputFormat = FinalFile_Ext.toLatin1();
@@ -400,10 +413,10 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     if(ReProcess_AlphaChannel==true && QImage_ImagePath.hasAlphaChannel()==true)
     {
         //有alpha则开始转换
-        QString file_name = file_getBaseName(ImagePath);
-        QString file_Folder = file_getFolderPath(fileinfo_ImagePath);
-        QString OutPut_Path_WebpCache = file_Folder + "/" + file_name + "_W2xEX_temp.webp";//输出的webp缓存的完整路径
-        QString OutPut_Path_FinalPNG = file_Folder + "/" + file_name + "_W2xEX_PPAC.png";//输出的png图片的完整路径
+        QJsonObject names;
+        if (!legacyPreprocessNames(backendClient, ImagePath, &names)) return {};
+        QString OutPut_Path_WebpCache = names.value("webp").toString();
+        QString OutPut_Path_FinalPNG = names.value("alpha_png").toString();
 #ifdef PLATFORM_LINUX
         QFile::remove(OutPut_Path_FinalPNG);
         if (!QImage_ImagePath.save(OutPut_Path_FinalPNG, "PNG"))
@@ -467,9 +480,9 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     if(ui->checkBox_PreProcessImage->isChecked()==false)return ImagePath;
     if(file_ext_ImagePath.trimmed().toLower()=="png")return ImagePath;
     //不是PNG则开始转换
-    QString file_name = file_getBaseName(ImagePath);
-    QString file_Folder = file_getFolderPath(fileinfo_ImagePath);
-    QString OutPut_Path = file_Folder + "/" + file_name + "_W2xEX_"+file_ext_ImagePath+".png";//输出的png图片的完整路径
+    QJsonObject names;
+    if (!legacyPreprocessNames(backendClient, ImagePath, &names)) return {};
+    QString OutPut_Path = names.value("png").toString();
 #ifdef PLATFORM_LINUX
     QFile::remove(OutPut_Path);
     if (!QImage_ImagePath.save(OutPut_Path, "PNG"))

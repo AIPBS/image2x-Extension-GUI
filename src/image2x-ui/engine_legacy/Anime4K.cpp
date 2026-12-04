@@ -61,12 +61,10 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
-#ifdef PLATFORM_LINUX
     if (SourceFile_fullPath.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
         return 0;
     }
-#endif
     //================================
     //  自定义分辨率设定
     //================================

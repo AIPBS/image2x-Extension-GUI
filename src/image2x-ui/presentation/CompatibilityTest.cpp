@@ -980,98 +980,29 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
             ui->comboBox_Engine_VFI->setCurrentIndex(frame.toInt());
             on_comboBox_Engine_VFI_currentIndexChanged(0);
         }
-        //======================= 检查SRMD-NCNN-Vulkan的兼容性 ===================
-        if(isCompatible_SRMD_NCNN_Vulkan==true)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(2);
-            ui->comboBox_Engine_GIF->setCurrentIndex(2);
-            ui->comboBox_Engine_Video->setCurrentIndex(3);
+        const QJsonValue selected = compatibilityRecommendation.value(QStringLiteral("selection"));
+        if (selected.isObject()) {
+            const QJsonObject choice = selected.toObject();
+            const QJsonValue anime = choice.value(QStringLiteral("anime_gpu"));
+            if (anime.isBool()) isShowAnime4kWarning = false;
+            const int image = choice.value(QStringLiteral("image")).toInt();
+            ui->comboBox_Engine_Image->setCurrentIndex(image);
+            ui->comboBox_Engine_GIF->setCurrentIndex(image);
+            ui->comboBox_Engine_Video->setCurrentIndex(choice.value(QStringLiteral("video")).toInt());
             on_comboBox_Engine_Image_currentIndexChanged(0);
             on_comboBox_Engine_GIF_currentIndexChanged(0);
             on_comboBox_Engine_Video_currentIndexChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查waifu2x-converter的兼容性 ===================
-        if(isCompatible_Waifu2x_Converter==true)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(1);
-            ui->comboBox_Engine_GIF->setCurrentIndex(1);
-            ui->comboBox_Engine_Video->setCurrentIndex(1);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查Anime4K的兼容性 ===================
-        if(isCompatible_Anime4k_GPU==true)
-        {
-            isShowAnime4kWarning=false;
-            ui->comboBox_Engine_Image->setCurrentIndex(3);
-            ui->comboBox_Engine_GIF->setCurrentIndex(3);
-            ui->comboBox_Engine_Video->setCurrentIndex(2);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //=====
-            ui->checkBox_GPUMode_Anime4K->setChecked(1);
-            on_checkBox_GPUMode_Anime4K_stateChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        if(isCompatible_Anime4k_CPU==true)
-        {
-            isShowAnime4kWarning=false;
-            ui->comboBox_Engine_Image->setCurrentIndex(3);
-            ui->comboBox_Engine_GIF->setCurrentIndex(3);
-            ui->comboBox_Engine_Video->setCurrentIndex(2);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //=====
-            ui->checkBox_GPUMode_Anime4K->setChecked(0);
-            on_checkBox_GPUMode_Anime4K_stateChanged(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查Waifu2x_Caffe_CPU的兼容性 ===================
-        if(isCompatible_Waifu2x_Caffe_CPU)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(4);
-            ui->comboBox_Engine_GIF->setCurrentIndex(4);
-            ui->comboBox_Engine_Video->setCurrentIndex(4);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->comboBox_ProcessMode_Waifu2xCaffe->setCurrentIndex(0);
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查Realsr_NCNN_Vulkan的兼容性 ===================
-        if(isCompatible_Realsr_NCNN_Vulkan)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(5);
-            ui->comboBox_Engine_GIF->setCurrentIndex(5);
-            ui->comboBox_Engine_Video->setCurrentIndex(5);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //======================= 检查 SRMD-CUDA 的兼容性 ===================
-        if(isCompatible_SRMD_CUDA)
-        {
-            ui->comboBox_Engine_Image->setCurrentIndex(6);
-            ui->comboBox_Engine_GIF->setCurrentIndex(6);
-            ui->comboBox_Engine_Video->setCurrentIndex(6);
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            //====
+            const QJsonValue version = choice.value(QStringLiteral("version"));
+            if (version.isDouble()) {
+                ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(version.toInt());
+                on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(0);
+            }
+            const QJsonValue caffe = choice.value(QStringLiteral("caffe"));
+            if (caffe.isDouble()) ui->comboBox_ProcessMode_Waifu2xCaffe->setCurrentIndex(caffe.toInt());
+            if (anime.isBool()) {
+                ui->checkBox_GPUMode_Anime4K->setChecked(anime.toBool());
+                on_checkBox_GPUMode_Anime4K_stateChanged(0);
+            }
             ui->tabWidget->setCurrentIndex(1);
             return 0;
         }
@@ -1102,12 +1033,7 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
 void MainWindow::ShowGpuSupportPanel()
 {
 #ifdef PLATFORM_LINUX
-    const bool gpuFailed = !isCompatible_Waifu2x_NCNN_Vulkan_NEW
-        || !isCompatible_SRMD_NCNN_Vulkan
-        || !isCompatible_Realsr_NCNN_Vulkan
-        || !isCompatible_RealESRGAN
-        || !isCompatible_RealCUGAN;
-    if (!gpuFailed)
+    if (!compatibilityShowGpuSupport)
     {
         return;
     }

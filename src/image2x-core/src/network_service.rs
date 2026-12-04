@@ -1,0 +1,214 @@
+//! Network policy for application metadata and small UI assets.
+
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::process::run_command;
+
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.96 Safari/537.36";
+const RELEASE_URL: &str =
+    "https://api.github.com/repos/AIPBS/image2x-Extension-GUI/releases/latest";
+const GITHUB_ASSETS: &str =
+    "https://raw.githubusercontent.com/AaronFeng753/Waifu2x-Extension-GUI/master/.github";
+const GITEE_ASSETS: &str =
+    "https://gitee.com/aaronfeng0711/Waifu2x-Extension-GUI/raw/master/.github";
+
+fn curl_args(url: &str) -> io::Result<Vec<String>> {
+    if !url.starts_with("https://") || url.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid HTTPS URL",
+        ));
+    }
+    Ok([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "30",
+        "--max-filesize",
+        "67108864",
+        "--user-agent",
+        USER_AGENT,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect())
+}
+
+pub fn download(url: &str, destination: &Path) -> io::Result<()> {
+    if destination.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty destination",
+        ));
+    }
+    let mut args = curl_args(url)?;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temporary = loop {
+        let candidate = parent.join(format!(
+            ".image2x-download-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                drop(file);
+                break candidate;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    // The request owns its private temporary file until the child is reaped.
+    let result = (|| {
+        let output = temporary
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path"))?;
+        args.extend([
+            "--output".to_owned(),
+            output.to_owned(),
+            "--".to_owned(),
+            url.to_owned(),
+        ]);
+        let result = run_command("curl", &args, Path::new("."), 35_000, Some(&temporary));
+        if !result.started
+            || !result.finished
+            || result.timed_out
+            || result.exit_code != Some(0)
+            || !result.output_valid
+        {
+            return Err(io::Error::other(format!(
+                "download failed: {} {}",
+                result.diagnostic,
+                result.stderr.trim()
+            )));
+        }
+        fs::rename(&temporary, destination)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[derive(Serialize)]
+pub struct DonationResult {
+    pub list_downloaded: bool,
+    pub github_qr: bool,
+    pub gitee_attempted: bool,
+    pub gitee_qr: bool,
+}
+
+pub fn donation_assets(directory: &Path, allow_gitee: bool) -> DonationResult {
+    let list_path = directory.join("TopSupportersList_W2xEX.ini");
+    let list_url = |base: &str| format!("{base}/TopSupportersList_W2xEX.ini");
+    let list_downloaded = download(&list_url(GITHUB_ASSETS), &list_path).is_ok()
+        || (allow_gitee && download(&list_url(GITEE_ASSETS), &list_path).is_ok());
+    let valid_qr = |base: &str, name: &str| {
+        let path = directory.join(name);
+        download(&format!("{base}/Online_Donate_QRCode.jpg"), &path).is_ok()
+            && fs::metadata(path)
+                .map(|metadata| metadata.len() > 100_000)
+                .unwrap_or(false)
+    };
+    let github_qr = valid_qr(GITHUB_ASSETS, "Online_Donate_QRCode_Github.jpg");
+    let gitee_attempted = !github_qr && allow_gitee;
+    let gitee_qr = gitee_attempted && valid_qr(GITEE_ASSETS, "Online_Donate_QRCode_Gitee.jpg");
+    DonationResult {
+        list_downloaded,
+        github_qr,
+        gitee_attempted,
+        gitee_qr,
+    }
+}
+
+#[derive(Serialize)]
+pub struct UpdateResult {
+    pub latest_version: String,
+    pub change_log: String,
+    pub update_available: bool,
+}
+
+pub fn check_update(current_version: &str) -> io::Result<UpdateResult> {
+    let mut args = curl_args(RELEASE_URL)?;
+    args.extend(["--".to_owned(), RELEASE_URL.to_owned()]);
+    let result = run_command("curl", &args, Path::new("."), 35_000, None);
+    if !result.started
+        || !result.finished
+        || result.timed_out
+        || result.exit_code != Some(0)
+        || result.diagnostic.contains("truncated")
+    {
+        return Err(io::Error::other(format!(
+            "update request failed: {} {}",
+            result.diagnostic,
+            result.stderr.trim()
+        )));
+    }
+    let release: Value = serde_json::from_str(&result.stdout).map_err(io::Error::other)?;
+    let latest = release
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if latest.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "release version is missing",
+        ));
+    }
+    let current = version(current_version);
+    let new = version(latest);
+    let count = current.len().max(new.len());
+    let update_available = (0..count)
+        .map(|i| new.get(i).copied().unwrap_or(0))
+        .cmp((0..count).map(|i| current.get(i).copied().unwrap_or(0)))
+        .is_gt();
+    Ok(UpdateResult {
+        latest_version: latest.to_owned(),
+        change_log: release
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        update_available,
+    })
+}
+
+fn version(value: &str) -> Vec<u64> {
+    let value = value.strip_prefix('v').unwrap_or(value);
+    let mut result = Vec::new();
+    for part in value.split('.') {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(number) = digits.parse::<u64>() else {
+            break;
+        };
+        result.push(number);
+        if digits.len() != part.len() {
+            break;
+        }
+    }
+    result
+}

@@ -130,8 +130,10 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     //================================== 开始分段处理视频 =================================================
     int StartTime = 0;//起始时间(秒)
     int VideoDuration = video_get_duration(video_mp4_fullpath);
+#ifndef PLATFORM_LINUX
     bool isSplitComplete = false;
     bool isScaleComplete = false;
+#endif
     /*
     ============================================
                   开始之前先读取进度
@@ -139,15 +141,14 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     */
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
+#ifndef PLATFORM_LINUX
     int LastVideoClipNo = -1;
+#endif
 #ifdef PLATFORM_LINUX
     QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
     if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
     StartTime = segmentState.value("start_time").toInt();
-    isSplitComplete = segmentState.value("split_complete").toBool();
-    isScaleComplete = segmentState.value("scale_complete").toBool();
     OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
-    LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
 #else
     if(QFile::exists(VideoConfiguration_fullPath))
     {

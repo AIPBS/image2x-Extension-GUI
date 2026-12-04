@@ -10,6 +10,8 @@ struct Slot {
     pending: Option<usize>,
     device: Option<(String, String)>,
     generation: u64,
+    configured_devices: Option<Vec<String>>,
+    configured_tile: Option<String>,
 }
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static SLOTS: OnceLock<(Mutex<HashMap<String, Slot>>, Condvar)> = OnceLock::new();
@@ -20,10 +22,18 @@ fn slots() -> &'static (Mutex<HashMap<String, Slot>>, Condvar) {
 pub(crate) struct Lease(String);
 impl Lease {
     pub(crate) fn register(id: &str) -> Result<Self, String> {
+        Self::register_with_devices(id, None)
+    }
+    pub(crate) fn register_with_devices(id: &str, devices: Option<(Vec<String>, String)>) -> Result<Self, String> {
         let (lock, _) = slots();
         let mut slots = lock.lock().map_err(|_| "GPU exchange lock poisoned")?;
         if slots.contains_key(id) { return Err("GPU exchange already active".into()); }
-        slots.insert(id.to_owned(), Slot { pending: None, device: None, generation: 0 });
+        let (configured_devices, configured_tile) = match devices {
+            Some((devices, tile)) => (Some(devices), Some(tile)),
+            None => (None, None),
+        };
+        slots.insert(id.to_owned(), Slot { pending: None, device: None, generation: 0,
+            configured_devices, configured_tile });
         Ok(Self(id.to_owned()))
     }
     pub(crate) fn request(&self, stage: usize, cancellation: &Cancellation, timeout_ms: u64)
@@ -59,7 +69,9 @@ impl Drop for Lease {
 pub(crate) fn poll(id: &str) -> Result<Value, String> {
     let map = slots().0.lock().map_err(|_| "GPU exchange lock poisoned")?;
     let pending = map.get(id).filter(|slot| slot.device.is_none() && slot.pending.is_some());
-    Ok(json!({"stage": pending.and_then(|slot| slot.pending), "generation": pending.map(|slot| slot.generation)}))
+    Ok(json!({"stage": pending.and_then(|slot| slot.pending), "generation": pending.map(|slot| slot.generation),
+        "devices": pending.and_then(|slot| slot.configured_devices.as_ref()),
+        "tile": pending.and_then(|slot| slot.configured_tile.as_ref())}))
 }
 pub(crate) fn supply(id: &str, stage: usize, generation: u64, gpu: String, tile: String) -> Result<Value, String> {
     if gpu.is_empty() || tile.parse::<u32>().is_err() { return Err("invalid GPU allocation".into()); }

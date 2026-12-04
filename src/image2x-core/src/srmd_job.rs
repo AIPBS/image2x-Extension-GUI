@@ -26,7 +26,9 @@ pub struct Job {
     quality: u32,
     auto_alpha: bool,
     check_alpha: bool,
-    scale_label: String,
+    scale_label: Option<String>,
+    scale_text: Option<String>,
+    custom_label: Option<[String; 2]>,
     source_has_alpha: Option<bool>,
 }
 
@@ -82,6 +84,12 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
 
 fn run_in_workspace(id: &str, job: &Job, application: &Path, workspace: &str) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
+    let scale_label = match (&job.custom_label, &job.scale_text, &job.scale_label) {
+        (Some([width, height]), _, _) => format!("{width}x{height}"),
+        (None, Some(scale), _) => format!("{scale}x"),
+        (None, None, Some(label)) => label.clone(),
+        _ => return Err("missing image scale label".into()),
+    };
     let runtime = crate::runtime::runtime_records(application).into_iter()
         .find(|record| record.engine == "srmd-ncnn-vulkan" && record.available)
         .ok_or("SRMD runtime is unavailable")?;
@@ -93,6 +101,8 @@ fn run_in_workspace(id: &str, job: &Job, application: &Path, workspace: &str) ->
     let model = runtime.directory.join("models-srmd");
     let model = model.to_str().ok_or("invalid SRMD model path")?;
     let lease = if job.multi_gpu { Some(crate::srmd_gpu::Lease::register(id)?) } else { None };
+    let retry_signal = crate::srmd_retry::Lease::register(id)?;
+    let mut retry_generation = retry_signal.current();
     for attempt in 0..2 {
         if cancel.is_cancelled() { return Err("image job cancelled".into()); }
         let directory = if attempt == 0 { workspace.to_owned() } else {
@@ -124,11 +134,60 @@ fn run_in_workspace(id: &str, job: &Job, application: &Path, workspace: &str) ->
         let stages: Vec<crate::protocol::ImageJobStage> = plan.stages.into_iter().map(|stage| crate::protocol::ImageJobStage {
             input_path: stage.input_path, output_path: stage.output_path, args: stage.args,
         }).collect();
-        let result = crate::process::run_srmd_job_in_scope(
-            executable, &runtime.directory, &stages, job.timeout_ms, job.retry_count, &cancel, lease.as_ref(),
-        );
+        let mut assigned = vec![None; stages.len()];
+        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let result = loop {
+            let child = cancel.interruptible(retry_signal.generation.clone(), retry_generation);
+            let mut attempted = 0u64;
+            let result = {
+                let mut prepare = |index: usize, stage: &crate::protocol::ImageJobStage| -> Result<Vec<String>, String> {
+                    let mut args = stage.args.clone();
+                    if let Some(lease) = lease.as_ref() {
+                        if assigned[index].is_none() {
+                            assigned[index] = Some(lease.request(index, &child, job.timeout_ms)?);
+                        }
+                        let (gpu, tile) = assigned[index].as_ref().ok_or("missing SRMD GPU allocation")?;
+                        let mut filtered = Vec::new();
+                        let mut offset = 0;
+                        while offset < args.len() {
+                            if args[offset] == "-g" || args[offset] == "-t" {
+                                if offset + 1 >= args.len() { return Err("missing SRMD GPU option value".into()); }
+                                offset += 2;
+                            } else {
+                                filtered.push(args[offset].clone());
+                                offset += 1;
+                            }
+                        }
+                        filtered.extend(["-g".into(), gpu.clone(), "-t".into(), tile.clone()]);
+                        args = filtered;
+                    }
+                    if index == 0 { attempted += 1; }
+                    Ok(args)
+                };
+                crate::process::run_image_job_in_scope_with_allocator(
+                    executable, &runtime.directory, &stages, job.timeout_ms,
+                    attempts_left.saturating_sub(1).min(u64::from(u32::MAX)) as u32,
+                    &child, Some(&mut prepare),
+                )
+            };
+            let next = retry_signal.current();
+            if result.succeeded() || cancel.is_cancelled() || next == retry_generation
+                || result.diagnostic.contains("cleanup unconfirmed")
+                || result.diagnostic.contains("cleanup was not confirmed")
+                || result.diagnostic.contains("staging cleanup failed")
+                || (result.started && !result.finished)
+            {
+                retry_generation = next;
+                break result;
+            }
+            attempts_left = attempts_left.saturating_sub(attempted)
+                .saturating_add(next.saturating_sub(retry_generation)).max(1);
+            retry_generation = next;
+        };
         if !result.succeeded() {
             let cleanup_confirmed = !result.diagnostic.contains("cleanup was not confirmed")
+                && !result.diagnostic.contains("cleanup unconfirmed")
+                && !result.diagnostic.contains("staging cleanup failed")
                 && (!result.started || result.finished);
             return Ok(json!({"succeeded": false, "cleanup_confirmed": cleanup_confirmed, "diagnostic": result.diagnostic}));
         }
@@ -138,7 +197,7 @@ fn run_in_workspace(id: &str, job: &Job, application: &Path, workspace: &str) ->
             original: job.original.clone(), input, source, directory,
             scale, engine_scale: plan.scale, custom, aspect: job.aspect.clone(), output,
             format: job.format.clone(), quality: job.quality, auto_alpha: job.auto_alpha,
-            check_alpha: job.check_alpha && attempt == 0, scale_label: job.scale_label.clone(),
+            check_alpha: job.check_alpha && attempt == 0, scale_label: scale_label.clone(),
             denoise: job.denoise, source_has_alpha: job.source_has_alpha,
         }, application, &cancel)?;
         if finished["retry_alpha"].as_bool().ok_or("invalid alpha retry decision")? { continue; }

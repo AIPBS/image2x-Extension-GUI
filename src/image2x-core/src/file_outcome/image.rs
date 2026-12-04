@@ -15,6 +15,7 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid image outcome"));
     };
     if !delete_original && !replace_original && output_directory.is_none() {
+        validate_output(&output)?;
         return Ok(json!({"status":"Finished", "output_path": output}));
     }
     let identity = super::valid_id(id)?;
@@ -24,6 +25,9 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
     let recovery: Option<PathBuf> = (delete_original && !replace_original)
         .then(|| parent.join(format!(".image2x-recovery-{identity}")));
     super::execute(id, &original, intent, recovery.as_deref(), || {
+        // Replayed receipts bypass this check because a completed move may
+        // already have consumed the original output path.
+        validate_output(&output)?;
         let source = Path::new(&original);
         let result = Path::new(&output);
         let mut replacement_recovery = None;
@@ -118,6 +122,16 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
             "recovery": replacement_recovery,
         }))
     })
+}
+
+fn validate_output(output: &str) -> io::Result<()> {
+    if output.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "image output path is empty"));
+    }
+    if !fs::metadata(output)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "image output is not a file"));
+    }
+    Ok(())
 }
 
 fn protect_original(

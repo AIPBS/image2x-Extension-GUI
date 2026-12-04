@@ -43,18 +43,6 @@ pub(crate) fn run_image_job_in_scope_with_allocator(
     run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, false, None, allocator)
 }
 
-pub(crate) fn run_srmd_job_in_scope(
-    program: &str,
-    cwd: &Path,
-    stages: &[ImageJobStage],
-    timeout_ms: u64,
-    retry_count: u32,
-    cancellation: &Cancellation,
-    gpu_lease: Option<&crate::srmd_gpu::Lease>,
-) -> ProcessResult {
-    run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, false, gpu_lease, None)
-}
-
 fn run_image_job(
     program: &str,
     cwd: &Path,

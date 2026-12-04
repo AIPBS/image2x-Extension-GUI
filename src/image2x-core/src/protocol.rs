@@ -407,6 +407,13 @@ pub enum Request {
     WaifuForceRetry {
         id: String,
     },
+    RealesrganForceRetry {
+        id: String,
+    },
+    RealImageForceRetry {
+        id: String,
+        engine: String,
+    },
     WaifuGpuReply {
         id: String,
         job_id: String,
@@ -460,6 +467,9 @@ pub enum Request {
         id: String,
         #[serde(flatten)]
         job: crate::srmd_job::Job,
+    },
+    SrmdForceRetry {
+        id: String,
     },
     SrmdCompletionPlan {
         id: String,

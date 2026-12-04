@@ -29,12 +29,17 @@ pub struct FullJob {
     pub scale: f64,
     pub custom: Option<[i32; 2]>,
     pub denoise: i32,
-    pub anime: bool,
-    pub model_index: usize,
+    pub anime: Option<bool>,
+    pub model_index: Option<usize>,
+    pub style_index: Option<i32>,
+    pub anime_model_index: Option<i32>,
+    pub photo_model_index: Option<i32>,
     pub tta: bool,
     pub gpu: Option<String>,
     pub tile: i32,
-    pub retry_count: u32,
+    pub retry_count: Option<u32>,
+    pub configured_retry_count: Option<i32>,
+    pub force_retry_count: Option<i32>,
     pub timeout_ms: u64,
     pub aspect: String,
     pub format: String,
@@ -42,6 +47,8 @@ pub struct FullJob {
     pub auto_alpha: bool,
     pub reprocessing: bool,
     pub scale_label: Option<String>,
+    pub scale_text: Option<String>,
+    pub custom_label: Option<[String; 2]>,
 }
 
 struct AttemptDirectory {
@@ -99,11 +106,32 @@ impl AttemptDirectory {
 
 pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
-    run_in_scope(id, application, &cancel, &mut job, false)
+    let retry_signal = crate::waifu2x_retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
+    let retry_generation = retry_signal.current();
+    run_in_scope(id, application, &cancel, &retry_signal, retry_generation, &mut job, false)
 }
 
 pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
+    let retry_signal = crate::waifu2x_retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
+    let retry_generation = retry_signal.current();
+    let (anime, model_index) = if let Some(style) = job.style_index {
+        let anime = style == 0;
+        let selected = if anime { job.anime_model_index } else { job.photo_model_index };
+        (anime, usize::try_from(selected.ok_or("missing Real-ESRGAN model selection")?)
+            .map_err(|_| "invalid Real-ESRGAN model selection")?)
+    } else {
+        (job.anime.ok_or("missing Real-ESRGAN style")?,
+         job.model_index.ok_or("missing Real-ESRGAN model selection")?)
+    };
+    let retry_count = match (job.configured_retry_count, job.force_retry_count) {
+        (Some(configured), Some(forced)) => configured.checked_add(forced)
+            .and_then(|value| value.checked_sub(1))
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or("invalid Real-ESRGAN retry count")?,
+        (None, None) => job.retry_count.ok_or("missing Real-ESRGAN retry count")?,
+        _ => return Err("incomplete Real-ESRGAN retry settings".into()),
+    };
     let staging = AttemptDirectory::create()?;
     let prepared = crate::image_media::run_in_scope(
         ImageMediaRequest::Preprocess {
@@ -138,15 +166,17 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
         .ok_or_else(|| format!("missing image {name}"));
     let plan = RealEsrganPlanRequest {
         input_path: source.clone(), directory: value("directory")?, base_name: value("base_name")?,
-        extension: value("extension")?, scale, denoise: job.denoise, anime: job.anime,
-        model_index: job.model_index, tta: job.tta, gpu_on_demand: job.tta,
-        gpu: job.gpu, tile: job.tile, gpus: Vec::new(), gpu_cursor: 0,
+        extension: value("extension")?, scale, denoise: job.denoise, anime,
+        model_index, tta: job.tta, gpu_on_demand: job.tta,
+        gpu: job.gpu.filter(|value| value != "auto"), tile: job.tile, gpus: Vec::new(), gpu_cursor: 0,
     };
     let initial = realesrgan_plan::plan(&plan)?;
-    let scale_label = match (job.scale_label, job.custom) {
-        (Some(label), _) => label,
-        (None, Some([width, height])) => format!("{width}x{height}"),
-        (None, None) => return Err("missing image scale label".into()),
+    let scale_label = match (job.custom_label, job.scale_text, job.scale_label, job.custom) {
+        (Some([width, height]), _, _, _) => format!("{width}x{height}"),
+        (None, Some(scale), _, _) => format!("{scale}x"),
+        (None, None, Some(label), _) => label,
+        (None, None, None, Some([width, height])) => format!("{width}x{height}"),
+        _ => return Err("missing image scale label".into()),
     };
     let finish = FinishStill {
         original_path: job.original, prepared_path: source, output_path: String::new(),
@@ -157,10 +187,10 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
         scale_label, denoise: job.denoise,
         final_output_path: None, work_directory: None,
     };
-    let mut nested = Job { model: initial.model, plan, finish, retry_count: job.retry_count,
+    let mut nested = Job { model: initial.model, plan, finish, retry_count,
         timeout_ms: job.timeout_ms, preprocess_enabled: job.preprocess,
         preprocess_alpha: job.alpha || job.reprocessing };
-    let result = run_in_scope(id, application, &cancel, &mut nested, true)
+    let result = run_in_scope(id, application, &cancel, &retry_signal, retry_generation, &mut nested, true)
         .map_err(|error| format!("{error}; image staging retained at {}", staging.path.display()))?;
     if let Err(error) = staging.cleanup_confirmed() {
         let mut result = result;
@@ -170,7 +200,11 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
     Ok(result)
 }
 
-fn run_in_scope(id: &str, application: &Path, cancel: &Cancellation, job: &mut Job, source_prepared: bool) -> Result<Value, String> {
+fn run_in_scope(
+    id: &str, application: &Path, cancel: &Cancellation,
+    retry_signal: &crate::waifu2x_retry::Lease, mut retry_generation: u64,
+    job: &mut Job, source_prepared: bool,
+) -> Result<Value, String> {
     let runtime = crate::runtime::runtime_records(application).into_iter()
         .find(|r| r.engine == "realesrgan-ncnn-vulkan" && r.available)
         .ok_or("Real-ESRGAN runtime is unavailable")?;
@@ -236,29 +270,46 @@ fn run_in_scope(id: &str, application: &Path, cancel: &Cancellation, job: &mut J
     let mut retried = false;
     loop {
         let mut assigned: Vec<Option<Vec<String>>> = vec![None; stages.len()];
-        let mut prepare = |index: usize, stage: &ImageJobStage| -> Result<Vec<String>, String> {
-            if !job.plan.tta || !job.plan.gpu_on_demand { return Ok(stage.args.clone()); }
-            if assigned[index].is_none() {
-                let device = crate::waifu2x_gpu::allocate(id, 1, &cancel)?
-                    .into_iter().next().ok_or("missing Real-ESRGAN GPU allocation")?;
-                let gpu = device.gpu.filter(|value| !value.is_empty())
-                    .ok_or("missing Real-ESRGAN GPU")?;
-                assigned[index] = Some(vec!["-g".into(), gpu, "-t".into(), device.tile.to_string()]);
+        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let result = loop {
+            let child = cancel.interruptible(retry_signal.generation.clone(), retry_generation);
+            let mut attempted = 0u64;
+            let result = {
+                let mut prepare = |index: usize, stage: &ImageJobStage| -> Result<Vec<String>, String> {
+                    if job.plan.tta && job.plan.gpu_on_demand && assigned[index].is_none() {
+                        let device = crate::waifu2x_gpu::allocate(id, 1, &child)?
+                            .into_iter().next().ok_or("missing Real-ESRGAN GPU allocation")?;
+                        let gpu = device.gpu.filter(|value| !value.is_empty())
+                            .ok_or("missing Real-ESRGAN GPU")?;
+                        assigned[index] = Some(vec!["-g".into(), gpu, "-t".into(), device.tile.to_string()]);
+                    }
+                    let mut args = stage.args.clone();
+                    if let Some(options) = &assigned[index] {
+                        args.extend(options.iter().cloned());
+                    }
+                    if index == 0 { attempted += 1; }
+                    Ok(args)
+                };
+                crate::process::run_image_job_in_scope_with_allocator(
+                    runtime.executable.to_string_lossy().as_ref(), &runtime.directory,
+                    &stages, job.timeout_ms,
+                    attempts_left.saturating_sub(1).min(u64::from(u32::MAX)) as u32,
+                    &child, Some(&mut prepare),
+                )
+            };
+            let next = retry_signal.current();
+            if result.succeeded() || cancel.is_cancelled() || next == retry_generation
+                || result.diagnostic.contains("cleanup unconfirmed")
+                || result.diagnostic.contains("cleanup was not confirmed")
+                || result.diagnostic.contains("staging cleanup failed")
+                || (result.started && !result.finished)
+            {
+                retry_generation = next;
+                break result;
             }
-            let mut args = stage.args.clone();
-            args.extend(assigned[index].as_ref().ok_or("missing Real-ESRGAN GPU allocation")?.iter().cloned());
-            Ok(args)
-        };
-        let result = if job.plan.tta && job.plan.gpu_on_demand {
-            crate::process::run_image_job_in_scope_with_allocator(
-                runtime.executable.to_string_lossy().as_ref(), &runtime.directory,
-                &stages, job.timeout_ms, job.retry_count, &cancel, Some(&mut prepare),
-            )
-        } else {
-            crate::process::run_image_job_in_scope(
-                runtime.executable.to_string_lossy().as_ref(), &runtime.directory,
-                &stages, job.timeout_ms, job.retry_count, &cancel,
-            )
+            attempts_left = attempts_left.saturating_sub(attempted)
+                .saturating_add(next.saturating_sub(retry_generation)).max(1);
+            retry_generation = next;
         };
         if !result.succeeded() {
             return Err(format!("Real-ESRGAN image processing failed: {}", result.diagnostic));

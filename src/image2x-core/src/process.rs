@@ -111,7 +111,6 @@ mod image_direct;
 pub(crate) use image_job::run_image_job_cancellable;
 pub(crate) use image_job::run_image_job_in_scope;
 pub(crate) use image_job::run_image_job_in_scope_with_allocator;
-pub(crate) use image_job::run_srmd_job_in_scope;
 
 pub fn run_image_job(
     program: &str,

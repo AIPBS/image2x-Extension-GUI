@@ -26,7 +26,25 @@ pub struct Job {
     quality: u32,
     auto_alpha: bool,
     check_alpha: bool,
-    scale_label: String,
+    scale_label: Option<String>,
+    scale_text: Option<String>,
+    pre_filter_enabled: Option<bool>,
+    pre_filter_flags: Option<[bool; 7]>,
+    post_filter_enabled: Option<bool>,
+    post_filter_flags: Option<[bool; 7]>,
+}
+
+fn filters(enabled: Option<bool>, flags: Option<[bool; 7]>) -> Result<Option<Option<u8>>, String> {
+    match (enabled, flags) {
+        (None, None) => Ok(None),
+        (Some(false), Some(_)) => Ok(Some(None)),
+        (Some(true), Some(flags)) => {
+            let mask = flags.into_iter().enumerate()
+                .fold(0u8, |mask, (index, enabled)| mask | (u8::from(enabled) << index));
+            Ok(Some(Some(mask)))
+        }
+        _ => Err("incomplete Anime4K filter settings".into()),
+    }
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -56,6 +74,18 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
         .find(|record| record.engine == "anime4k" && record.available)
         .ok_or("Anime4K runtime is unavailable")?;
     let program = runtime.executable.to_str().ok_or("invalid Anime4K executable path")?;
+    if let Some(filters) = filters(job.pre_filter_enabled, job.pre_filter_flags)? {
+        job.settings.pre_processing_filters = filters;
+    }
+    if let Some(filters) = filters(job.post_filter_enabled, job.post_filter_flags)? {
+        job.settings.post_processing_filters = filters;
+    }
+    let scale_label = match (&job.scale_text, job.custom, &job.scale_label) {
+        (Some(_), Some([width, height]), _) => format!("{width}x{height}"),
+        (Some(scale), None, _) => format!("{scale}x"),
+        (None, _, Some(label)) => label.clone(),
+        _ => return Err("missing Anime4K scale label".into()),
+    };
     static NEXT_WORK: AtomicU64 = AtomicU64::new(0);
     let work = loop {
         let path = Path::new(&job.directory).join(format!(
@@ -139,7 +169,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
         let finished = crate::image_media::run_in_scope(ImageMediaRequest::PrepareOutput {
             original_path: job.original.clone(), input_path: input, output_path: output,
             format: job.format.clone(), quality: job.quality, auto_alpha: job.auto_alpha,
-            scale_label: job.scale_label.clone(),
+            scale_label: scale_label.clone(),
             denoise: if job.denoise == -1 { None } else { Some(job.denoise) },
         }, application, &cancel)?;
         let input = field(&finished, "input_path")?.to_owned();

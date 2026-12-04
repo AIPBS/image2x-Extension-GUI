@@ -13,12 +13,23 @@ pub enum GpgpuModel { Opencl, Cuda }
 pub struct Gpu { pub platform_id: u32, pub device_id: u32 }
 #[derive(Debug, Deserialize)]
 pub struct Settings {
-    pub fast_mode: bool, pub gpu_mode: bool, pub gpgpu_model: GpgpuModel,
+    pub fast_mode: bool, pub gpu_mode: bool,
+    #[serde(deserialize_with = "gpgpu_model")]
+    pub gpgpu_model: GpgpuModel,
     pub opencl_parallel_io: bool, pub opencl_command_queues: u32,
     pub acnet: bool, pub hdn_mode: bool, pub preserve_alpha: bool,
     pub passes: u32, pub push_color_count: u32, pub push_color_strength: f64,
     pub push_gradient_strength: f64, pub pre_processing_filters: Option<u8>,
     pub post_processing_filters: Option<u8>, pub gpu: Option<Gpu>,
+}
+
+fn gpgpu_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<GpgpuModel, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    match value.trim().to_lowercase().as_str() {
+        "opencl" => Ok(GpgpuModel::Opencl),
+        "cuda" => Ok(GpgpuModel::Cuda),
+        _ => Err(serde::de::Error::custom("invalid Anime4K GPU backend")),
+    }
 }
 #[derive(Debug, Deserialize)]
 pub struct ImageRequest {

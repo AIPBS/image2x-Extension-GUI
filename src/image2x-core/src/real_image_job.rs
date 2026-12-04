@@ -1,5 +1,6 @@
 //! Real-CUGAN and RealSR still-image jobs with one cancellation lifetime.
 use std::path::Path;
+use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use crate::frame_cancel::Cancellation;
@@ -21,6 +22,8 @@ pub struct Job {
     tta: bool,
     multi_gpu: bool,
     gpu: String,
+    #[serde(default)]
+    gpu_ids: Option<String>,
     tile: String,
     timeout_ms: u64,
     retry_count: u32,
@@ -46,6 +49,24 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
         "realsr-ncnn-vulkan" => false,
         _ => return Err("unsupported Real image engine".into()),
     };
+    let devices = if is_cugan && job.multi_gpu {
+        match &job.gpu_ids {
+            Some(raw) => {
+                let mut seen = HashSet::new();
+                let mut devices = Vec::new();
+                for value in raw.split(',') {
+                    let id = match value.trim().parse::<u32>() {
+                        Ok(id) if seen.insert(id) => id,
+                        _ => return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
+                            "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."})),
+                    };
+                    devices.push(id.to_string());
+                }
+                Some((devices, job.tile.clone()))
+            }
+            None => None,
+        }
+    } else { None };
     let runtime = crate::runtime::runtime_records(application).into_iter()
         .find(|record| record.engine == job.engine && record.available)
         .ok_or("image runtime is unavailable")?;
@@ -56,7 +77,13 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
         (None, None, Some(label)) => label.clone(),
         _ => return Err("missing image scale label".into()),
     };
-    let lease = if job.multi_gpu { Some(crate::srmd_gpu::Lease::register(id)?) } else { None };
+    let lease = if job.multi_gpu {
+        Some(crate::srmd_gpu::Lease::register_with_devices(id, devices)?)
+    } else { None };
+    let retry = crate::waifu2x_retry::Lease::register_for(
+        id, if is_cugan { "realcugan-ncnn-vulkan" } else { "realsr-ncnn-vulkan" },
+    )?;
+    let mut retry_generation = retry.current();
     for attempt in 0..2 {
         if cancel.is_cancelled() { return Err("image job cancelled".into()); }
         let directory = if attempt == 0 { job.directory.clone() } else {
@@ -108,9 +135,55 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
         let stages: Vec<ImageJobStage> = plan.into_iter().map(|stage| ImageJobStage {
             input_path: stage.input_path, output_path: stage.output_path, args: stage.args,
         }).collect();
-        let result = crate::process::run_srmd_job_in_scope(
-            executable, &runtime.directory, &stages, job.timeout_ms, job.retry_count, &cancel, lease.as_ref(),
-        );
+        // Keep assignments for the lifetime of this scale plan, including forced retries.
+        let mut devices: Vec<Option<(String, String)>> = vec![None; stages.len()];
+        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let result = loop {
+            let child = cancel.interruptible(retry.generation.clone(), retry_generation);
+            let mut attempted = 0u64;
+            let result = {
+                let mut allocate = |index: usize, stage: &ImageJobStage| -> Result<Vec<String>, String> {
+                    let Some(lease) = lease.as_ref() else {
+                        if index == 0 { attempted += 1; }
+                        return Ok(stage.args.clone());
+                    };
+                    if devices[index].is_none() {
+                        devices[index] = Some(lease.request(index, &child, job.timeout_ms)?);
+                    }
+                    let (gpu, tile) = devices[index].as_ref().ok_or("missing GPU allocation")?;
+                    let mut args = Vec::new();
+                    let mut offset = 0;
+                    while offset < stage.args.len() {
+                        if stage.args[offset] == "-g" || stage.args[offset] == "-t" {
+                            offset += 2;
+                        } else {
+                            args.push(stage.args[offset].clone());
+                            offset += 1;
+                        }
+                    }
+                    args.extend(["-g".into(), gpu.clone(), "-t".into(), tile.clone()]);
+                    if index == 0 { attempted += 1; }
+                    Ok(args)
+                };
+                crate::process::run_image_job_in_scope_with_allocator(
+                    executable, &runtime.directory, &stages, job.timeout_ms,
+                    attempts_left.saturating_sub(1).min(u64::from(u32::MAX)) as u32,
+                    &child, Some(&mut allocate),
+                )
+            };
+            let next = retry.current();
+            if result.succeeded() || cancel.is_cancelled() || next == retry_generation
+                || result.diagnostic.contains("cleanup unconfirmed")
+                || result.diagnostic.contains("cleanup was not confirmed")
+                || (result.started && !result.finished)
+            {
+                retry_generation = next;
+                break result;
+            }
+            attempts_left = attempts_left.saturating_sub(attempted)
+                .saturating_add(next.saturating_sub(retry_generation)).max(1);
+            retry_generation = next;
+        };
         if !result.succeeded() {
             let cleanup_confirmed = !result.diagnostic.contains("cleanup was not confirmed")
                 && (!result.started || result.finished);

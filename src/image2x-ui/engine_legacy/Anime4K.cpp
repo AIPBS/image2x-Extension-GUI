@@ -19,6 +19,8 @@
 #include "mainwindow.h"
 #ifdef PLATFORM_LINUX
 #include "image_request.h"
+#include <QTemporaryDir>
+#include <limits>
 #endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
@@ -27,6 +29,210 @@
 */
 int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
+#ifdef PLATFORM_LINUX
+    const QString original = Table_model_image->item(rowNum, 2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    if (!QFile::exists(original)) {
+        Image_ProcessingFailed(rowNum, tr("File does not exist."));
+        return 0;
+    }
+    QTemporaryDir staging(QFileInfo(original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
+    if (!staging.isValid()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
+        return 0;
+    }
+    const auto stop = [this] { return waifu2x_STOP || QProcess_stop; };
+    const auto failed = [this, rowNum, &staging, &stop](const QString &message) {
+        staging.setAutoRemove(false);
+        if (stop()) {
+            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+            mutex_ThreadNumRunning.lock();
+            ThreadNumRunning--;
+            mutex_ThreadNumRunning.unlock();
+        } else {
+            Image_ProcessingFailed(rowNum, message);
+        }
+    };
+    const QJsonObject inspection = ImageRequest::inspect(backendClient, original);
+    const QJsonValue alpha = inspection.value("data").toObject().value("alpha");
+    if (!inspection.value("ok").toBool() || !alpha.isBool()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+        return 0;
+    }
+    const QJsonObject preprocessed = ImageRequest::run(backendClient, {
+        {"action", "preprocess"}, {"input_path", original}, {"directory", staging.path()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"enabled", ui->checkBox_PreProcessImage->isChecked()}}, stop);
+    const QString input = preprocessed.value("data").toObject().value("output_path").toString();
+    if (!preprocessed.value("ok").toBool() || input.isEmpty()) {
+        failed(tr("Unable to pre-process the image."));
+        return 0;
+    }
+    const auto resolution = CustRes_lookup(original);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
+        return 0;
+    }
+    bool custom = resolution.status == ResolutionLookup::Status::Found;
+    int width = 0, height = 0, scale = 0;
+    const double requestedScale = ui->doubleSpinBox_ScaleRatio_image->value();
+    if (custom) {
+        width = resolution.record["width"].toInt();
+        height = resolution.record["height"].toInt();
+        scale = CustRes_CalNewScaleRatio(input, height, width);
+    } else if (requestedScale == int(requestedScale)) {
+        scale = qRound(requestedScale);
+    } else {
+        custom = true;
+        const auto dimensions = DoubleScaleRatio_Cal_NewScaleRatio_NewHW(input, requestedScale);
+        scale = dimensions.value("ScaleRatio").toInt();
+        width = dimensions.value("width_new").toInt();
+        height = dimensions.value("Height_new").toInt();
+    }
+    if (scale <= 0 || (custom && (width <= 0 || height <= 0))) {
+        Image_ProcessingFailed(rowNum, tr("Unable to read image dimensions."));
+        return 0;
+    }
+    const int denoise = ui->spinBox_DenoiseLevel_image->value();
+    QJsonObject names;
+    if (!processingImageNames(backendClient, input, original, scale, denoise, custom, width, height, &names)) {
+        Image_ProcessingFailed(rowNum, tr("Unable to plan image output names."));
+        return 0;
+    }
+    auto filterMask = [](bool a, bool b, bool c, bool d, bool e, bool f, bool g) {
+        return int(a) | (int(b) << 1) | (int(c) << 2) | (int(d) << 3)
+            | (int(e) << 4) | (int(f) << 5) | (int(g) << 6);
+    };
+    const int pre = filterMask(ui->checkBox_MedianBlur_Pre_Anime4k->isChecked(),
+        ui->checkBox_MeanBlur_Pre_Anime4k->isChecked(), ui->checkBox_CASSharping_Pre_Anime4k->isChecked(),
+        ui->checkBox_GaussianBlurWeak_Pre_Anime4k->isChecked(), ui->checkBox_GaussianBlur_Pre_Anime4k->isChecked(),
+        ui->checkBox_BilateralFilter_Pre_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Pre_Anime4k->isChecked());
+    const int post = filterMask(ui->checkBox_MedianBlur_Post_Anime4k->isChecked(),
+        ui->checkBox_MeanBlur_Post_Anime4k->isChecked(), ui->checkBox_CASSharping_Post_Anime4k->isChecked(),
+        ui->checkBox_GaussianBlurWeak_Post_Anime4k->isChecked(), ui->checkBox_GaussianBlur_Post_Anime4k->isChecked(),
+        ui->checkBox_BilateralFilter_Post_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Post_Anime4k->isChecked());
+    const bool gpuMode = ui->checkBox_GPUMode_Anime4K->isChecked();
+    QJsonValue gpu(QJsonValue::Null);
+    if (gpuMode && ui->checkBox_SpecifyGPU_Anime4k->isChecked()) {
+        const QStringList selected = QProcess::splitCommand(Anime4k_GetGPUInfo());
+        if (selected.size() != 4) {
+            Image_ProcessingFailed(rowNum, tr("Unable to select an Anime4K GPU."));
+            return 0;
+        }
+        gpu = QJsonObject{{"platform_id", selected.at(1).toInt()}, {"device_id", selected.at(3).toInt()}};
+    }
+    const QJsonObject settings{
+        {"fast_mode", ui->checkBox_FastMode_Anime4K->isChecked()}, {"gpu_mode", gpuMode},
+        {"gpgpu_model", ui->comboBox_GPGPUModel_A4k->currentText().toLower().trimmed()},
+        {"opencl_parallel_io", ui->checkBox_OpenCLParallelIO_A4k->isChecked()},
+        {"opencl_command_queues", ui->spinBox_OpenCLCommandQueues_A4k->value()},
+        {"acnet", ui->checkBox_ACNet_Anime4K->isChecked()}, {"hdn_mode", ui->checkBox_HDNMode_Anime4k->isChecked()},
+        {"preserve_alpha", alpha.toBool()}, {"passes", ui->spinBox_Passes_Anime4K->value()},
+        {"push_color_count", ui->spinBox_PushColorCount_Anime4K->value()},
+        {"push_color_strength", ui->doubleSpinBox_PushColorStrength_Anime4K->value()},
+        {"push_gradient_strength", ui->doubleSpinBox_PushGradientStrength_Anime4K->value()},
+        {"pre_processing_filters", ui->checkBox_EnablePreProcessing_Anime4k->isChecked() ? QJsonValue(pre) : QJsonValue(QJsonValue::Null)},
+        {"post_processing_filters", ui->checkBox_EnablePostProcessing_Anime4k->isChecked() ? QJsonValue(post) : QJsonValue(QJsonValue::Null)},
+        {"gpu", gpu}};
+    const QString scaled = staging.filePath(QStringLiteral("scaled.png"));
+    const int retries = int(qBound<qint64>(0, qint64(ui->spinBox_retry->value()) + ForceRetryCount - 1,
+                                          std::numeric_limits<int>::max()));
+    const int timeout = 120000;
+    const int wait = int(qMin<qint64>(std::numeric_limits<int>::max(),
+        qint64(timeout) * (qint64(retries) + 1) + qint64(retries) * 5000 + 5000));
+    bool stopped = false, cancelAccepted = false;
+    const QJsonObject response = backendClient->runCancellableImageRequest({
+        {"type", "process_anime4k_image"}, {"input_path", input}, {"output_path", scaled},
+        {"scale", scale}, {"denoise", denoise}, {"settings", settings},
+        {"timeout_ms", timeout}, {"retry_count", retries}}, wait, &stopped, &cancelAccepted);
+    const QJsonObject result = response.value("data").toObject();
+    if (!result.value("finished").toBool()) {
+        staging.setAutoRemove(false);
+        qWarning().noquote() << "[image2x] unconfirmed image job; staging retained:" << staging.path();
+    }
+    if (stopped) {
+        if (!cancelAccepted) qWarning() << "Image cancellation was not confirmed.";
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+        mutex_ThreadNumRunning.lock();
+        ThreadNumRunning--;
+        mutex_ThreadNumRunning.unlock();
+        return 0;
+    }
+    if (!response.value("ok").toBool() || !result.value("succeeded").toBool()) {
+        QString diagnostic = result.value("diagnostic").toString();
+        if (diagnostic.isEmpty()) diagnostic = result.value("message").toString();
+        Image_ProcessingFailed(rowNum, tr("Unable to scale the picture.") + " " + diagnostic);
+        return 0;
+    }
+    QString preparedInput = scaled;
+    if (custom) {
+        preparedInput = staging.filePath(QStringLiteral("resized.png"));
+        const QJsonObject resized = ImageRequest::run(backendClient, {
+            {"action", "resize"}, {"input_path", scaled}, {"output_path", preparedInput},
+            {"width", width}, {"height", height}, {"aspect", Image_AspectMode()}}, stop);
+        if (!resized.value("ok").toBool()) {
+            failed(tr("Unable to resize the scaled picture."));
+            return 0;
+        }
+    }
+    const QString dimensionsName = custom ? QString::number(width) + "x" + QString::number(height)
+                                          : QString::number(scale) + "x";
+    const QString denoiseName = !custom && denoise != -1 ? "_" + QString::number(denoise) + "n" : QString();
+    QString finalPath = names.value("directory").toString() + "/" + names.value("base_name").toString()
+        + "_waifu2x_" + dimensionsName + denoiseName + "_" + names.value("extension").toString() + ".png";
+    const QString label = resolution.status == ResolutionLookup::Status::Found
+        ? QString::number(width) + "x" + QString::number(height) : QString("%1x").arg(requestedScale);
+    const QJsonObject prepared = ImageRequest::run(backendClient, {
+        {"action", "prepare_output"}, {"original_path", original}, {"input_path", preparedInput},
+        {"output_path", finalPath}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"scale_label", label}, {"denoise", denoise != -1 ? QJsonValue(denoise) : QJsonValue(QJsonValue::Null)}}, stop);
+    if (!prepared.value("ok").toBool()) {
+        failed(tr("Unable to save the processed image."));
+        return 0;
+    }
+    preparedInput = prepared.value("data").toObject().value("input_path").toString();
+    finalPath = prepared.value("data").toObject().value("output_path").toString();
+    if (!ReProcess_MissingAlphaChannel && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
+        const auto alphaLost = ImageRequest::alphaLost(backendClient, original, preparedInput);
+        if (!alphaLost) {
+            staging.setAutoRemove(false);
+            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
+            return 0;
+        }
+        if (*alphaLost) {
+            emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
+            return Anime4k_Image(rowNum, true);
+        }
+    }
+    const QJsonObject published = ImageRequest::run(backendClient, {
+        {"action", "publish"}, {"input_path", preparedInput}, {"output_path", finalPath},
+        {"original_path", original}}, stop);
+    if (!published.value("ok").toBool()) {
+        failed(tr("Unable to safely save the result."));
+        return 0;
+    }
+    if (ui->checkBox_DelOriginal->isChecked() || ui->checkBox_ReplaceOriginalFile->isChecked()) {
+        const auto replacement = ReplaceOriginalFile(original, finalPath);
+        if (replacement == ReplacementResult::Failed) {
+            Image_ProcessingFailed(rowNum, tr("Unable to replace the original file."));
+            return 0;
+        }
+        bool deleted = replacement == ReplacementResult::Replaced;
+        if (replacement == ReplacementResult::NotRequested)
+            deleted = QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()
+                ? file_TrashOriginal(original, finalPath) : file_RemoveOriginal(original, finalPath);
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, deleted ? "Finished, original file deleted" : "Failed");
+    } else {
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished");
+    }
+    if (ui->checkBox_OutPath_isEnabled->isChecked()) MoveFileToOutputPath(finalPath, original);
+    emit Send_progressbar_Add();
+    mutex_ThreadNumRunning.lock();
+    ThreadNumRunning--;
+    mutex_ThreadNumRunning.unlock();
+    return 0;
+#else
     //============================= 读取设置 ================================
     int ScaleRatio = 0;
     int denoiseLevel = ui->spinBox_DenoiseLevel_image->value();//获取降噪等级
@@ -310,9 +516,10 @@ QImage QImage_Final(OutPutPath_Final);
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     //=======
     return 0;
+#endif
 }
 /*
-处理GIF
+ 处理GIF
 */
 int MainWindow::Anime4k_GIF(int rowNum)
 {

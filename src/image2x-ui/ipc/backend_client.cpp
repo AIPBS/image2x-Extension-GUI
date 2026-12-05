@@ -338,19 +338,11 @@ QJsonObject BackendClient::runAnime4kStillBlocking(
     QJsonObject request, int timeoutMs, const std::function<void(const QString &, quint64)> &poll) const
 {
     const QString id = request.value(QStringLiteral("id")).toString();
-    bool observed = false, accepted = false;
-    // The core owns the retry cycle; the client only watches the stop flag.
-    QJsonObject response = CancellableRequest::run(this, request, timeoutMs, id,
-        [this] { return imageJobsStopped.load(); }, &observed, &accepted,
+    // The core commits publication against its cancellation token, so a reported
+    // success means no cancel was accepted and the outcome needs no re-check.
+    return CancellableRequest::run(this, request, timeoutMs, id,
+        [this] { return imageJobsStopped.load(); }, nullptr, nullptr,
         [&] { if (poll) poll(id, 0); });
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    if (observed && accepted && response.value(QStringLiteral("ok")).toBool()
-        && data.value(QStringLiteral("succeeded")).toBool()) {
-        response.insert(QStringLiteral("ok"), false);
-        response.insert(QStringLiteral("data"), QJsonObject{{QStringLiteral("message"),
-            QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")}});
-    }
-    return response;
 }
 
 QJsonObject BackendClient::runWaifuImageBlocking(

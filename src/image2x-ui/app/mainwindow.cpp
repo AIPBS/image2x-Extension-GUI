@@ -2103,14 +2103,31 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
     }
     if (validateVideo)
     {
-        if (ui->checkBox_FrameInterpolationOnly_Video->isChecked()
-            || ui->groupBox_FrameInterpolation->isChecked())
+        const bool interpolationOnly = ui->checkBox_FrameInterpolationOnly_Video->isChecked();
+        if (ui->groupBox_FrameInterpolation->isChecked() || interpolationOnly)
         {
-            const QString message = tr("Video interpolation is not available in the Linux upscaling job.");
-            emit Send_TextBrowser_NewMessage(message);
-            QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
-            return false;
+            const QJsonObject settings = Video_InterpolationSettings();
+            const QString engine = settings.value("engine").toString();
+            const QString model = settings.value("model").toString();
+            const QString requestId = QStringLiteral("interpolation-runtime-preflight");
+            const QJsonObject runtime = backendClient->runRequestBlocking({
+                {"type", "interpolation_runtime"}, {"id", requestId},
+                {"engine", engine}, {"model", model}
+            }, 3000);
+            if (!backendClient->hasCapability("process_video_interpolation")
+                || runtime.value("id").toString() != requestId
+                || !runtime.value("ok").toBool()
+                || runtime.value("event").toString() != "interpolation_runtime")
+            {
+                QString message = tr("The Rust interpolation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
+                const QString diagnostic = runtime.value("data").toObject().value("message").toString();
+                if (!diagnostic.isEmpty()) message += "\n" + diagnostic;
+                emit Send_TextBrowser_NewMessage(message);
+                QMessageBox::warning(this, tr("Linux runtime missing"), message);
+                return false;
+            }
         }
+        if (!interpolationOnly) {
         const int selected = ui->comboBox_Engine_Video->currentIndex();
         QString engine, model;
         switch (selected)
@@ -2166,6 +2183,7 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
             emit Send_TextBrowser_NewMessage(message);
             QMessageBox::warning(this, tr("Linux runtime missing"), message);
             return false;
+        }
         }
     }
     if (Table_model_image->rowCount() == 0)

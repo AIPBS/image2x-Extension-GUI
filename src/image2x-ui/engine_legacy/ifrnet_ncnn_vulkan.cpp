@@ -155,7 +155,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     int MultiFPS_MAX = ui->spinBox_MultipleOfFPS_VFI->value();
 #ifdef PLATFORM_LINUX
     const FrameRequest::JobSettings frameSettings{
-        3, ui->comboBox_Model_VFI->currentText().trimmed(),
+        3, ui->comboBox_Model_IFRNet->currentText().trimmed(),
         QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)),
         MultiFPS_MAX, retryCount, ui->checkBox_ShowInterPro->isChecked()};
     const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
@@ -515,7 +515,7 @@ QString MainWindow::IFRNet_ReadConfig(bool isUhdInput,int)
     }
     //Model
 #ifdef PLATFORM_LINUX
-    VFI_Config.append("-m \""+ui->comboBox_Model_VFI->currentText().trimmed()+"\" ");
+    VFI_Config.append("-m \""+ui->comboBox_Model_IFRNet->currentText().trimmed()+"\" ");
 #else
     QString engine_folder = resolveEngineDirectory(Current_Path, "ifrnet-ncnn-vulkan");
     VFI_Config.append("-m \""+engine_folder+"/"+ui->comboBox_Model_VFI->currentText().trimmed()+"\" ");

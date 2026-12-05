@@ -97,6 +97,7 @@ SOURCES += \
     engine_legacy/realcugan_ncnn_vulkan.cpp \
     media/video_real_linux.cpp \
     media/video_waifu_srmd_linux.cpp \
+    media/video_interpolation_linux.cpp \
     engine_legacy/realesrgan_ncnn_vulkan.cpp \
     engine_legacy/realsr_ncnn_vulkan.cpp \
     engine_legacy/rife_v4_ncnn_vulkan.cpp \

@@ -82,7 +82,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
     }
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
-    const QJsonObject request{
+    QJsonObject request{
         {"type", "video_upscale"}, {"id", id}, {"source", source}, {"engine", engine}, {"model", model},
         {"scale", ui->doubleSpinBox_ScaleRatio_video->value()},
         {"custom_width", custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue()},
@@ -110,26 +110,32 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
         {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
         {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}};
+    if (ui->groupBox_FrameInterpolation->isChecked()) {
+        request.insert("interpolation", Video_InterpolationSettings());
+        request.insert("queue_row", rowNum);
+    }
     bool accepted = false;
     QString shownStage;
     int shownTotal = -1;
     bool showingProgress = false;
     bool progressWarning = false;
+    bool uhdReported = false;
+    const bool watchUhd = request.contains("interpolation");
     qint64 shownVideoSeconds = -1;
     qint64 shownVideoDuration = -1;
     const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
     const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, nullptr, &accepted,
         [this, id, source, showProgress, &shownStage, &shownTotal, &showingProgress, &progressWarning,
-         &shownVideoSeconds, &shownVideoDuration] {
-            if (!showProgress || waifu2x_STOP || QProcess_stop) return;
+         &shownVideoSeconds, &shownVideoDuration, &uhdReported, watchUhd] {
+            if ((!showProgress && (!watchUhd || uhdReported)) || waifu2x_STOP || QProcess_stop) return;
             const QString pollId = QStringLiteral("video-progress-") + id;
             const QJsonObject reply = backendClient->runRequestBlocking({
                 {"type", "video_job_progress"}, {"id", pollId}, {"target_id", id}}, 1000);
             if (waifu2x_STOP || QProcess_stop) return;
             if (reply.value("id").toString() != pollId || !reply.value("ok").toBool()
                 || reply.value("event").toString() != QStringLiteral("video_job_progress")) {
-                if (!progressWarning) {
+                if (showProgress && !progressWarning) {
                     emit Send_TextBrowser_NewMessage(tr("Live video progress is temporarily unavailable."));
                     progressWarning = true;
                 }
@@ -138,6 +144,11 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
             progressWarning = false;
             const QJsonObject data = reply.value("data").toObject();
             if (!data.value("active").toBool()) return;
+            if (!uhdReported && data.value("automatic_uhd").toBool()) {
+                emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
+                uhdReported = true;
+            }
+            if (!showProgress) return;
             const QString phase = data.value("stage").toString();
             const QString units = data.value("units").toString();
             const QJsonValue completedValue = data.value("completed");
@@ -178,6 +189,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
                 QString label;
                 if (phase == "extracting") label = tr("Extracting frames");
                 else if (phase == "scaling") label = tr("Scaling frames");
+                else if (phase == "interpolating") label = tr("Interpolating frames");
                 else if (phase == "segment_assembly") label = tr("Assembling segment");
                 else if (phase == "assembling") label = tr("Assembling video");
                 else if (phase == "audio") label = tr("Preparing audio");
@@ -185,7 +197,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
                 else if (phase == "identifying_source") label = tr("Preparing source");
                 else if (phase == "verifying_source") label = tr("Confirming source");
                 else label = tr("Preparing video");
-                if (phase == "scaling" && pass >= 0 && passes > 0)
+                if ((phase == "scaling" || phase == "interpolating") && pass >= 0 && passes > 0)
                     label += tr(" (pass %1 of %2)").arg(pass + 1).arg(passes);
                 if (attempt > 1) label += tr(" (attempt %1)").arg(attempt);
                 if (phase == "segment_assembly" && segment >= 0)
@@ -205,6 +217,8 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         });
     if (showingProgress) ReportCurrentFileStop();
     const QJsonObject data = response.value("data").toObject();
+    if (!uhdReported && data.value("automatic_uhd").toBool())
+        emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     const QString status = data.value("status").toString();
     const QString output = data.value("output_path").toString();
     const QString warning = data.value("warning").toString();

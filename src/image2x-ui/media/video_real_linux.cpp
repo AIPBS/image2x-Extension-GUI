@@ -102,7 +102,7 @@ int MainWindow::Video_RealNCNN(int row)
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
     const bool videoSettings = ui->groupBox_video_settings->isChecked();
-    const QJsonObject request{
+    QJsonObject request{
         {"type", "process_video_real"}, {"id", id}, {"input_path", source}, {"engine", engine},
         {"settings", settings}, {"requested_scale", ui->doubleSpinBox_ScaleRatio_video->value()},
         {"gpu_devices", multi ? QJsonValue(devices) : QJsonValue()},
@@ -131,24 +131,31 @@ int MainWindow::Video_RealNCNN(int row)
             {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
             {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}}}
     };
+    if (ui->groupBox_FrameInterpolation->isChecked()) {
+        request.insert("interpolation", Video_InterpolationSettings());
+        request.insert("queue_row", row);
+    }
     bool stopped = false, accepted = false;
     QString displayedStage;
     QString reportedStage;
     int displayedTotal = -1;
     bool showingProgress = false;
     bool progressWarning = false;
+    bool uhdReported = false;
+    const bool watchUhd = request.contains("interpolation");
+    const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
     const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &stopped, &accepted,
         [this, id, source, &displayedStage, &displayedTotal, &reportedStage,
-         &showingProgress, &progressWarning] {
-            if (!ui->checkBox_ShowInterPro->isChecked() || waifu2x_STOP || QProcess_stop) return;
+         &showingProgress, &progressWarning, &uhdReported, watchUhd, showProgress] {
+            if ((!showProgress && (!watchUhd || uhdReported)) || waifu2x_STOP || QProcess_stop) return;
             const QString pollId = QStringLiteral("video-progress-") + id;
             const QJsonObject poll = backendClient->runRequestBlocking({
                 {"type", "video_job_progress"}, {"id", pollId}, {"target_id", id}}, 1000);
             if (waifu2x_STOP || QProcess_stop) return;
             if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
                 || poll.value("event").toString() != QStringLiteral("video_job_progress")) {
-                if (!progressWarning) {
+                if (showProgress && !progressWarning) {
                     emit Send_TextBrowser_NewMessage(tr("Live video progress is temporarily unavailable."));
                     progressWarning = true;
                 }
@@ -157,6 +164,11 @@ int MainWindow::Video_RealNCNN(int row)
             progressWarning = false;
             const QJsonObject data = poll.value("data").toObject();
             if (!data.value("active").toBool()) return;
+            if (!uhdReported && data.value("automatic_uhd").toBool()) {
+                emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
+                uhdReported = true;
+            }
+            if (!showProgress) return;
             const QJsonValue completedValue = data.value("completed");
             const QJsonValue totalValue = data.value("total");
             if (!completedValue.isDouble() || !totalValue.isDouble()) return;
@@ -208,6 +220,8 @@ int MainWindow::Video_RealNCNN(int row)
         });
     if (showingProgress) ReportCurrentFileStop();
     const QJsonObject data = response.value("data").toObject();
+    if (!uhdReported && data.value("automatic_uhd").toBool())
+        emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     const QString audioWarning = data.value("audio_warning").toString();
     if (!audioWarning.isEmpty()) emit Send_TextBrowser_NewMessage(audioWarning);
     const QString assemblyWarning = data.value("warning").toString();

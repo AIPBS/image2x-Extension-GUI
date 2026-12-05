@@ -1217,7 +1217,7 @@ int MainWindow::Waifu2xMainThread()
 #endif
             std::optional<bool> segmentDecision = false;
 #ifdef PLATFORM_LINUX
-            if (!waifuSrmdVideo && !realVideo)
+            if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
 #endif
             {
                 segmentDecision = video_isNeedProcessBySegment(currentRowNumber);
@@ -1241,7 +1241,7 @@ int MainWindow::Waifu2xMainThread()
             bool isNeedRemoveFromCustResList = false;
             if(isDoubleVideoScaleRatio
 #ifdef PLATFORM_LINUX
-                && !waifuSrmdVideo && !realVideo
+                && VideoEngine != 99 && !waifuSrmdVideo && !realVideo
 #endif
                 )
             {
@@ -1271,7 +1271,11 @@ int MainWindow::Waifu2xMainThread()
             ThreadNumRunning=1;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
 #ifdef PLATFORM_LINUX
-            if (waifuSrmdVideo)
+            if (VideoEngine == 99)
+            {
+                Video_Interpolation(currentRowNumber);
+            }
+            else if (waifuSrmdVideo)
             {
                 if (ui->checkBox_ProcessVideoBySegment->isChecked())
                     Video_WaifuSrmd_Segmented(currentRowNumber, VideoEngine);

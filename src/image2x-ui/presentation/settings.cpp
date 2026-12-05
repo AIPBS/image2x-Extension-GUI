@@ -310,6 +310,9 @@ int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
     configIniWrite->setValue("/settings/checkBox_TTA_VFI", ui->checkBox_TTA_VFI->isChecked());
     configIniWrite->setValue("/settings/checkBox_UHD_VFI", ui->checkBox_UHD_VFI->isChecked());
     configIniWrite->setValue("/settings/comboBox_Model_VFI", ui->comboBox_Model_VFI->currentIndex());
+#ifdef PLATFORM_LINUX
+    configIniWrite->setValue("/settings/comboBox_Model_IFRNet", ui->comboBox_Model_IFRNet->currentIndex());
+#endif
     configIniWrite->setValue("/settings/comboBox_GPUID_VFI", ui->comboBox_GPUID_VFI->currentIndex());
     configIniWrite->setValue("/settings/Available_GPUID_FrameInterpolation", Available_GPUID_FrameInterpolation);
     configIniWrite->setValue("/settings/lineEdit_MultiGPU_IDs_VFI", ui->lineEdit_MultiGPU_IDs_VFI->text());
@@ -652,6 +655,14 @@ int MainWindow::Settings_Read_Apply()
     ui->checkBox_TTA_VFI->setChecked(Settings_Read_value("settings/checkBox_TTA_VFI").toBool());
     ui->checkBox_UHD_VFI->setChecked(Settings_Read_value("settings/checkBox_UHD_VFI").toBool());
     ui->comboBox_Model_VFI->setCurrentIndex(Settings_Read_value("settings/comboBox_Model_VFI").toInt());
+#ifdef PLATFORM_LINUX
+    const QVariant ifrnetModel = Settings_Read_value("settings/comboBox_Model_IFRNet");
+    if (ifrnetModel.isValid() && !ifrnetModel.isNull()) {
+        const int index = ifrnetModel.toInt();
+        if (index >= 0 && index < ui->comboBox_Model_IFRNet->count())
+            ui->comboBox_Model_IFRNet->setCurrentIndex(index);
+    }
+#endif
     Available_GPUID_FrameInterpolation = Settings_Read_value("settings/Available_GPUID_FrameInterpolation").toStringList();
     FrameInterpolation_DetectGPU_finished();
     ui->comboBox_GPUID_VFI->setCurrentIndex(Settings_Read_value("settings/comboBox_GPUID_VFI").toInt());

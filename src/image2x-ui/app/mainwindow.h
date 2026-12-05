@@ -245,6 +245,8 @@ public:
 #ifdef PLATFORM_LINUX
     int Video_WaifuSrmd_Whole(int rowNum, int engineIndex);
     int Video_WaifuSrmd_Segmented(int rowNum, int engineIndex);
+    int Video_Interpolation(int rowNum);
+    QJsonObject Video_InterpolationSettings() const;
 #endif
     QString Waifu2x_NCNN_Vulkan_ReadSettings();
     QString Waifu2x_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);

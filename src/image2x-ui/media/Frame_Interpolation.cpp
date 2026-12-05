@@ -1436,6 +1436,11 @@ void MainWindow::on_checkBox_isCompatible_DainNcnnVulkan_clicked()
 
 void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
 {
+#ifdef PLATFORM_LINUX
+    const bool ifrnet = ui->comboBox_Engine_VFI->currentIndex() == 3;
+    ui->comboBox_Model_VFI->setVisible(!ifrnet);
+    ui->comboBox_Model_IFRNet->setVisible(ifrnet);
+#endif
     if(Old_FrameInterpolation_Engine_Index!=ui->comboBox_Engine_VFI->currentIndex())
     {
         Available_GPUID_FrameInterpolation.clear();
@@ -1472,6 +1477,17 @@ void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
         ui->comboBox_Model_VFI->setEnabled(0);
         ui->spinBox_TileSize_VFI->setEnabled(1);
     }
+#ifdef PLATFORM_LINUX
+    if (ifrnet)
+    {
+        ui->checkBox_TTA_VFI->setEnabled(1);
+        ui->checkBox_UHD_VFI->setEnabled(1);
+        ui->comboBox_Model_IFRNet->setEnabled(1);
+        ui->spinBox_TileSize_VFI->setEnabled(0);
+        if ((MultipleOfFPS & (MultipleOfFPS - 1)) != 0)
+            ui->spinBox_MultipleOfFPS_VFI->setValue(2);
+    }
+#endif
     Old_FrameInterpolation_Engine_Index = ui->comboBox_Engine_VFI->currentIndex();
 }
 

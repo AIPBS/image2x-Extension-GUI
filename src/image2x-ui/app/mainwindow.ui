@@ -8526,6 +8526,19 @@ Only works when using [rife-ncnn-vulkan] engine.</string>
                      </item>
                     </widget>
                    </item>
+                   <item>
+                    <widget class="QComboBox" name="comboBox_Model_IFRNet">
+                     <property name="visible"><bool>false</bool></property>
+                     <property name="toolTip"><string>Choose the IFRNet model.</string></property>
+                     <property name="currentIndex"><number>1</number></property>
+                     <item><property name="text"><string notr="true">IFRNet_GoPro</string></property></item>
+                     <item><property name="text"><string notr="true">IFRNet_Vimeo90K</string></property></item>
+                     <item><property name="text"><string notr="true">IFRNet_S_GoPro</string></property></item>
+                     <item><property name="text"><string notr="true">IFRNet_S_Vimeo90K</string></property></item>
+                     <item><property name="text"><string notr="true">IFRNet_L_GoPro</string></property></item>
+                     <item><property name="text"><string notr="true">IFRNet_L_Vimeo90K</string></property></item>
+                    </widget>
+                   </item>
                   </layout>
                  </item>
                  <item>

@@ -5,149 +5,58 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-mod animation;
-mod animation_engine;
-mod animation_flow;
-mod animation_parallel;
-mod anime4k_image;
-mod anime4k_still_job;
-mod apng_codec;
-mod apng_job;
-mod apng_metadata;
-mod apng_progress;
-mod boot_identity;
-mod caffe_frames;
-mod compatibility_classic;
-mod compatibility_image;
-mod compatibility_localized;
-mod compatibility_plan;
-mod compatibility_policy;
-mod compatibility_result;
-mod compatibility_suite;
-mod compatibility_windows;
-pub mod component_install;
-mod converter_image;
-mod current_progress;
-mod directory_swap;
-mod discovery_cancel;
-mod engine_gpu_detection;
-mod engine_probe;
-mod file_delete;
-mod file_discovery;
-mod file_movement;
-mod file_naming;
-mod file_outcome;
-mod file_replace;
-mod file_service;
-pub mod finish_action;
-pub mod finish_gate;
-pub mod finish_guard;
-mod finish_legacy;
-mod finish_recovery;
-mod finish_seccomp;
-mod finish_transaction;
-mod finish_unix;
-mod frame_cancel;
-pub mod frame_job;
-pub mod frame_plan;
-mod frame_process;
-mod frame_progress;
-mod frame_transfer;
-mod frame_workflow;
-mod gif_engine;
-mod gif_job;
-mod gif_media;
-mod gif_policy;
-mod gif_progress;
-mod gpu_support;
-mod image_media;
-mod image_media_request;
-mod image_publish;
-mod image_rename;
-mod image_still;
-mod install_caffe;
-mod install_nonfree;
-mod install_public;
-mod install_source;
-mod installer_manifest;
-mod installer_support;
-pub mod manifest;
-mod network_service;
-pub mod process;
-mod progress_watch;
-pub mod protocol;
-mod qt_ini;
-mod queue;
-pub mod queue_progress;
-pub mod queue_slots;
-mod real_image_job;
-mod realcugan_plan;
-mod realesrgan_plan;
-mod realesrgan_still_job;
-mod realsr_plan;
-mod resolution;
-pub mod resolution_state;
+mod compat;
+mod engines;
+mod files;
+mod image;
+mod install;
+mod ipc;
+mod media;
+mod platform;
 pub mod runtime;
-pub mod runtime_paths;
-pub mod settings_policy;
-mod settings_store;
-mod srmd_gpu;
-mod srmd_job;
-mod srmd_plan;
-mod srmd_retry;
-mod srmd_workspace;
-mod ui_progress;
-mod utility_probe;
-mod video_alternate_cache;
-mod video_assembly;
-mod video_audio;
-mod video_cache_cleanup;
-mod video_cache_identity;
-mod video_clips;
-mod video_interpolation_job;
-mod video_job_progress;
-mod video_media;
-mod video_orchestration;
-mod video_policy;
-mod video_prepare;
-mod video_prepare_legacy;
-mod video_prepare_media;
-mod video_prepare_recovery;
-mod video_progress;
-mod video_real_cleanup;
-mod video_real_clip;
-mod video_real_copy;
-mod video_real_evidence;
-mod video_real_identity;
-mod video_real_job;
-mod video_real_legacy;
-mod video_real_reserve;
-mod video_real_segment;
-mod video_recovery;
-mod video_scale;
-mod video_segment_config;
-mod video_segment_evidence;
-mod video_segment_scale;
-mod video_source_digest;
-mod video_upscale_job;
-mod video_upscale_segment;
-mod video_workflow;
-mod waifu2x_gpu;
-mod waifu2x_image;
-mod waifu2x_job;
-mod waifu2x_plan;
-mod waifu2x_retry;
-#[cfg(windows)]
-mod windows_job;
+mod state;
+
+pub use engines::{frame_job, frame_plan};
+pub use install::component_install;
+pub use ipc::protocol;
+pub use runtime::{manifest, process, runtime_paths};
+pub use state::{
+    finish_action, finish_gate, finish_guard, queue_progress, queue_slots, resolution_state,
+    settings_policy,
+};
+
+use compat::{
+    compatibility_plan, compatibility_policy, compatibility_suite, engine_probe, utility_probe,
+};
+use engines::{
+    anime4k_image, anime4k_still_job, real_image_job, realcugan_plan, realesrgan_plan,
+    realesrgan_still_job, realsr_plan, srmd_gpu, srmd_job, srmd_plan, srmd_retry, waifu2x_gpu,
+    waifu2x_image, waifu2x_plan, waifu2x_retry,
+};
+use files::{file_discovery, file_outcome};
+use image::{image_media, resolution};
+use install::network_service;
+use ipc::{discovery_cancel, frame_cancel};
+use media::{
+    animation, apng_job, apng_progress, gif_job, gif_progress, video_assembly,
+    video_interpolation_job, video_job_progress, video_media, video_orchestration, video_policy,
+    video_prepare, video_progress, video_real_job, video_upscale_job, video_workflow,
+};
+use runtime::engine_gpu_detection;
+use runtime::gpu_support;
+use state::{
+    current_progress, finish_legacy, finish_transaction, progress_watch, queue, settings_store,
+    ui_progress,
+};
 
 use std::path::Path;
 
 use serde_json::Value;
 use thiserror::Error;
 
-use manifest::{model_records, ModelRecord};
-use process::{run_command, run_engine_test, run_image_job_cancellable, ProcessResult};
-use protocol::{ImageJobStage, Request, Response};
+use ipc::protocol::{ImageJobStage, Request, Response};
+use runtime::manifest::{model_records, ModelRecord};
+use runtime::process::{run_command, run_engine_test, run_image_job_cancellable, ProcessResult};
 use runtime::{runtime_records, RuntimeRecord};
 
 /// Cancel pending finish work when the owning UI's lifetime pipe closes.

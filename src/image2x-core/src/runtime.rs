@@ -5,6 +5,12 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+pub(crate) mod engine_gpu_detection;
+pub(crate) mod gpu_support;
+pub mod manifest;
+pub mod process;
+pub mod runtime_paths;
+
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;

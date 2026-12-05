@@ -79,8 +79,6 @@ SOURCES += \
     widgets/textBrowser.cpp \
     widgets/topsupporterslist.cpp \
     engine_legacy/Anime4K.cpp \
-    engine_legacy/cain_ncnn_vulkan.cpp \
-    engine_legacy/dain_ncnn_vulkan.cpp \
     engine_legacy/ifrnet_ncnn_vulkan.cpp \
     engine_legacy/nvidia_maxine.cpp \
     engine_legacy/realcugan_ncnn_vulkan.cpp \
@@ -89,7 +87,6 @@ SOURCES += \
     media/video_interpolation_linux.cpp \
     engine_legacy/realesrgan_ncnn_vulkan.cpp \
     engine_legacy/realsr_ncnn_vulkan.cpp \
-    engine_legacy/rife_v4_ncnn_vulkan.cpp \
     engine_legacy/rtx_superres.cpp \
     engine_legacy/srmd-cuda.cpp \
     engine_legacy/srmd_ncnn_vulkan.cpp \

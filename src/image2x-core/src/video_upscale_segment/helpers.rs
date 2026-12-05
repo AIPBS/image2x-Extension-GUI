@@ -25,6 +25,73 @@ pub(super) fn copy_new(source: &Path, output: &Path) -> Result<(), String> {
 }
 
 impl Adapter<'_> {
+    pub(super) fn prepare(&self, segment: &Segment) -> Result<Value, String> {
+        let workspace = self.cache.join(format!("segment-{}-{}", segment.start, segment.duration));
+        let c = &self.job.conversion;
+        let prepared = crate::video_prepare::run_scoped_with_source(&crate::video_prepare::Request {
+            input_path: self.media_source.to_owned(), segment_enabled: true,
+            segment_duration: self.job.segment_duration.ok_or("missing segment duration")? as i32,
+            timeout_ms: self.job.timeout_ms, settings: None, progress: false,
+            media: Some(crate::video_prepare_media::MediaSettings {
+                workspace: path(&workspace)?, cache_key: self.source_identity.to_owned(),
+                conversion: crate::video_prepare_media::Conversion {
+                    enabled: c.enabled, ignore_frame_rate_mode: c.ignore_frame_rate_mode,
+                    video_copy: c.video_copy, audio_copy: c.audio_copy,
+                    video_bitrate_kbps: c.video_bitrate_kbps, audio_bitrate_kbps: c.audio_bitrate_kbps,
+                    extra_options: c.extra_options.clone(),
+                },
+                start_seconds: Some(u32::try_from(segment.start).map_err(|_| "invalid segment start")?),
+                duration_seconds: Some(u32::try_from(segment.duration).map_err(|_| "invalid segment duration")?),
+            }),
+        }, Path::new(&self.job.source), self.source_digest.is_some(), self.deadline, self.cancel, self.progress)?;
+        if prepared["cache_reuse"].as_bool() != Some(self.source_digest.is_some()) {
+            return Err("video segment preparation cache policy was not confirmed".into());
+        }
+        Ok(prepared)
+    }
+
+    fn interpolate(&self, input: &Path) -> Result<crate::frame_workflow::Output, String> {
+        let settings = self.job.interpolation.as_ref().ok_or("interpolation settings unavailable")?;
+        let workspace = reserve_dir(self.work, "segment-interpolation")?;
+        crate::frame_workflow::run(self.application, settings, input, &workspace, self.deadline, self.cancel, self.progress, self.interpolation_state)
+            .map_err(|error| match error {
+                crate::frame_workflow::Error::Engine(message) | crate::frame_workflow::Error::Fatal(message) => message,
+            })
+    }
+
+    pub(super) fn interpolate_before(&mut self, input: &Path) -> Result<PathBuf, String> {
+        if self.job.interpolation.as_ref().is_some_and(|s| !s.after_scale) {
+            let output = self.interpolate(input)?;
+            self.interpolation_digits = Some(output.digits);
+            Ok(output.frames)
+        } else { Ok(input.to_path_buf()) }
+    }
+
+    pub(super) fn interpolate_for_clip(&self, frames: &Path) -> Result<(PathBuf, u32), String> {
+        if let Some(settings) = &self.job.interpolation {
+            if settings.after_scale {
+                let output = self.interpolate(frames)?;
+                return Ok((output.frames, output.digits));
+            }
+            if let Some(digits) = self.interpolation_digits {
+                return Ok((frames.to_path_buf(), digits));
+            }
+            let entry = fs::read_dir(frames).map_err(|e| format!("video frames: {e}"))?
+                .next().ok_or("video frames are empty")?.map_err(|e| format!("video frame: {e}"))?;
+            let name = entry.file_name();
+            let stem = Path::new(&name).file_stem().and_then(|s| s.to_str()).ok_or("invalid video frame name")?;
+            return Ok((frames.to_path_buf(), u32::try_from(stem.len()).map_err(|_| "video frame digits overflow")?));
+        }
+        Ok((frames.to_path_buf(), self.digits))
+    }
+
+    pub(super) fn output_fps(&self) -> Result<String, String> {
+        match &self.job.interpolation {
+            Some(settings) => crate::video_upscale_job::interpolated_fps(&self.fps, settings.fps_multiple),
+            None => Ok(self.fps.clone()),
+        }
+    }
+
     pub(super) fn final_options(&self, clips: &[PathBuf]) -> Result<Vec<String>, String> {
         let bitrate = if self.job.bitrate_kbps > 0 {
             Some(format!("{}k", self.job.bitrate_kbps))
@@ -111,7 +178,7 @@ impl Adapter<'_> {
         let policy = crate::video_policy::run(&crate::video_policy::VideoPolicy::Output {
             width: i32::try_from(image.info().width).map_err(|_| "video width is too large")?,
             height: i32::try_from(image.info().height).map_err(|_| "video height is too large")?,
-            fps: self.fps.clone(), interpolation_multiple: None, bitrate_kbps: self.job.bitrate_kbps,
+            fps: self.fps.clone(), interpolation_multiple: self.job.interpolation.as_ref().map(|s| s.fps_multiple), bitrate_kbps: self.job.bitrate_kbps,
             custom_resolution: self.custom.is_some(),
             custom_width: policy_size.map(|v| i32::try_from(v.0).map_err(|_| "video width is too large")).transpose()?.unwrap_or(0),
             custom_height: policy_size.map(|v| i32::try_from(v.1).map_err(|_| "video height is too large")).transpose()?.unwrap_or(0),

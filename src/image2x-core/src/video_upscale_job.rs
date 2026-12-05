@@ -1,22 +1,20 @@
 //! Whole-video Waifu2x and SRMD processing under one cancellation identity.
-
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-
 use crate::frame_cancel::Cancellation;
+mod helpers;
+pub(crate) use helpers::{cache_settings, interpolated_fps};
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Gpu {
     pub id: String,
     pub tile: u32,
 }
-
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Request {
     pub source: String,
@@ -51,13 +49,15 @@ pub struct Request {
     pub overwrite: bool,
     #[serde(default)]
     pub segment_duration: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<crate::frame_workflow::Settings>,
+    #[serde(default, skip_serializing)]
+    pub queue_row: Option<usize>,
 }
-
 pub(crate) struct Workspace {
     pub(crate) path: PathBuf,
     pub(crate) retain: Cell<bool>,
 }
-
 impl Workspace {
     fn cleanup(&self) -> Result<(), String> {
         // The workspace was reserved exclusively and its children have finished.
@@ -66,18 +66,15 @@ impl Workspace {
             .map_err(|e| format!("video workspace retained at {}: {e}", self.path.display()))
     }
 }
-
 impl Drop for Workspace {
     fn drop(&mut self) {
         // Every child has been reaped before cleanup; an uncertain child retains the tree.
         if !self.retain.get() { let _ = fs::remove_dir_all(&self.path); }
     }
 }
-
 pub(crate) fn path(path: &Path) -> Result<String, String> {
     path.to_str().map(str::to_owned).ok_or_else(|| "video path is not UTF-8".into())
 }
-
 pub(crate) fn dimension(value: &Value, name: &str) -> Result<u32, String> {
     value[name].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0)
         .ok_or_else(|| format!("video {name} is unavailable"))
@@ -157,17 +154,20 @@ fn complete(outcome: Result<Value, String>, cache: &Path, work: &Workspace,
         }
     }
 }
-
 /// Keep registration alive from probing through atomic publication and disposition.
 pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, String> {
     if !matches!(job.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan")
         || !job.scale.is_finite() || job.scale <= 0.0 || job.threads == 0 || job.timeout_ms == 0 {
         return Err("invalid video upscaling settings".into());
     }
+    if job.interpolation.as_ref().is_some_and(|settings| settings.fps_multiple == 0) {
+        return Err("invalid interpolation frame rate multiplier".into());
+    }
     let deadline = Instant::now().checked_add(Duration::from_millis(job.timeout_ms))
         .ok_or("video timeout is too large")?;
     let cancel = Cancellation::register(id)?;
     let progress = crate::video_job_progress::Lease::register(id)?;
+    let interpolation_state = helpers::interpolation_state(job.queue_row)?;
     progress.stage("identifying_source")?;
     let work = Workspace { path: crate::gif_media::workspace()?, retain: Cell::new(false) };
     let source = fs::canonicalize(&job.source).map_err(|e| format!("video source: {e}"))?;
@@ -184,15 +184,16 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
     if let (Some(before), Some(after)) = (&digest_before, &source_digest) {
         if before != after { return Err("video source changed while it was being copied".into()); }
     }
+    let cache_settings = cache_settings(job)?;
     let mut source_identity = if source_digest.is_some() {
-        json!({"schema":"video-content-v1", "source_sha256": source_digest.clone(), "settings": job}).to_string()
+        json!({"schema":"video-content-v1", "source_sha256": source_digest.clone(), "settings": cache_settings}).to_string()
     } else {
-        json!({"schema":"video-fresh-v1", "request_id": id, "settings": job}).to_string()
+        json!({"schema":"video-fresh-v1", "request_id": id, "settings": cache_settings}).to_string()
     };
     let cache = crate::video_cache_identity::cache_path(&job.source, &source_identity, source_digest.is_some())?;
     if source_digest.is_none() {
         source_identity = json!({"schema":"video-fresh-v1", "request_id": id,
-            "fresh_cache": path(&cache)?, "settings": job}).to_string();
+            "fresh_cache": path(&cache)?, "settings": cache_settings}).to_string();
     }
     let media_source = path(&snapshot)?;
     let segment_duration = job.segment_duration.map(|v| i32::try_from(v).map_err(|_| "video segment duration is too large"))
@@ -261,11 +262,30 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
     if preparation["segmented"].as_bool().unwrap_or(false) {
         let result = crate::video_upscale_segment::run(application, id, job, &preparation, &cache,
             &work.path, width, height, requested, custom, deadline, &cancel, &progress,
-            source_digest.as_deref(), &source_identity, &media_source, &snapshot);
-        return complete(result, &cache, &work, &cache_lease, job.keep_cache, source_digest.is_none());
+            source_digest.as_deref(), &source_identity, &media_source, &snapshot, &interpolation_state);
+        let mut outcome = complete(result, &cache, &work, &cache_lease, job.keep_cache, source_digest.is_none())?;
+        if progress.automatic_uhd()? { outcome["automatic_uhd"] = json!(true); }
+        return Ok(outcome);
     }
     let result = (|| -> Result<Value, String> {
-        let frames = stage_frames(&prepared_frames, &work.path, &cancel)?;
+        let mut frames = stage_frames(&prepared_frames, &work.path, &cancel)?;
+        let mut frame_count = count;
+        let mut output_digits = digits;
+        let mut interpolated = false;
+        let mut interpolation_warning = None;
+        if let Some(settings) = job.interpolation.as_ref().filter(|s| !s.after_scale) {
+            fs::create_dir(work.path.join("interpolation-before")).map_err(|e| format!("reserve interpolation workspace: {e}"))?;
+            match crate::frame_workflow::run(application, settings, &frames, &work.path.join("interpolation-before"), deadline, &cancel, &progress, &interpolation_state) {
+                Ok(output) => {
+                    frames = output.frames;
+                    frame_count = output.frame_count as usize;
+                    output_digits = output.digits;
+                    interpolated = true;
+                }
+                Err(crate::frame_workflow::Error::Engine(error)) if !cancel.is_cancelled() && Instant::now() < deadline => interpolation_warning = Some(error),
+                Err(crate::frame_workflow::Error::Engine(error) | crate::frame_workflow::Error::Fatal(error)) => return Err(error),
+            }
+        }
         let devices: Vec<_> = job.devices.iter().map(|gpu| crate::video_scale::VideoGpu {
             id: gpu.id.clone(), tile: gpu.tile,
         }).collect();
@@ -276,7 +296,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
         };
         let plan = crate::video_scale::EngineRequest {
             id: id.into(), engine: job.engine.clone(), input: frames, workspace: work.path.clone(),
-            expected_frames: count, scale: requested, denoise: job.denoise, model: job.model.clone(),
+            expected_frames: frame_count, scale: requested, denoise: job.denoise, model: job.model.clone(),
             tta: job.tta, always_use_2x: false, threads: Some(threads),
             retry_count: job.retry_count, force_retry_count: 0,
         };
@@ -290,7 +310,23 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
                 }
             },
             &mut |pass, passes, attempt, _, output, complete|
-                progress.scale_pass(pass, passes, attempt, output, count as u64, complete))?;
+                progress.scale_pass(pass, passes, attempt, output, frame_count as u64, complete))?;
+        let mut output_frames = scaled.frames.clone();
+        if let Some(settings) = job.interpolation.as_ref().filter(|s| s.after_scale) {
+            fs::create_dir(work.path.join("interpolation-after")).map_err(|e| format!("reserve interpolation workspace: {e}"))?;
+            match crate::frame_workflow::run(application, settings, &output_frames, &work.path.join("interpolation-after"), deadline, &cancel, &progress, &interpolation_state) {
+                Ok(output) => {
+                    output_frames = output.frames;
+                    output_digits = output.digits;
+                    interpolated = true;
+                }
+                Err(crate::frame_workflow::Error::Engine(error)) if !cancel.is_cancelled() && Instant::now() < deadline => interpolation_warning = Some(error),
+                Err(crate::frame_workflow::Error::Engine(error) | crate::frame_workflow::Error::Fatal(error)) => return Err(error),
+            }
+        }
+        let output_fps = if interpolated {
+            interpolated_fps(&fps, job.interpolation.as_ref().ok_or("interpolation settings unavailable")?.fps_multiple)?
+        } else { fps.clone() };
         let frame_file = fs::read_dir(&scaled.frames).map_err(|e| format!("scaled video frames: {e}"))?
             .next().ok_or("scaled video frames are empty")?.map_err(|e| e.to_string())?.path();
         let frame = png::Decoder::new(std::io::BufReader::new(fs::File::open(frame_file).map_err(|e| e.to_string())?))
@@ -306,7 +342,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
         let policy = crate::video_policy::run(&crate::video_policy::VideoPolicy::Output {
             width: i32::try_from(frame.info().width).map_err(|_| "video width is too large")?,
             height: i32::try_from(frame.info().height).map_err(|_| "video height is too large")?,
-            fps: fps.clone(), interpolation_multiple: None, bitrate_kbps: job.bitrate_kbps,
+            fps: fps.clone(), interpolation_multiple: job.interpolation.as_ref().map(|s| s.fps_multiple), bitrate_kbps: job.bitrate_kbps,
             custom_resolution: custom.is_some(),
             custom_width: policy_size.map(|size| i32::try_from(size.0).map_err(|_| "video width is too large")).transpose()?.unwrap_or(0),
             custom_height: policy_size.map(|size| i32::try_from(size.1).map_err(|_| "video height is too large")).transpose()?.unwrap_or(0),
@@ -325,7 +361,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
         let assembly = crate::video_assembly::Assembly {
             source: job.source.clone(), source_snapshot: Some(path(&snapshot)?), dimensions: label, denoise: Some(job.denoise),
             input: crate::video_assembly::Input::Frames {
-                frame_directory: path(&scaled.frames)?, fps, digits,
+                frame_directory: path(&output_frames)?, fps: output_fps, digits: output_digits,
             },
             audio_path: audio, denoise_level: job.denoise_level, options, timeout_ms: job.timeout_ms,
             keep_cache: job.keep_cache, delete_original: job.delete_original,
@@ -339,6 +375,11 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
         }
         progress.stage("assembling")?;
         let mut outcome = crate::video_assembly::run_scoped(id, &assembly, deadline, &cancel)?;
+        if let Some(warning) = interpolation_warning {
+            let existing = outcome["warning"].as_str().unwrap_or("").to_owned();
+            outcome["warning"] = json!(if existing.is_empty() { format!("Interpolation failed: {warning}") }
+                else { format!("Interpolation failed: {warning}\n{existing}") });
+        }
         if let Some(warning) = prepared["audio_warning"].as_str().filter(|value| !value.is_empty()) {
             let existing = outcome["warning"].as_str().unwrap_or("").to_owned();
             outcome["warning"] = json!(if existing.is_empty() {
@@ -353,5 +394,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
         let warning = prepared["audio_warning"].as_str().filter(|value| !value.is_empty());
         warning.map_or(error.clone(), |warning| format!("{error}; {warning}"))
     });
-    complete(result, &cache, &work, &cache_lease, job.keep_cache, source_digest.is_none())
+    let mut outcome = complete(result, &cache, &work, &cache_lease, job.keep_cache, source_digest.is_none())?;
+    if progress.automatic_uhd()? { outcome["automatic_uhd"] = json!(true); }
+    Ok(outcome)
 }

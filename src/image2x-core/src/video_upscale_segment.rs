@@ -13,6 +13,8 @@ mod helpers;
 use self::helpers::{copy_new, reserve_dir};
 
 struct Adapter<'a> {
+    application: &'a Path,
+    interpolation_state: &'a std::sync::atomic::AtomicBool,
     job: &'a Request,
     id: &'a str,
     cache: &'a Path,
@@ -22,6 +24,7 @@ struct Adapter<'a> {
     cancel: &'a Cancellation,
     fps: String,
     digits: u32,
+    interpolation_digits: Option<u32>,
     audio: Option<String>,
     audio_warning: String,
     width: u32,
@@ -44,32 +47,6 @@ struct Adapter<'a> {
 }
 
 impl Adapter<'_> {
-    fn prepare(&self, segment: &Segment) -> Result<Value, String> {
-        let workspace = self.cache.join(format!("segment-{}-{}", segment.start, segment.duration));
-        let c = &self.job.conversion;
-        let prepared = crate::video_prepare::run_scoped_with_source(&crate::video_prepare::Request {
-            input_path: self.media_source.to_owned(), segment_enabled: true,
-            segment_duration: self.job.segment_duration.ok_or("missing segment duration")? as i32,
-            timeout_ms: self.job.timeout_ms, settings: None, progress: false,
-            media: Some(crate::video_prepare_media::MediaSettings {
-                workspace: path(&workspace)?,
-                cache_key: self.source_identity.to_owned(),
-                conversion: crate::video_prepare_media::Conversion {
-                    enabled: c.enabled, ignore_frame_rate_mode: c.ignore_frame_rate_mode,
-                    video_copy: c.video_copy, audio_copy: c.audio_copy,
-                    video_bitrate_kbps: c.video_bitrate_kbps, audio_bitrate_kbps: c.audio_bitrate_kbps,
-                    extra_options: c.extra_options.clone(),
-                },
-                start_seconds: Some(u32::try_from(segment.start).map_err(|_| "invalid segment start")?),
-                duration_seconds: Some(u32::try_from(segment.duration).map_err(|_| "invalid segment duration")?),
-            }),
-        }, Path::new(&self.job.source), self.source_digest.is_some(), self.deadline, self.cancel, self.progress)?;
-        if prepared["cache_reuse"].as_bool() != Some(self.source_digest.is_some()) {
-            return Err("video segment preparation cache policy was not confirmed".into());
-        }
-        Ok(prepared)
-    }
-
     fn engine(&mut self, input: &Path, scaled: Option<&Path>, names: &[OsString])
         -> Result<crate::video_scale::EngineRequest, String> {
         let root = reserve_dir(self.work, "segment-engine")?;
@@ -134,7 +111,7 @@ impl Stages for Adapter<'_> {
             .duration_since(std::time::UNIX_EPOCH).map_err(|e| format!("video source timestamp: {e}"))?.as_nanos();
         Ok(json!({"source": path(&source)?, "source_sha256": self.source_digest,
             "size": metadata.len(), "modified_ns": modified.to_string(),
-            "source_identity": self.source_identity, "settings": self.job}).to_string())
+            "source_identity": self.source_identity, "settings": crate::video_upscale_job::cache_settings(self.job)?}).to_string())
     }
 
     fn independent_cache(&mut self, original: &Path, checkpoint: &Path) -> Result<(), String> {
@@ -161,6 +138,7 @@ impl Stages for Adapter<'_> {
         let prepared = self.prepare(segment)?;
         self.record_warning(&prepared);
         let frames = PathBuf::from(prepared["prepared"]["frame_directory"].as_str().ok_or("video frames unavailable")?);
+        let frames = self.interpolate_before(&frames)?;
         self.preserve(output)?;
         fs::create_dir(output).map_err(|e| format!("reserve segment frames: {e}"))?;
         self.created.insert(output.to_path_buf());
@@ -190,6 +168,7 @@ impl Stages for Adapter<'_> {
         let prepared = self.prepare(segment)?;
         self.record_warning(&prepared);
         let input = PathBuf::from(prepared["prepared"]["frame_directory"].as_str().ok_or("video frames unavailable")?);
+        let input = self.interpolate_before(&input)?;
         let mut names = fs::read_dir(&input).map_err(|e| format!("video frames: {e}"))?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<Result<Vec<_>, _>>().map_err(|e| format!("video frames: {e}"))?;
@@ -226,6 +205,9 @@ impl Stages for Adapter<'_> {
     }
 
     fn assemble_clip(&mut self, segment: &Segment, frames: &Path, clip: &Path) -> Result<(), String> {
+        let (frames, digits) = self.interpolate_for_clip(frames)?;
+        self.interpolation_digits = None;
+        let frames = frames.as_path();
         let options = self.options(frames)?;
         let start = u32::try_from(segment.start).map_err(|_| "invalid segment start")?;
         let duration = u32::try_from(segment.duration).map_err(|_| "invalid segment duration")?;
@@ -235,7 +217,7 @@ impl Stages for Adapter<'_> {
         let staging = staging_dir.join("clip.mp4");
         crate::video_media::run_scoped(&crate::video_media::VideoMediaRequest::AssembleFrames {
             frame_directory: path(frames)?, output_path: path(&staging)?, audio_path: None,
-            denoise_level: None, fps: self.fps.clone(), digits: self.digits, options,
+            denoise_level: None, fps: self.output_fps()?, digits, options,
             timeout_ms: self.job.timeout_ms,
         }, self.deadline, self.cancel).map_err(|error|
             format!("{error}; video clip staging retained at {}", staging_dir.display()))?;
@@ -276,9 +258,10 @@ pub(crate) fn run(
     width: u32, height: u32, requested: u32, custom: Option<(u32, u32)>,
     deadline: Instant, cancel: &Cancellation, progress: &crate::video_job_progress::Lease,
     source_digest: Option<&str>, source_identity: &str, media_source: &str, snapshot: &Path,
+    interpolation_state: &std::sync::atomic::AtomicBool,
 ) -> Result<Value, String> {
     let root = cache.join("segments");
-    let identity = serde_json::to_string(job).map_err(|e| format!("video settings: {e}"))?;
+    let identity = crate::video_upscale_job::cache_settings(job)?.to_string();
     match fs::create_dir(&root) {
         Ok(()) => {
             use std::io::Write;
@@ -339,14 +322,15 @@ pub(crate) fn run(
         custom_height: custom.map(|v| i32::try_from(v.1).map_err(|_| "video height too large")).transpose()?.unwrap_or(0),
         custom_width: custom.map(|v| i32::try_from(v.0).map_err(|_| "video width too large")).transpose()?.unwrap_or(0),
         engine: job.engine.clone(), segmented: true, clips_path: path(&clips)?,
-        clips_name: "clips".into(), interpolation: false, fps_multiple: 0,
+        clips_name: "clips".into(), interpolation: job.interpolation.is_some(),
+        fps_multiple: job.interpolation.as_ref().map(|s| i32::try_from(s.fps_multiple).map_err(|_| "interpolation multiplier is too large")).transpose()?.unwrap_or(0),
     };
     let prepared = &preparation["prepared"];
     let mut stages = Adapter {
-        job, id, cache, root, work, deadline, cancel,
+        application, interpolation_state, job, id, cache, root, work, deadline, cancel,
         fps: prepared["fps"].as_str().ok_or("video frame rate unavailable")?.to_owned(),
         digits: prepared["digits"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or("video frame digits unavailable")?,
-        audio: prepared["audio_path"].as_str().map(str::to_owned),
+        interpolation_digits: None, audio: prepared["audio_path"].as_str().map(str::to_owned),
         audio_warning: prepared["audio_warning"].as_str().unwrap_or("").to_owned(),
         width, height, requested, custom, progress,
         video_duration: u32::try_from(duration).map_err(|_| "invalid video duration")?,

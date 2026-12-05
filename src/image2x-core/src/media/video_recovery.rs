@@ -7,7 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::ipc::frame_cancel::Cancellation;
-use crate::media::video_scale::{self, Device, EngineRequest, EngineResult};
+use crate::media::video_scale::{self, Device, EngineRequest, EngineResult, Progress};
+
+/// The caller-owned application, deadline and cancellation scope of one recovery.
+pub(crate) struct Scope<'a> {
+    pub application: &'a Path,
+    pub deadline: Instant,
+    pub cancellation: &'a Cancellation,
+}
 
 fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
     let scale = i32::try_from(request.scale).map_err(|_| "video scale is too large")?;
@@ -158,15 +165,16 @@ fn one_pass(
 /// The input is a private copy of the uniquely owned and segment-matched cache.
 /// Children and their pipe readers finish before the caller may clean this tree.
 pub(crate) fn reconstruct(
-    application: &Path,
+    scope: &Scope<'_>,
     request: &EngineRequest,
     names: &[OsString],
     source_size: (u32, u32),
-    deadline: Instant,
-    cancellation: &Cancellation,
     select: &mut dyn FnMut(usize) -> Result<Device, String>,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: Progress<'_>,
 ) -> Result<EngineResult, String> {
+    let application = scope.application;
+    let deadline = scope.deadline;
+    let cancellation = scope.cancellation;
     if source_size.0 == 0 || source_size.1 == 0 {
         return Err("invalid source video dimensions".into());
     }

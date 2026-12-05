@@ -60,6 +60,26 @@ fn matches_config(map: &IniMap, settings: &Settings, segmented: bool) -> bool {
                 && integer("VideoConfiguration/CustRes_height") == settings.custom_height))
 }
 
+/// The source snapshot a run works from and how its cache may be reused.
+pub(crate) struct Source<'a> {
+    pub original_source: Option<&'a Path>,
+    pub prepared_input: Option<(&'a Path, &'a str)>,
+    pub reuse_cache: bool,
+    pub protect_split: bool,
+}
+
+impl<'a> Source<'a> {
+    /// A run whose source is the request path and whose split is regenerable.
+    fn plain(reuse_cache: bool) -> Self {
+        Self {
+            original_source: None,
+            prepared_input: None,
+            reuse_cache,
+            protect_split: false,
+        }
+    }
+}
+
 /// Probe and plan within the coordinator's cancellation and deadline scope.
 ///
 /// The caller owns registration and completion; the supervised probe is reaped
@@ -69,12 +89,13 @@ fn run_inner(
     deadline: Instant,
     cancel: &Cancellation,
     progress: Option<&crate::media::video_job_progress::Lease>,
-    original_source: Option<&Path>,
-    reuse_cache: bool,
+    source: &Source<'_>,
     allow_empty: bool,
-    protect_split: bool,
-    prepared_input: Option<(&Path, &str)>,
 ) -> Result<Value, String> {
+    let original_source = source.original_source;
+    let prepared_input = source.prepared_input;
+    let reuse_cache = source.reuse_cache;
+    let protect_split = source.protect_split;
     if request.segment_duration <= 0 {
         return Err("invalid video segment duration".into());
     }
@@ -179,20 +200,24 @@ fn run_inner(
             None
         };
         crate::media::video_prepare_media::run(
-            request,
-            media,
-            &metadata,
-            variable_frame_rate,
-            legacy,
-            Path::new(config),
-            original_source,
-            reuse_cache,
-            deadline,
-            cancel,
-            progress,
-            allow_empty,
-            protect_split,
-            prepared_input,
+            &crate::media::video_prepare_media::Input {
+                request,
+                media,
+                metadata: &metadata,
+                variable_frame_rate,
+                legacy,
+                legacy_configuration: Path::new(config),
+                original_source,
+                prepared_input,
+            },
+            &crate::media::video_prepare_media::Scope {
+                deadline,
+                cancel,
+                progress,
+                reuse_cache,
+                allow_empty,
+                protect_split,
+            },
         )?
     } else {
         Value::Null
@@ -216,9 +241,7 @@ pub(crate) fn run_scoped(
     deadline: Instant,
     cancel: &Cancellation,
 ) -> Result<Value, String> {
-    run_inner(
-        request, deadline, cancel, None, None, true, false, false, None,
-    )
+    run_inner(request, deadline, cancel, None, &Source::plain(true), false)
 }
 
 /// Prepare while updating the coordinator's job-scoped progress lease.
@@ -233,11 +256,8 @@ pub(crate) fn run_scoped_with_progress(
         deadline,
         cancel,
         Some(progress),
-        None,
-        true,
+        &Source::plain(true),
         false,
-        false,
-        None,
     )
 }
 
@@ -261,11 +281,11 @@ pub(crate) fn run_scoped_with_source(
         deadline,
         cancel,
         Some(progress),
-        Some(original_source),
-        reuse_cache,
+        &Source {
+            original_source: Some(original_source),
+            ..Source::plain(reuse_cache)
+        },
         false,
-        false,
-        None,
     )
 }
 
@@ -286,25 +306,12 @@ impl SegmentPreparation {
 
 pub(crate) fn run_scoped_segment(
     request: &Request,
-    original_source: &Path,
-    reuse_cache: bool,
     deadline: Instant,
     cancel: &Cancellation,
     progress: &crate::media::video_job_progress::Lease,
-    protect_split: bool,
-    prepared_input: Option<(&Path, &str)>,
+    source: &Source<'_>,
 ) -> Result<SegmentPreparation, String> {
-    let result = run_inner(
-        request,
-        deadline,
-        cancel,
-        Some(progress),
-        Some(original_source),
-        reuse_cache,
-        true,
-        protect_split,
-        prepared_input,
-    )?;
+    let result = run_inner(request, deadline, cancel, Some(progress), source, true)?;
     if cancel.is_cancelled() {
         return Err("video preparation cancelled".into());
     }

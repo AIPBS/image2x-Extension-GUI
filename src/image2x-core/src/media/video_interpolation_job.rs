@@ -222,13 +222,15 @@ pub(crate) fn run(
     let first_segment = if job.segment_duration.is_some() {
         Some(crate::media::video_prepare::run_scoped_segment(
             &preparation_request,
-            &source,
-            digest.is_some(),
             deadline,
             &cancel,
             &progress,
-            protect_root_split,
-            None,
+            &crate::media::video_prepare::Source {
+                original_source: Some(&source),
+                prepared_input: None,
+                reuse_cache: digest.is_some(),
+                protect_split: protect_root_split,
+            },
         ))
     } else {
         None

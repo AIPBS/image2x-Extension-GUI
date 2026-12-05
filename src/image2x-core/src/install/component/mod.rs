@@ -33,7 +33,6 @@ pub struct InstallStatus {
     pub error: String,
     pub caffe_outcome: String,
     pub caffe_detail: String,
-    pub status_text: String,
     pub poll_after_ms: u64,
     pub status_timeout_ms: u64,
     /// A finished installation whose outcome the presentation may report as success.
@@ -279,13 +278,6 @@ pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
             error: state.error.clone(),
             caffe_outcome: state.caffe_outcome.clone(),
             caffe_detail: state.caffe_detail.clone(),
-            status_text: match state.phase.as_str() {
-                "non-free" => "Downloading proprietary W2xEX models...",
-                "distributable" => "Downloading distributable engines and public models...",
-                "caffe" => "Installing optional Caffe runtime...",
-                _ => "",
-            }
-            .to_owned(),
             poll_after_ms: 250,
             status_timeout_ms: 30000,
             accepted: accepted(state.phase.as_str(), state.success, &state.caffe_outcome),

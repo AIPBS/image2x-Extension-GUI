@@ -1,29 +1,34 @@
 //! Final checkbox decisions derived from a validated compatibility snapshot.
 use serde_json::{json, Map, Value};
 
-fn state(value: &Value) -> Value {
+fn state(value: &Value) -> Option<bool> {
     match value.as_str() {
-        Some("pass") => Value::Bool(true),
-        Some("fail") => Value::Bool(false),
-        _ => Value::Null,
+        Some("pass") => Some(true),
+        Some("fail") => Some(false),
+        _ => None,
     }
+}
+
+/// A tested state replaces the checkbox; an untested one leaves it untouched.
+fn decision(passed: Option<bool>) -> Value {
+    json!({"checked": passed.is_some(), "passed": passed.unwrap_or(false)})
 }
 
 fn classic(results: &Value) -> Value {
     let anime = &results["classic"]["anime4k"];
     let converter = &results["classic"]["waifu2x-converter"];
-    let converter_cpu = converter["cpu_state"].as_str().unwrap_or("");
-    let converter_gpu = converter["gpu_state"].as_str().unwrap_or("");
     // A converter run on either device is a pass; only two failures are a fail.
-    let converter = if converter_cpu == "pass" || converter_gpu == "pass" {
-        Value::Bool(true)
-    } else if converter_cpu == "fail" && converter_gpu == "fail" {
-        Value::Bool(false)
-    } else {
-        Value::Null
+    let converter = match (
+        state(&converter["cpu_state"]),
+        state(&converter["gpu_state"]),
+    ) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
     };
-    json!({"anime_cpu": state(&anime["cpu_state"]), "anime_gpu": state(&anime["gpu_state"]),
-           "converter": converter})
+    json!({"anime_cpu": decision(state(&anime["cpu_state"])),
+           "anime_gpu": decision(state(&anime["gpu_state"])),
+           "converter": decision(converter)})
 }
 
 fn unsupported(results: &Value) -> Value {
@@ -75,17 +80,38 @@ mod tests {
     #[test]
     fn classic_states_keep_untested_values() {
         let applied = applied(&snapshot("not_tested", "pass", "fail", "not_tested"));
-        assert_eq!(applied["classic"]["anime_cpu"], Value::Null);
-        assert_eq!(applied["classic"]["anime_gpu"], Value::Bool(true));
-        assert_eq!(applied["classic"]["converter"], Value::Null);
+        assert_eq!(
+            applied["classic"]["anime_cpu"],
+            json!({"checked": false, "passed": false})
+        );
+        assert_eq!(
+            applied["classic"]["anime_gpu"],
+            json!({"checked": true, "passed": true})
+        );
+        assert_eq!(
+            applied["classic"]["converter"],
+            json!({"checked": false, "passed": false})
+        );
     }
 
     #[test]
     fn converter_passes_on_either_device_and_fails_when_both_fail() {
         let either = snapshot("fail", "fail", "pass", "fail");
-        assert_eq!(applied(&either)["classic"]["converter"], Value::Bool(true));
+        assert_eq!(
+            applied(&either)["classic"]["converter"],
+            json!({"checked": true, "passed": true})
+        );
         let both = snapshot("fail", "fail", "fail", "fail");
-        assert_eq!(applied(&both)["classic"]["converter"], Value::Bool(false));
+        assert_eq!(
+            applied(&both)["classic"]["converter"],
+            json!({"checked": true, "passed": false})
+        );
+        // One device failing and the other untested is still an untested result.
+        let half = snapshot("fail", "fail", "fail", "not_tested");
+        assert_eq!(
+            applied(&half)["classic"]["converter"],
+            json!({"checked": false, "passed": false})
+        );
     }
 
     #[test]

@@ -111,18 +111,15 @@ pub(crate) fn engine_advice(key: &str) -> &'static str {
 
 pub(crate) fn engine(result: &crate::compat::engine_probe::CompatibilityProbe) -> Value {
     let gpu = &result.gpu;
-    let gpu_diagnostic = if !gpu.passed && !gpu.device_accepted && !gpu.device_name.is_empty() {
-        format!("Vulkan selected the software renderer '{}'. Install the hardware Vulkan driver for this machine with the system package manager, then run the test again.", gpu.device_name)
-    } else {
-        gpu.diagnostic.clone()
-    };
+    // A rejected device is reported by code; the presentation words it.
+    let software_device = !gpu.passed && !gpu.device_accepted && !gpu.device_name.is_empty();
     let cpu_state = match &result.cpu {
         None => "not tested",
         Some(cpu) if cpu.passed => "pass",
         Some(_) => "fail",
     };
-    json!({"gpu_passed":gpu.passed, "compatible":gpu.passed || result.cpu.as_ref().is_some_and(|cpu| cpu.passed), "gpu_diagnostic":gpu_diagnostic,
-           "gpu_diagnostic_code":if !gpu.passed && !gpu.device_accepted && !gpu.device_name.is_empty() { "software_device" } else { "" },
+    json!({"gpu_passed":gpu.passed, "compatible":gpu.passed || result.cpu.as_ref().is_some_and(|cpu| cpu.passed), "gpu_diagnostic":gpu.diagnostic,
+           "gpu_diagnostic_code":if software_device { "software_device" } else { "" },
            "gpu_device_name":gpu.device_name,
            "cpu_passed":result.cpu.as_ref().is_some_and(|cpu| cpu.passed),
            "cpu_tested":result.cpu.is_some(),
@@ -190,133 +187,6 @@ pub(crate) fn pair_policy(events: &[Value]) -> Value {
         );
     }
     Value::Object(enabled)
-}
-
-/// Build the summary and result dialog from recorded probe outcomes.
-pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
-    let mut summary = vec!["Compatibility test results summary:".to_owned()];
-    let mut details = vec!["Compatibility Test Results".to_owned(), String::new()];
-    for event in events {
-        let kind = event["kind"].as_str().unwrap_or("");
-        if kind == "engine" && !event["proprietary"].as_bool().unwrap_or(false) {
-            let name = event["name"].as_str().unwrap_or("");
-            let result = &event["result"];
-            let gpu = result["gpu_passed"].as_bool().unwrap_or(false);
-            let cpu = result["cpu_passed"].as_bool().unwrap_or(false);
-            let tested = result["cpu_tested"].as_bool().unwrap_or(false);
-            summary.push(format!("{name}: {}", if gpu { "Yes" } else { "No" }));
-            summary.push(format!(
-                "{name} (CPU): {}",
-                if !tested {
-                    "Not tested"
-                } else if cpu {
-                    "Yes"
-                } else {
-                    "No"
-                }
-            ));
-            details.push(format!(
-                "{name} (GPU): {}",
-                if gpu { "Compatible" } else { "Not compatible" }
-            ));
-            details.push(format!(
-                "{name} (CPU): {}",
-                if !tested {
-                    "Not tested"
-                } else if cpu {
-                    "Compatible"
-                } else {
-                    "Not compatible"
-                }
-            ));
-            if !gpu && !cpu {
-                details.push(format!("  Action: Install the {name} runtime and models."));
-            }
-        } else if kind == "classic" {
-            let name = if event["key"] == "anime4k" {
-                "Anime4K"
-            } else {
-                "waifu2x-converter"
-            };
-            for (label, key) in [("GPU", "gpu_state"), ("CPU", "cpu_state")] {
-                let status = match event[key].as_str() {
-                    Some("pass") => "Compatible",
-                    Some("fail") => "Not compatible",
-                    _ => "Not tested",
-                };
-                summary.push(format!("{name} ({label}): {status}"));
-                details.push(format!("{name} ({label}): {status}"));
-            }
-        } else if kind == "utility" {
-            let key = event["key"].as_str().unwrap_or("");
-            let name = match key {
-                "apng" => "APNG Tools",
-                "ffmpeg" => "FFmpeg",
-                "ffprobe" => "FFprobe",
-                "imagemagick" => "ImageMagick",
-                "gifsicle" => "Gifsicle",
-                "sox" => "SoX",
-                _ => key,
-            };
-            let passed = event["passed"].as_bool().unwrap_or(false);
-            summary.push(format!("{name}: {}", if passed { "Yes" } else { "No" }));
-            details.push(format!(
-                "{name}: {}",
-                if passed {
-                    "Compatible"
-                } else {
-                    "Not compatible"
-                }
-            ));
-            if !passed {
-                details.push(format!(
-                    "  Action: {}",
-                    event["guidance"].as_str().unwrap_or("")
-                ));
-            }
-        } else if kind == "unavailable" {
-            let name = event["name"].as_str().unwrap_or("");
-            summary.push(format!("{name}: No"));
-            summary.push(format!("{name} (CPU): Not tested"));
-            details.push(format!("{name} (GPU): Not compatible"));
-            details.push(format!("{name} (CPU): Not tested"));
-            details
-                .push("  Action: Install the Linux runtime supplied with this application.".into());
-        } else if kind == "unsupported" {
-            if let Some(options) = event["options"].as_array() {
-                for option in options {
-                    let name = option["name"].as_str().unwrap_or("");
-                    let advice = option["advice"].as_str().unwrap_or("");
-                    let passed = option["passed"].as_bool().unwrap_or(false);
-                    let tested = option["tested"].as_bool().unwrap_or(true);
-                    summary.push(format!(
-                        "{name}: {}",
-                        if !tested {
-                            "Not tested"
-                        } else if passed {
-                            "Yes"
-                        } else {
-                            "No"
-                        }
-                    ));
-                    details.push(format!(
-                        "{name}: {}",
-                        if !tested {
-                            "Not tested"
-                        } else if passed {
-                            "Compatible"
-                        } else {
-                            "Not compatible"
-                        }
-                    ));
-                    if !passed {
-                        details.push(format!("  Action: {advice}"));
-                    }
-                }
-            }
-        }
-    }
-    (summary, details)
 }
 
 #[cfg(test)]

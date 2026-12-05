@@ -9,6 +9,10 @@
   answers from the core's own slot table.
 
 ### Changed
+- Apply classic compatibility results as declared checked/passed values, take
+  the component-install poll interval and its silence limit and the
+  compatibility poll wait from the core, and remove the English report text,
+  installer status line and software-device sentence the core no longer words.
 - Move animation settings blocks and model lists into the cached core widget
   policy; the GIF settings reader applies the row instead of switching on the
   engine index.

@@ -376,17 +376,20 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
     }
     state.last_poll = Some(Instant::now());
     let events = std::mem::take(&mut state.events);
-    let (summary, details) = crate::compat::policy::lines(&state.results);
     let (localized_summary, localized_details) =
         crate::compat::suite::localized::lines(&state.results);
     let messages = crate::compat::suite::localized::messages(&events);
     let pair_policy = crate::compat::policy::pair_policy(&state.results);
-    let auto_waifu = state.results.iter().any(|event| {
-        event["kind"] == "engine"
-            && event["key"] == "waifu"
-            && event["result"]["gpu_passed"] == true
-    });
-    let auto_waifu_selection = auto_waifu.then(|| json!({"image_engine":0, "waifu_version":0}));
+    // The presentation picks the engine it offers; the core only says whether it applies.
+    let auto_waifu_selection = state
+        .results
+        .iter()
+        .any(|event| {
+            event["kind"] == "engine"
+                && event["key"] == "waifu"
+                && event["result"]["gpu_passed"] == true
+        })
+        .then(|| json!({"image_engine":0, "waifu_version":0}));
     let final_result = if state.running {
         None
     } else {
@@ -420,12 +423,11 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
         None => (false, None, None),
     };
     Ok(
-        json!({"running":state.running, "complete":complete, "succeeded":complete && !state.failed,
+        json!({"running":state.running, "succeeded":complete && !state.failed,
                "decisions":decisions,
                "incomplete_reason":incomplete_reason, "done":state.done, "total":state.total, "poll_after_ms":150,
-               "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
+               "show_gpu_support":state.show_gpu_support,
                "localized_summary":localized_summary, "localized_details":localized_details,
-               "auto_waifu":auto_waifu,
                "auto_waifu_selection":auto_waifu_selection, "pair_policy":pair_policy,
                "messages":messages}),
     )

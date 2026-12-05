@@ -63,11 +63,6 @@ static QString compatibilityAnswer(const QString &state)
          : MainWindow::tr("Not tested");
 }
 
-static void applyIfSet(const QJsonValue &value, bool &target)
-{
-    if (value.isBool()) target = value.toBool();
-}
-
 static QString compatibilityDiagnostic(const QJsonObject &message)
 {
     return message.value(QStringLiteral("diagnostic_code")).toString() == QStringLiteral("software_device")
@@ -527,12 +522,29 @@ void MainWindow::startComponentPhase(bool proprietary)
     componentDownloadRunning = true;
     refreshComponentDownloadButtons();
     const QString jobId = QString::number(QRandomGenerator::global()->generate64());
-    const QString startId = QStringLiteral("component-install-start-") + jobId;
     const QString pollId = QStringLiteral("component-install-poll-") + jobId;
+    // The core declares how often to poll and how long a silent installer may stay unanswered.
+    const QJsonObject started = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("component_install_start")},
+        {QStringLiteral("id"), QStringLiteral("component-install-start-") + jobId},
+        {QStringLiteral("job_id"), jobId},
+        {QStringLiteral("application_directory"), Current_Path},
+        {QStringLiteral("runtime_directory"), dependencies.runtimeDirectory()},
+        {QStringLiteral("model_directory"), dependencies.proprietaryModelDirectory()},
+        {QStringLiteral("mode"), mode}
+    }, backendClient->requestDeadline(QStringLiteral("component_install_start")));
+    if (!started.value(QStringLiteral("ok")).toBool())
+    {
+        finishComponentDownload(false, started.value(QStringLiteral("data")).toObject()
+                                         .value(QStringLiteral("message")).toString());
+        return;
+    }
+    const QJsonObject declared = started.value(QStringLiteral("data")).toObject();
     QTimer *poller = new QTimer(this);
-    poller->setInterval(250);
+    poller->setInterval(declared.value(QStringLiteral("poll_after_ms")).toInt());
     const auto lastReply = QSharedPointer<QElapsedTimer>::create();
-    const auto statusTimeout = QSharedPointer<int>::create(30000);
+    const auto statusTimeout = QSharedPointer<int>::create(
+        declared.value(QStringLiteral("status_timeout_ms")).toInt());
     lastReply->start();
     connect(poller, &QTimer::timeout, this, [this, poller, pollId, jobId, lastReply, statusTimeout] {
         if (lastReply->elapsed() > *statusTimeout)
@@ -547,10 +559,9 @@ void MainWindow::startComponentPhase(bool proprietary)
                                         {QStringLiteral("id"), pollId},
                                         {QStringLiteral("job_id"), jobId}});
     });
-    connect(backendClient, &BackendClient::eventReceived, poller, [this, poller, startId, pollId, lastReply, statusTimeout](const QJsonObject &response) {
+    connect(backendClient, &BackendClient::eventReceived, poller, [this, poller, pollId, lastReply, statusTimeout](const QJsonObject &response) {
         if (!componentDownloadRunning) return;
-        const QString id = response.value(QStringLiteral("id")).toString();
-        if (id != startId && id != pollId) return;
+        if (response.value(QStringLiteral("id")).toString() != pollId) return;
         lastReply->restart();
         if (!response.value(QStringLiteral("ok")).toBool())
         {
@@ -564,17 +575,15 @@ void MainWindow::startComponentPhase(bool proprietary)
         const int timeout = status.value(QStringLiteral("status_timeout_ms")).toInt();
         if (interval > 0) poller->setInterval(interval);
         if (timeout > 0) *statusTimeout = timeout;
-        if (id == startId)
-        {
-            return;
-        }
         const QString phase = status.value(QStringLiteral("phase")).toString();
-        if (componentDownloadStatus != nullptr && phase == QStringLiteral("non-free"))
-            componentDownloadStatus->setText(tr("Downloading proprietary W2xEX models..."));
-        else if (componentDownloadStatus != nullptr && phase == QStringLiteral("distributable"))
-            componentDownloadStatus->setText(tr("Downloading distributable engines and public models..."));
-        else if (componentDownloadStatus != nullptr && phase == QStringLiteral("caffe"))
-            componentDownloadStatus->setText(tr("Installing optional Caffe runtime..."));
+        const QString phaseText = phase == QStringLiteral("non-free")
+            ? tr("Downloading proprietary W2xEX models...")
+            : phase == QStringLiteral("distributable")
+            ? tr("Downloading distributable engines and public models...")
+            : phase == QStringLiteral("caffe")
+            ? tr("Installing optional Caffe runtime...") : QString();
+        if (componentDownloadStatus != nullptr && !phaseText.isEmpty())
+            componentDownloadStatus->setText(phaseText);
         const int total = status.value(QStringLiteral("total")).toInt();
         if (componentDownloadProgress != nullptr && total > 0) {
             componentDownloadProgress->setRange(0, total);
@@ -601,15 +610,6 @@ void MainWindow::startComponentPhase(bool proprietary)
             }
             finishComponentDownload(accepted, status.value(QStringLiteral("error")).toString());
         }
-    });
-    backendClient->sendRequest({
-        {QStringLiteral("type"), QStringLiteral("component_install_start")},
-        {QStringLiteral("id"), startId},
-        {QStringLiteral("job_id"), jobId},
-        {QStringLiteral("application_directory"), Current_Path},
-        {QStringLiteral("runtime_directory"), dependencies.runtimeDirectory()},
-        {QStringLiteral("model_directory"), dependencies.proprietaryModelDirectory()},
-        {QStringLiteral("mode"), mode}
     });
     poller->start();
 }
@@ -775,7 +775,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
             }
         }
         running = data.value(QStringLiteral("running")).toBool();
-        if (running) QThread::msleep(data.value(QStringLiteral("poll_after_ms")).toInt(150));
+        const int pollAfterMs = data.value(QStringLiteral("poll_after_ms")).toInt();
+        if (running) QThread::msleep(static_cast<unsigned long>(qMax(0, pollAfterMs)));
         else {
             for (const QJsonValue &line : data.value(QStringLiteral("localized_summary")).toArray()) summaryLines.append(compatibilityReportRow(line.toObject()));
             resultRows = data.value(QStringLiteral("localized_details")).toArray();
@@ -816,9 +817,11 @@ int MainWindow::Waifu2x_Compatibility_Test()
         {"caffe_cudnn", &isCompatible_Waifu2x_Caffe_cuDNN}, {"rtx", &isCompatible_RTXSuperRes},
         {"maxine", &isCompatible_NvidiaMaxine}
     };
-    applyIfSet(classicResults.value(QStringLiteral("anime_cpu")), isCompatible_Anime4k_CPU);
-    applyIfSet(classicResults.value(QStringLiteral("anime_gpu")), isCompatible_Anime4k_GPU);
-    applyIfSet(classicResults.value(QStringLiteral("converter")), isCompatible_Waifu2x_Converter);
+    const QMap<QString, bool *> classicTargets = {
+        {"anime_cpu", &isCompatible_Anime4k_CPU},
+        {"anime_gpu", &isCompatible_Anime4k_GPU},
+        {"converter", &isCompatible_Waifu2x_Converter}
+    };
     compatibilityResultRows = resultRows;
     compatibilityShowGpuSupport = showGpuSupport;
     compatibilityAutoWaifuSelection = autoWaifuSelection;
@@ -847,6 +850,11 @@ int MainWindow::Waifu2x_Compatibility_Test()
         const QJsonObject option = unsupportedResults.value(it.key()).toObject();
         if (option.value(QStringLiteral("checked")).toBool())
             *it.value() = option.value(QStringLiteral("passed")).toBool();
+    }
+    for (auto it = classicTargets.cbegin(); it != classicTargets.cend(); ++it) {
+        const QJsonObject decision = classicResults.value(it.key()).toObject();
+        if (decision.value(QStringLiteral("checked")).toBool())
+            *it.value() = decision.value(QStringLiteral("passed")).toBool();
     }
 
     for (const QString &line : summaryLines) emit Send_TextBrowser_NewMessage(line);

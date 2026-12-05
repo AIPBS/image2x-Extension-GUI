@@ -64,6 +64,9 @@
 - Move image-processing output naming into the Rust backend.
 - Move settings backup and saved-file warning decisions into the Rust backend.
 - Keep custom-resolution records and finish-action coordination in Rust.
+- Resolve engine identity (engine, model, runtime directory and executable for each selector position) from the Rust core instead of five separate copies in the Qt client.
+- Move settings document ownership into the Rust core, which defines, validates and migrates every stored key and reads and writes the existing INI format unchanged, so a settings file written by an earlier build still loads.
+- Derive image options (effective retry count, scale labels, GPU selection normalisation and retry budgets) in the Rust core instead of the Qt builders.
 
 ### Fixed
 - Avoid repeating video preparation for interpolation segments.

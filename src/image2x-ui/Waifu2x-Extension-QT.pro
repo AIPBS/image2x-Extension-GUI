@@ -51,7 +51,6 @@ SOURCES += \
     app/main.cpp \
     app/mainwindow.cpp \
     ipc/backend_client.cpp \
-    media/AnimatedPNG.cpp \
     media/AnimatedPNG_legacy.cpp \
     media/AnimatedPNG_linux.cpp \
     media/Frame_Interpolation.cpp \

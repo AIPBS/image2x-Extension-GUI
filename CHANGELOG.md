@@ -9,6 +9,8 @@
   answers from the core's own slot table.
 
 ### Changed
+- Scan the preflight's image rows for animated PNGs in one core request instead
+  of one request per row, and drop the unused per-row detection helper.
 - Apply classic compatibility results as declared checked/passed values, take
   the component-install poll interval and its silence limit and the
   compatibility poll wait from the core, and remove the English report text,

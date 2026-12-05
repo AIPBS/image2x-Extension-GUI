@@ -633,6 +633,11 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "apng_progress", data),
             Err(message) => Response::error(id, message),
         },
+        Request::ApngScan { id, request } => Response::ok(
+            id,
+            "apng_scan",
+            serde_json::to_value(apng::scan::scan(&request))?,
+        ),
         Request::GifProgress { id, target_id } => match gif::progress::poll(&target_id) {
             Ok(data) => Response::ok(id, "gif_progress", data),
             Err(message) => Response::error(id, message),

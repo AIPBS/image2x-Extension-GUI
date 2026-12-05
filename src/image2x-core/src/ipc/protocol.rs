@@ -85,6 +85,7 @@ pub const CAPABILITIES: &[&str] = &[
     "gif_progress",
     "process_apng",
     "apng_progress",
+    "apng_scan",
     "animation_force_retry",
     "video_media",
     "video_assembly",
@@ -166,6 +167,7 @@ pub fn transport_budget() -> Value {
             "gif_plan": 5000,
             "caffe_selection": 5000,
             "apng_geometry": 5000,
+            "apng_scan": 30000,
             // Planning that walks the runtime and model trees.
             "runtime_snapshot": 30000,
             // A probe waits for the engine to decode one fixture.
@@ -763,6 +765,11 @@ pub enum Request {
         id: String,
         target_id: String,
     },
+    ApngScan {
+        id: String,
+        #[serde(flatten)]
+        request: crate::media::apng::scan::Request,
+    },
     GifProgress {
         id: String,
         target_id: String,
@@ -1187,6 +1194,7 @@ mod tests {
             "gif_plan",
             "caffe_selection",
             "apng_geometry",
+            "apng_scan",
             "runtime_snapshot",
             "video_media",
             "video_policy",

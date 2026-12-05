@@ -525,7 +525,6 @@ public:
     int StepTileSize(int current, int direction);
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
-    std::optional<bool> APNG_isAnimatedPNG(int rowNum);
     //=============
     ~MainWindow();
 

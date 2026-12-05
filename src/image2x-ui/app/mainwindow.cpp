@@ -1881,6 +1881,26 @@ QString MainWindow::EngineRuntimeGuidance(const QString &engine) const
         .value(QStringLiteral("guidance")).toString();
 }
 
+// One request classifies the whole candidate list; the core inspects the rows
+// in order and stops at the first row that is not an animated PNG.
+static QJsonObject scanAnimatedPngs(BackendClient *client, bool enabled,
+                                    const QJsonArray &rows, const std::atomic_bool *stop)
+{
+    if (!client) return {};
+    const QJsonObject response = client->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("apng_scan")},
+        {QStringLiteral("id"), QStringLiteral("apng-scan")},
+        {QStringLiteral("enabled"), enabled},
+        {QStringLiteral("rows"), rows}
+    }, client->requestDeadline(QStringLiteral("apng_scan")), stop);
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("apng_scan")
+        || !data.value(QStringLiteral("any_still")).isBool())
+        return {};
+    return data;
+}
+
 bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
     QJsonArray gifRows;
@@ -1977,21 +1997,32 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         return true;
 
     bool hasStillImage = false;
+    bool scheduledImage = false;
+    QJsonArray imageRows;
     for (int row = 0; row < Table_model_image->rowCount(); ++row)
     {
-        if (validateVideo && !queuePhases[0].at(row).toObject().value(QStringLiteral("run")).toBool())
-            continue;
+        const bool run = queuePhases[0].at(row).toObject().value(QStringLiteral("run")).toBool();
+        if (!validateVideo || run) scheduledImage = true;
         const QStandardItem *item = Table_model_image->item(row, 2);
-        if (!item)
-        {
+        imageRows.append(QJsonObject{
+            {QStringLiteral("path"), item ? item->text() : QString()},
+            {QStringLiteral("present"), item != nullptr},
+            {QStringLiteral("run"), run}});
+    }
+    if (scheduledImage) {
+        const QJsonObject scan = scanAnimatedPngs(backendClient, validateVideo, imageRows,
+                                                  &waifu2x_STOP);
+        if (scan.isEmpty()) {
+            // A failed scan is reported like the failed per-row check it replaces.
+            emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
             hasStillImage = true;
-            break;
-        }
-        const auto animated = APNG_isAnimatedPNG(row);
-        if (!animated || !*animated)
-        {
-            hasStillImage = true;
-            break;
+        } else {
+            for (const QJsonValue &row : scan.value(QStringLiteral("rows")).toArray())
+                if (row.toObject().value(QStringLiteral("error")).toBool()) {
+                    emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
+                    break;
+                }
+            hasStillImage = scan.value(QStringLiteral("any_still")).toBool();
         }
     }
     addImageFacts(hasStillImage);

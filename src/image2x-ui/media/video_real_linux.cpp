@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
 #include "engine_identity.h"
+#include "media_planning_request.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QProcess>
@@ -106,6 +107,13 @@ int MainWindow::Video_RealNCNN(int row)
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
     const bool videoSettings = ui->groupBox_video_settings->isChecked();
+    QString retryDiagnostic;
+    const QJsonObject retry = MediaPlanning::retryCount(backendClient, ui->spinBox_retry->value(),
+        ForceRetryCount, &retryDiagnostic);
+    if (retry.isEmpty()) {
+        fail(tr("Invalid video retry settings: ") + retryDiagnostic);
+        return 0;
+    }
     QJsonObject request{
         {"type", "process_video_real"}, {"id", id}, {"input_path", source}, {"engine", engine},
         {"settings", settings}, {"requested_scale", ui->doubleSpinBox_ScaleRatio_video->value()},
@@ -115,8 +123,7 @@ int MainWindow::Video_RealNCNN(int row)
         {"custom_height", custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue()},
         {"aspect", CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? "ignore"
             : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? "fit" : "expand"},
-        {"denoise", denoise}, {"retry_count", double(qMax<qint64>(0,
-            qint64(ui->spinBox_retry->value()) + qint64(ForceRetryCount) - 1))},
+        {"denoise", denoise}, {"retry_count", retry.value("retry_count")},
         {"timeout_ms", timeout}, {"bitrate_kbps", videoSettings ? ui->spinBox_bitrate_vid->value() : 0},
         {"segment_enabled", ui->checkBox_ProcessVideoBySegment->isChecked()},
         {"segment_duration", ui->spinBox_SegmentDuration->value()},

@@ -20,9 +20,11 @@
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
 #include "caffe_settings.h"
+#include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMutexLocker>
 #include <QUuid>
 
 int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
@@ -115,7 +117,7 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
+        [this, multiGpu, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
             if (!multiGpu) return;
             const QJsonObject polled = backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_poll"}, {"id", "srmd-gpu-poll"}, {"target_id", jobId}
@@ -130,12 +132,23 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
                 || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
                 || double(qint64(generation)) != generation) return;
             const qint64 key = qint64(generation);
-            if (!allocations.contains(key)) allocations.insert(key, SrmdNcnnVulkan_MultiGPU());
+            if (!allocations.contains(key)) {
+                QJsonArray devices;
+                {
+                    QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+                }
+                QString gpu, tile, selectionError;
+                if (!GpuSelection::next(backendClient, QStringLiteral("srmd-ncnn-vulkan"), devices,
+                                        &gpu, &tile, &selectionError))
+                    return;
+                allocations.insert(key, qMakePair(gpu, tile));
+            }
             const auto selected = allocations.value(key);
             backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_supply"}, {"id", "srmd-gpu-supply"}, {"target_id", jobId},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
-                {"tile", selected.value("TileSize")}
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
+                {"tile", selected.second}
             }, 1000);
         });
     const QJsonObject data = response.value("data").toObject();
@@ -223,80 +236,6 @@ void MainWindow::SRMD_DetectGPU_finished()
     ui->pushButton_DetectGPUID_srmd->setText(tr("Detect available GPU ID"));
     //===
 }
-/*
-预读取SRMD引擎设定
-*/
-QString MainWindow::SrmdNcnnVulkan_PreLoad_Settings()
-{
-    QString SrmdNcnnVulkan_Settings_str = " ";
-    //TTA
-    if(ui->checkBox_TTA_srmd->isChecked())
-    {
-        SrmdNcnnVulkan_Settings_str.append("-x ");
-    }
-    if(ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked()==false)
-    {
-        //==========单显卡==========
-        //GPU ID
-        if(ui->comboBox_GPUID_srmd->currentText()!="auto")
-        {
-            SrmdNcnnVulkan_Settings_str.append("-g "+ui->comboBox_GPUID_srmd->currentText()+" ");
-        }
-        //Tile Size
-        SrmdNcnnVulkan_Settings_str.append("-t "+QString::number(ui->spinBox_TileSize_srmd->value(),10)+" ");
-    }
-    //Model
-    QString SrmdNcnnVulkan_folder_path = resolveEngineDirectory(Current_Path, "srmd-ncnn-vulkan");
-    QString model_path = SrmdNcnnVulkan_folder_path+"/models-srmd";
-    SrmdNcnnVulkan_Settings_str.append("-m \""+model_path+"\" ");
-    SrmdNcnnVulkan_Settings_str.append("-j 1:1:1 ");
-    //=======================================
-    return SrmdNcnnVulkan_Settings_str;
-}
-
-/*
-SrmdNCNNVulkan_MultiGPU
-显卡切换
-*/
-QMap<QString,QString> MainWindow::SrmdNcnnVulkan_MultiGPU()
-{
-    MultiGPU_QMutex_SrmdNcnnVulkan.lock();
-    //====
-    int MAX_GPU_ID_SrmdNcnnVulkan = GPUIDs_List_MultiGPU_SrmdNcnnVulkan.size()-1;
-    if(GPU_ID_SrmdNcnnVulkan_MultiGPU>MAX_GPU_ID_SrmdNcnnVulkan)
-    {
-        GPU_ID_SrmdNcnnVulkan_MultiGPU=0;
-    }
-    //======
-    QMap<QString,QString> GPUInfo;
-    do
-    {
-        GPUInfo = GPUIDs_List_MultiGPU_SrmdNcnnVulkan.at(GPU_ID_SrmdNcnnVulkan_MultiGPU);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            GPU_ID_SrmdNcnnVulkan_MultiGPU++;
-            if(GPU_ID_SrmdNcnnVulkan_MultiGPU>MAX_GPU_ID_SrmdNcnnVulkan)
-            {
-                GPU_ID_SrmdNcnnVulkan_MultiGPU=0;
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-    while(true);
-    //======
-    GPU_ID_SrmdNcnnVulkan_MultiGPU++;
-    if(GPU_ID_SrmdNcnnVulkan_MultiGPU>MAX_GPU_ID_SrmdNcnnVulkan)
-    {
-        GPU_ID_SrmdNcnnVulkan_MultiGPU=0;
-    }
-    //======
-    MultiGPU_QMutex_SrmdNcnnVulkan.unlock();
-    return GPUInfo;
-}
-
 void MainWindow::AddGPU_MultiGPU_SrmdNcnnVulkan(QString GPUID)
 {
     QMap<QString,QString> GPUInfo;

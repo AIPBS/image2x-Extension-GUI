@@ -715,6 +715,31 @@ pub enum Request {
         #[serde(flatten)]
         selection: crate::engines::still::realesrgan::plan::GpuSelection,
     },
+    AnimationGpuSelection {
+        id: String,
+        #[serde(flatten)]
+        selection: crate::engines::selection::Request,
+    },
+    VideoOutputOptions {
+        id: String,
+        #[serde(flatten)]
+        settings: crate::media::video::output::options::Settings,
+    },
+    MediaRetryCount {
+        id: String,
+        requested: i64,
+        forced: i64,
+    },
+    RealcuganMediaOptions {
+        id: String,
+        #[serde(flatten)]
+        options: crate::engines::still::real::realcugan::MediaOptions,
+    },
+    ApngGeometry {
+        id: String,
+        #[serde(flatten)]
+        request: crate::media::apng::geometry::Request,
+    },
     Anime4kStill {
         id: String,
         #[serde(flatten)]

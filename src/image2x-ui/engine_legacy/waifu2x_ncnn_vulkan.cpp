@@ -20,9 +20,11 @@
 
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
+#include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMutexLocker>
 #include <QTemporaryDir>
 
 int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
@@ -115,33 +117,21 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
                 return;
             if (!allocations.contains(generation)) {
                 QJsonArray devices;
-                for (int i = 0; i < count; ++i) {
-                    // The existing cursor is shared with other workloads. Hold
-                    // its lock until Rust returns the next cursor.
+                QJsonArray gpus;
+                {
+                    // The widget list is the device source; the core holds the cursor.
                     QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
-                    QJsonArray gpus;
-                    for (const auto &entry : GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan)
-                        gpus.append(QJsonObject{{"id", entry.value("ID")},
-                            {"tile", entry.value("TileSize")},
-                            {"enabled", entry.value("isEnabled") == QStringLiteral("true")}});
-                    const int cursor = GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU >= gpus.size()
-                        ? 0 : GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU;
-                    const QString selectId = QStringLiteral("waifu-select-%1")
-                        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-                    const QJsonObject selection = backendClient->runRequestBlocking({
-                        {"type", "realesrgan_gpu_selection"}, {"id", selectId},
-                        {"gpus", gpus}, {"cursor", cursor}}, 1000);
-                    const QJsonObject selected = selection.value("data").toObject();
-                    const int next = selected.value("next_cursor").toInt(-1);
-                    if (selection.value("id").toString() != selectId || !selection.value("ok").toBool()
-                        || selection.value("event").toString() != QStringLiteral("realesrgan_gpu_selection")
-                        || !selected.value("gpu").isString() || !selected.value("tile").isDouble()
-                        || next < 0 || next >= gpus.size()) {
+                    gpus = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+                }
+                for (int i = 0; i < count; ++i) {
+                    QJsonObject selected;
+                    QString selectionError;
+                    if (!GpuSelection::next(backendClient, QStringLiteral("waifu2x-ncnn-vulkan"),
+                                            gpus, &selected, &selectionError)) {
                         qWarning().noquote() << "[image2x] Waifu GPU selection failed:"
-                                             << selected.value("message").toString();
+                                             << selectionError;
                         return;
                     }
-                    GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU = next;
                     devices.append(QJsonObject{{"gpu", selected.value("gpu")},
                                                {"tile", selected.value("tile")}});
                 }
@@ -249,94 +239,6 @@ int MainWindow::Waifu2x_DetectGPU_finished()
     ui->pushButton_DetectGPU->setText(tr("Detect available GPU ID"));
     //====
     return 0;
-}
-
-/*
-Waifu2x_NCNN_Vulkan
-预读取引擎配置
-*/
-QString MainWindow::Waifu2x_NCNN_Vulkan_PreLoad_Settings()
-{
-    QString Waifu2x_NCNN_Vulkan_Settings_str = " ";
-    //TTA
-    if(ui->checkBox_TTA_vulkan->isChecked())
-    {
-        Waifu2x_NCNN_Vulkan_Settings_str.append("-x ");
-    }
-    if(ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked()==false)
-    {
-        //==========单显卡==========
-        //GPU ID
-        if(ui->comboBox_GPUID->currentText()!="auto")
-        {
-            Waifu2x_NCNN_Vulkan_Settings_str.append("-g "+ui->comboBox_GPUID->currentText()+" ");
-        }
-        //Tile Size
-        Waifu2x_NCNN_Vulkan_Settings_str.append("-t "+QString::number(ui->spinBox_TileSize->value(),10)+" ");
-    }
-    //Model
-    int ImageStyle = ui->comboBox_ImageStyle->currentIndex();
-    QString model_path="";
-    if(ui->comboBox_model_vulkan->currentIndex()==0)
-    {
-        if(ImageStyle==0)
-        {
-            model_path = Waifu2x_ncnn_vulkan_FolderPath+"/models-upconv_7_anime_style_art_rgb";
-        }
-        else
-        {
-            model_path = Waifu2x_ncnn_vulkan_FolderPath+"/models-upconv_7_photo";
-        }
-    }
-    if(ui->comboBox_model_vulkan->currentIndex()==1)
-    {
-        model_path = Waifu2x_ncnn_vulkan_FolderPath+"/models-cunet";
-    }
-    Waifu2x_NCNN_Vulkan_Settings_str.append("-m \""+model_path+"\" ");
-    Waifu2x_NCNN_Vulkan_Settings_str.append("-j 1:1:1 ");
-    //=======================================
-    return Waifu2x_NCNN_Vulkan_Settings_str;
-}
-/*
-Waifu2x_NCNN_Vulkan
-显卡切换
-*/
-QMap<QString,QString> MainWindow::Waifu2x_NCNN_Vulkan_MultiGPU()
-{
-    MultiGPU_QMutex_Waifu2xNCNNVulkan.lock();
-    int MAX_GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU = GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.size()-1;
-    if(GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU)
-    {
-        GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU=0;
-    }
-    //======
-    QMap<QString,QString> GPUInfo;
-    do
-    {
-        GPUInfo = GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.at(GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU++;
-            if(GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU)
-            {
-                GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU=0;
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-    while(true);
-    //======
-    GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU++;
-    if(GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU)
-    {
-        GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU=0;
-    }
-    //======
-    MultiGPU_QMutex_Waifu2xNCNNVulkan.unlock();
-    return GPUInfo;
 }
 
 void MainWindow::on_checkBox_MultiGPU_Waifu2xNCNNVulkan_clicked()

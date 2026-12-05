@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
 #include "engine_identity.h"
+#include "media_planning_request.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QProcess>
@@ -30,7 +31,6 @@ QJsonObject MainWindow::Video_InterpolationSettings() const
     const QString gpu = ui->comboBox_GPUID_VFI->currentText().trimmed();
     const bool autoAdjust = ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked();
     const bool multiThread = ui->checkBox_MultiThread_VFI->isChecked();
-    const int attempts = qMax(autoAdjust && multiThread ? 6 : 1, ui->spinBox_retry->value());
     return QJsonObject{
         {"engine", engine}, {"model", model},
         {"fps_multiple", ui->spinBox_MultipleOfFPS_VFI->value()},
@@ -44,7 +44,9 @@ QJsonObject MainWindow::Video_InterpolationSettings() const
         {"multi_thread", multiThread},
         {"threads", ui->spinBox_NumOfThreads_VFI->value()},
         {"auto_adjust_threads", autoAdjust},
-        {"tile", ui->spinBox_TileSize_VFI->value()}, {"attempts", attempts}
+        {"tile", ui->spinBox_TileSize_VFI->value()},
+        // The core raises the attempt count for automatic multi-threaded passes.
+        {"attempts", ui->spinBox_retry->value()}
     };
 }
 
@@ -68,12 +70,19 @@ int MainWindow::Video_Interpolation(int row)
         {"audio_bitrate_kbps", ui->spinBox_bitrate_audio_2mp4->value()},
         {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_ExCommand_2mp4->text().trimmed()))}
     };
-    QStringList audioOptions;
-    if (videoSettings) {
-        const QString codec = ui->lineEdit_encoder_audio->text().trimmed();
-        if (!codec.isEmpty()) audioOptions.append(QProcess::splitCommand(QStringLiteral("-c:a ") + codec));
-        if (ui->spinBox_bitrate_audio->value() > 0)
-            audioOptions << QStringLiteral("-b:a") << QStringLiteral("%1k").arg(ui->spinBox_bitrate_audio->value());
+    QString outputDiagnostic;
+    const QJsonArray outputOptions = MediaPlanning::videoOutputOptions(backendClient, {
+        {"enabled", videoSettings},
+        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_vid->text().trimmed()))},
+        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_audio->text().trimmed()))},
+        {"audio_present", false},
+        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
+        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_pixformat->text().trimmed()))},
+        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(
+            ui->lineEdit_ExCommand_output->text().trimmed()))}}, &outputDiagnostic);
+    if (outputOptions.isEmpty()) {
+        fail(tr("Invalid video output settings: ") + outputDiagnostic, false);
+        return 0;
     }
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
@@ -82,8 +91,8 @@ int MainWindow::Video_Interpolation(int row)
         {"interpolation", Video_InterpolationSettings()}, {"timeout_ms", timeout},
         {"bitrate_kbps", videoSettings ? ui->spinBox_bitrate_vid->value() : 0},
         {"conversion", conversion},
-        {"output_options", QJsonArray::fromStringList(QProcess::splitCommand(video_ReadSettings_OutputVid(QString())))},
-        {"audio_output_options", QJsonArray::fromStringList(audioOptions)},
+        {"output_options", outputOptions},
+        {"audio_output_options", QJsonArray()},
         {"denoise_level", ui->checkBox_AudioDenoise->isChecked()
             ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
         {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},

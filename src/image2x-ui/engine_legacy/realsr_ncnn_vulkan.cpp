@@ -19,6 +19,7 @@
 
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
+#include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 #include <QJsonArray>
@@ -88,7 +89,7 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     };
     QString gpuSelectionError;
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, &gpuSelectionError, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
+        [this, multiGpu, &gpuSelectionError, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
             if (!multiGpu) return;
             const QJsonObject polled = backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_poll"}, {"id", "real-gpu-poll"}, {"target_id", jobId}}, 1000);
@@ -103,46 +104,25 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
                 || double(qint64(generation)) != generation) return;
             const qint64 key = qint64(generation);
             if (!allocations.contains(key)) {
-                // Serialize the bounded selection request with other users of this cursor.
-                QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
                 QJsonArray devices;
-                for (const auto &device : GPUIDs_List_MultiGPU_RealsrNcnnVulkan) {
-                    devices.append(QJsonObject{{"id", device.value("ID")},
-                        {"tile", device.value("TileSize")},
-                        {"enabled", device.value("isEnabled") == QStringLiteral("true")}});
+                {
+                    QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
                 }
-                const QString selectId = QStringLiteral("realsr-select-%1")
-                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-                const QJsonObject response = backendClient->runRequestBlocking({
-                    {"type", "realesrgan_gpu_selection"}, {"id", selectId},
-                    {"gpus", devices}, {"cursor", GPU_ID_RealsrNcnnVulkan_MultiGPU}
-                }, 1000);
-                const QJsonObject selected = response.value("data").toObject();
-                const QJsonValue next = selected.value("next_cursor");
-                const QJsonValue tile = selected.value("tile");
-                if (response.value("id").toString() == selectId && response.value("ok").toBool()
-                    && response.value("event").toString() == QStringLiteral("realesrgan_gpu_selection")
-                    && !selected.value("gpu").toString().isEmpty() && tile.isDouble()
-                    && next.isDouble() && next.toInt(-1) >= 0 && next.toInt(-1) < devices.size()) {
-                    allocations.insert(key, QMap<QString, QString>{
-                        {"ID", selected.value("gpu").toString()},
-                        {"TileSize", QString::number(qint64(tile.toDouble()))}});
-                    GPU_ID_RealsrNcnnVulkan_MultiGPU = next.toInt();
-                } else {
-                    gpuSelectionError = selected.value("message").toString();
-                    if (gpuSelectionError.isEmpty())
-                        gpuSelectionError = QStringLiteral("Unable to select a RealSR GPU.");
+                QString gpu, tile, selectionError;
+                if (!GpuSelection::next(backendClient, QStringLiteral("realsr-ncnn-vulkan"), devices,
+                                        &gpu, &tile, &selectionError)) {
+                    gpuSelectionError = tr("Unable to select a RealSR GPU.");
+                    backendClient->cancelFramesBlocking(jobId);
+                    return;
                 }
-            }
-            if (!allocations.contains(key)) {
-                backendClient->cancelFramesBlocking(jobId);
-                return;
+                allocations.insert(key, qMakePair(gpu, tile));
             }
             const auto selected = allocations.value(key);
             backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_supply"}, {"id", "real-gpu-supply"}, {"target_id", jobId},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
-                {"tile", selected.value("TileSize")}}, 1000);
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
+                {"tile", selected.second}}, 1000);
         });
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !data.value("cleanup_confirmed").toBool()) {
@@ -169,49 +149,6 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     return 0;
 }
 
-
-/*
-Realsr_NCNN_Vulkan
-预读取引擎配置
-*/
-QString MainWindow::Realsr_NCNN_Vulkan_PreLoad_Settings()
-{
-    QString Realsr_NCNN_Vulkan_Settings_str = " ";
-    if(ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked()==false)
-    {
-        //==========单显卡==========
-        //GPU ID
-        if(ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()!="auto")
-        {
-            Realsr_NCNN_Vulkan_Settings_str.append("-g "+ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()+" ");
-        }
-        //Tile Size
-        Realsr_NCNN_Vulkan_Settings_str.append("-t "+QString::number(ui->spinBox_TileSize_RealsrNCNNVulkan->value(),10)+" ");
-    }
-    //TTA
-    if(ui->checkBox_TTA_RealsrNCNNVulkan->isChecked())
-    {
-        Realsr_NCNN_Vulkan_Settings_str.append("-x ");
-    }
-    //Model
-    QString Waifu2x_folder_path = resolveEngineDirectory(Current_Path, "realsr-ncnn-vulkan");
-    switch(ui->comboBox_Model_RealsrNCNNVulkan->currentIndex())
-    {
-        case 0:
-            {
-                Realsr_NCNN_Vulkan_Settings_str.append("-m \""+Waifu2x_folder_path+"/models-DF2K_JPEG\" ");
-                break;
-            }
-        case 1:
-            {
-                Realsr_NCNN_Vulkan_Settings_str.append("-m \""+Waifu2x_folder_path+"/models-DF2K\" ");
-                break;
-            }
-    }
-    Realsr_NCNN_Vulkan_Settings_str.append("-j 1:1:1 ");
-    //=======================================
-    return Realsr_NCNN_Vulkan_Settings_str;
-}
 
 /*
 ================================================================================
@@ -286,49 +223,6 @@ int MainWindow::Realsr_ncnn_vulkan_DetectGPU_finished()
     ui->pushButton_DetectGPU_RealsrNCNNVulkan->setText(tr("Detect available GPU ID"));
     //====
     return 0;
-}
-/*
-RealsrNcnnVulkan_MultiGPU
-向Realsr_NCNN_Vulkan_ReadSettings()提交显卡信息.
-通过 轮流提交显卡信息+多线程 一起实现多显卡
-*/
-QMap<QString,QString> MainWindow::RealsrNcnnVulkan_MultiGPU()
-{
-    MultiGPU_QMutex_RealsrNcnnVulkan.lock();
-    //====
-    int MAX_GPU_ID_RealsrNcnnVulkan = GPUIDs_List_MultiGPU_RealsrNcnnVulkan.size()-1;
-    if(GPU_ID_RealsrNcnnVulkan_MultiGPU>MAX_GPU_ID_RealsrNcnnVulkan)
-    {
-        GPU_ID_RealsrNcnnVulkan_MultiGPU=0;
-    }
-    //======
-    QMap<QString,QString> GPUInfo;
-    do
-    {
-        GPUInfo = GPUIDs_List_MultiGPU_RealsrNcnnVulkan.at(GPU_ID_RealsrNcnnVulkan_MultiGPU);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            GPU_ID_RealsrNcnnVulkan_MultiGPU++;
-            if(GPU_ID_RealsrNcnnVulkan_MultiGPU>MAX_GPU_ID_RealsrNcnnVulkan)
-            {
-                GPU_ID_RealsrNcnnVulkan_MultiGPU=0;
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-    while(true);
-    //======
-    GPU_ID_RealsrNcnnVulkan_MultiGPU++;
-    if(GPU_ID_RealsrNcnnVulkan_MultiGPU>MAX_GPU_ID_RealsrNcnnVulkan)
-    {
-        GPU_ID_RealsrNcnnVulkan_MultiGPU=0;
-    }
-    //======
-    MultiGPU_QMutex_RealsrNcnnVulkan.unlock();
-    return GPUInfo;
 }
 /*
 向多显卡的显卡信息列表中添加显卡信息

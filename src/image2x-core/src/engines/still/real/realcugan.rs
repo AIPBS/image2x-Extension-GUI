@@ -32,6 +32,92 @@ pub struct RealcuganDevice {
     pub tile: String,
 }
 
+/// One enabled device from the multi-GPU settings list.
+#[derive(Debug, Deserialize)]
+pub struct MediaDevice {
+    pub id: String,
+    pub tile: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+/// Raw widget values for the Real-CUGAN frame engines.
+#[derive(Debug, Deserialize)]
+pub struct MediaOptions {
+    pub multi_gpu: bool,
+    pub gpu: String,
+    pub tile: String,
+    pub threads: u32,
+    pub tta: bool,
+    pub variant: i32,
+    #[serde(default)]
+    pub devices: Vec<MediaDevice>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MediaPlan {
+    pub options: Vec<String>,
+    pub model: String,
+}
+
+/// Frame-engine argv for Real-CUGAN GIF, APNG and video passes.
+///
+/// A multi-GPU split keeps one thread per enabled device; the exchange then
+/// replaces the device lists with the allocated GPU for each pass.
+pub fn media_options(request: &MediaOptions) -> Result<MediaPlan, String> {
+    let model = match request.variant {
+        0 => "models-se",
+        1 => "models-pro",
+        2 => "models-nose",
+        _ => return Err("invalid Real-CUGAN model variant".into()),
+    };
+    let mut options = Vec::new();
+    if request.multi_gpu {
+        let devices: Vec<&MediaDevice> = request.devices.iter().filter(|d| d.enabled).collect();
+        if devices.is_empty() {
+            return Err("no enabled Real-CUGAN GPU".into());
+        }
+        let ids: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+        let tiles: Vec<&str> = devices.iter().map(|d| d.tile.as_str()).collect();
+        let per_gpu = (request.threads as usize / devices.len()).max(1);
+        let total = devices.len() * per_gpu;
+        let jobs = vec![per_gpu.to_string(); devices.len()].join(",");
+        options.extend([
+            "-g".into(),
+            ids.join(","),
+            "-t".into(),
+            tiles.join(","),
+            "-j".into(),
+            format!("{total}:{jobs}:{total}"),
+        ]);
+    } else {
+        if request.gpu != "auto" {
+            options.extend(["-g".into(), request.gpu.clone()]);
+        }
+        if request.tile.is_empty() {
+            return Err("invalid Real-CUGAN tile size".into());
+        }
+        let threads = request.threads.to_string();
+        options.extend([
+            "-t".into(),
+            request.tile.clone(),
+            "-j".into(),
+            format!("{threads}:{threads}:{threads}"),
+        ]);
+    }
+    if request.tta {
+        options.push("-x".into());
+    }
+    Ok(MediaPlan {
+        options,
+        model: model.into(),
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct RealcuganPlan {
     pub scale: i32,
@@ -207,7 +293,57 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, RealcuganDevice, RealcuganPlanRequest, RealcuganSettings};
+    use super::{
+        media_options, plan, MediaDevice, MediaOptions, RealcuganDevice, RealcuganPlanRequest,
+        RealcuganSettings,
+    };
+
+    fn media(multi_gpu: bool, threads: u32) -> MediaOptions {
+        MediaOptions {
+            multi_gpu,
+            gpu: "1".into(),
+            tile: "100".into(),
+            threads,
+            tta: multi_gpu,
+            variant: 0,
+            devices: vec![
+                MediaDevice {
+                    id: "0".into(),
+                    tile: "96".into(),
+                    enabled: true,
+                },
+                MediaDevice {
+                    id: "1".into(),
+                    tile: "64".into(),
+                    enabled: true,
+                },
+                MediaDevice {
+                    id: "2".into(),
+                    tile: "32".into(),
+                    enabled: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn single_gpu_media_options_keep_the_requested_device() {
+        let plan = media_options(&media(false, 4)).expect("valid options");
+        assert_eq!(plan.options, ["-g", "1", "-t", "100", "-j", "4:4:4"]);
+        assert_eq!(plan.model, "models-se");
+    }
+
+    #[test]
+    fn multi_gpu_media_options_split_threads_per_device() {
+        let plan = media_options(&media(true, 8)).expect("valid options");
+        assert_eq!(
+            plan.options,
+            ["-g", "0,1", "-t", "96,64", "-j", "8:4,4:8", "-x"]
+        );
+        let mut request = media(true, 1);
+        request.devices.retain(|device| device.id == "9");
+        assert!(media_options(&request).is_err());
+    }
 
     fn request(scale: i32, variant: i32, denoise: i32, multi_gpu: bool) -> RealcuganPlanRequest {
         let devices = if multi_gpu {

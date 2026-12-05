@@ -46,6 +46,8 @@
 #include "ui_mainwindow.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
+#include "gpu_selection_request.h"
+#include "media_planning_request.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMutexLocker>
@@ -115,7 +117,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {
+        [this, multiGpu, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
             if (!multiGpu) return;
             const QJsonObject polled = backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_poll"}, {"id", "real-gpu-poll"}, {"target_id", jobId}}, 1000);
@@ -130,47 +132,25 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
                 || double(qint64(generation)) != generation) return;
             const qint64 key = qint64(generation);
             if (!allocations.contains(key)) {
-                const QJsonValue devices = data.value("devices");
+                const QJsonValue devicesValue = data.value("devices");
                 const QJsonValue tileValue = data.value("tile");
-                if (!devices.isArray() || !tileValue.isString() || devices.toArray().isEmpty()) return;
-                QStringList ids;
-                for (const QJsonValue &device : devices.toArray()) {
+                if (!devicesValue.isArray() || !tileValue.isString() || devicesValue.toArray().isEmpty()) return;
+                QJsonArray devices;
+                for (const QJsonValue &device : devicesValue.toArray()) {
                     if (!device.isString() || device.toString().isEmpty()) return;
-                    ids.append(device.toString());
+                    devices.append(QJsonObject{{"id", device.toString()}, {"tile", tileValue.toString()},
+                                               {"enabled", true}});
                 }
-                {
-                    // Keep the cursor shared with existing workers, without holding its lock during IPC.
-                    QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-                    const QString tile = tileValue.toString();
-                    bool matches = GPUIDs_List_MultiGPU_RealCUGAN.size() == ids.size();
-                    for (int i = 0; matches && i < ids.size(); ++i) {
-                        const auto &gpu = GPUIDs_List_MultiGPU_RealCUGAN.at(i);
-                        matches = gpu.value("ID") == ids.at(i) && gpu.value("TileSize") == tile
-                            && gpu.value("isEnabled") == "true";
-                    }
-                    if (!matches) {
-                        const int previous = GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU;
-                        const QString next = previous >= 0 && previous < GPUIDs_List_MultiGPU_RealCUGAN.size()
-                            ? GPUIDs_List_MultiGPU_RealCUGAN.at(previous).value("ID") : QString();
-                        GPUIDs_List_MultiGPU_RealCUGAN.clear();
-                        for (const QString &id : ids)
-                            GPUIDs_List_MultiGPU_RealCUGAN.append(QMap<QString, QString>{
-                                {"ID", id}, {"TileSize", tile}, {"isEnabled", "true"}});
-                        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = qMax(0, ids.indexOf(next));
-                    }
-                    if (GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU < 0
-                        || GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU >= ids.size())
-                        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = 0;
-                    const int selected = GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU;
-                    allocations.insert(key, GPUIDs_List_MultiGPU_RealCUGAN.at(selected));
-                    GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = (selected + 1) % ids.size();
-                }
+                QString gpu, tile, selectionError;
+                if (!GpuSelection::next(backendClient, QStringLiteral("realcugan-ncnn-vulkan"), devices,
+                                        &gpu, &tile, &selectionError)) return;
+                allocations.insert(key, qMakePair(gpu, tile));
             }
             const auto selected = allocations.value(key);
             backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_supply"}, {"id", "real-gpu-supply"}, {"target_id", jobId},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
-                {"tile", selected.value("TileSize")}}, 1000);
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
+                {"tile", selected.second}}, 1000);
         });
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !data.value("cleanup_confirmed").toBool()) {
@@ -249,8 +229,29 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         return 0;
     }
     QStringList options;
-    if (realcugan) options = QProcess::splitCommand(
-        RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value()));
+    if (realcugan) {
+        QJsonArray devices;
+        {
+            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
+        }
+        QString diagnostic;
+        const QJsonObject plan = MediaPlanning::realcuganOptions(backendClient, {
+            {"multi_gpu", ui->checkBox_OutPath_isEnabled->isChecked()},
+            {"gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
+            {"tile", QString::number(ui->spinBox_retry->value())},
+            {"threads", ui->spinBox_ThreadNum_gif_internal->value()},
+            {"tta", ui->checkBox_OutPath_isEnabled->isChecked()},
+            {"variant", variant}, {"devices", devices}}, &diagnostic);
+        if (plan.isEmpty()) {
+            emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
+            emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
+        const QJsonArray composed = plan.value("options").toArray();
+        for (const QJsonValue &option : composed) options.append(option.toString());
+    }
     if (engineIndex == 1 && settings.value("gpu_on_demand").toBool()) {
         QJsonArray devices;
         {
@@ -279,15 +280,18 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         settings.insert("gpu_on_demand", false);
     }
     const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
-    const int modelIndex = options.indexOf(QStringLiteral("-m"));
-    if (modelIndex >= 0 && modelIndex + 1 < options.size())
-    {
-        options.removeAt(modelIndex + 1);
-        options.removeAt(modelIndex);
-    }
     const QString aspect = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("exact")
         : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit")
         : QStringLiteral("expand");
+    QString retryDiagnostic;
+    const QJsonObject retry = MediaPlanning::retryCount(backendClient,
+        ui->spinBox_retry->value(), ForceRetryCount, &retryDiagnostic);
+    if (retry.isEmpty()) {
+        emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
     const QString id = QStringLiteral("gif-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeoutMs = 3600000;
     QJsonObject request{
@@ -305,7 +309,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         {QStringLiteral("options"), QJsonArray::fromStringList(options)},
         {QStringLiteral("disable_resize"), ui->checkBox_DisableResize_gif->isChecked()},
         {QStringLiteral("optimize"), ui->checkBox_OptGIF->isChecked()},
-        {QStringLiteral("retry_count"), qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
+        {QStringLiteral("retry_count"), retry.value("retry_count")},
         {QStringLiteral("gpu_on_demand"), gpuOnDemand},
         {QStringLiteral("timeout_ms"), timeoutMs},
         {QStringLiteral("delete_original"), ui->checkBox_DelOriginal->isChecked()},
@@ -319,7 +323,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     };
     if (!realcugan) request.insert(QStringLiteral("engine_settings"), settings);
     bool cancelled = false, cancellationAccepted = false;
-    QMap<qint64, QMap<QString, QString>> allocations;
+    QMap<qint64, QPair<QString, QString>> allocations;
     const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
     int displayedPass = -1;
     const QJsonObject response = CancellableRequest::run(
@@ -341,33 +345,43 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
                 || double(qint64(generation)) != generation) return;
             const qint64 key = qint64(generation);
             if (!allocations.contains(key)) {
-                QMap<QString, QString> selected;
-                if (engine == "waifu2x-ncnn-vulkan") selected = Waifu2x_NCNN_Vulkan_MultiGPU();
-                else if (engine == "waifu2x-converter") selected = Waifu2xConverter_MultiGPU();
-                else if (engine == "anime4k") {
-                    const QStringList parts = QProcess::splitCommand(Anime4k_GetGPUInfo());
-                    if (parts.size() == 4 && parts.at(0) == "-h" && parts.at(2) == "-d") {
-                        selected["ID"] = parts.at(1);
-                        selected["TileSize"] = parts.at(3);
-                    }
+                QJsonArray devices;
+                if (engine == "waifu2x-ncnn-vulkan") {
+                    QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+                } else if (engine == "waifu2x-converter") {
+                    QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
+                } else if (engine == "anime4k") {
+                    devices = GpuSelection::anime4kDevices(ui->lineEdit_GPUs_Anime4k->text());
+                } else if (engine == "srmd-ncnn-vulkan") {
+                    QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+                } else if (engine == "realsr-ncnn-vulkan") {
+                    QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
+                } else if (engine == "realesrgan-ncnn-vulkan") {
+                    QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
+                } else if (engine == "realcugan-ncnn-vulkan") {
+                    QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
                 }
-                else if (engine == "srmd-ncnn-vulkan") selected = SrmdNcnnVulkan_MultiGPU();
-                else if (engine == "realsr-ncnn-vulkan") selected = RealsrNcnnVulkan_MultiGPU();
-                else if (engine == "realesrgan-ncnn-vulkan") selected = RealESRGAN_NCNN_Vulkan_MultiGPU();
-                else if (engine == "realcugan-ncnn-vulkan") selected = RealCUGAN_NCNN_Vulkan_MultiGPU();
-                allocations.insert(key, selected);
+                QString gpu, tile, selectionError;
+                if (!GpuSelection::next(backendClient, engine, devices, &gpu, &tile, &selectionError)
+                    || gpu.isEmpty() || tile.isEmpty()) {
+                    emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected GIF engine."));
+                    backendClient->cancelFramesBlocking(id);
+                    return;
+                }
+                allocations.insert(key, qMakePair(gpu, tile));
             }
             const auto selected = allocations.value(key);
-            if (selected.value("ID").isEmpty() || selected.value("TileSize").isEmpty()) {
-                emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected GIF engine."));
-                backendClient->cancelFramesBlocking(id);
-                return;
-            }
             if (waifu2x_STOP || QProcess_stop) return;
             backendClient->runRequestBlocking({
                 {"type", "srmd_gpu_supply"}, {"id", "gif-gpu-supply"}, {"target_id", id},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
-                {"tile", selected.value("TileSize")}}, 1000);
+                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
+                {"tile", selected.second}}, 1000);
           };
           supplyGpu();
           if (!showProgress || waifu2x_STOP || QProcess_stop) return;
@@ -453,22 +467,6 @@ int MainWindow::RealCUGAN_ncnn_vulkan_DetectGPU()
     }
     emit Send_RealCUGAN_ncnn_vulkan_DetectGPU_finished();
     return 0;
-}
-
-QMap<QString,QString> MainWindow::RealCUGAN_NCNN_Vulkan_MultiGPU()
-{
-    QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-    const int count = GPUIDs_List_MultiGPU_RealCUGAN.size();
-    if (count == 0) return {};
-    if (GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU < 0
-        || GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU >= count)
-        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = 0;
-    for (int checked = 0; checked < count; ++checked) {
-        const auto gpu = GPUIDs_List_MultiGPU_RealCUGAN.at(GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU);
-        GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = (GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU + 1) % count;
-        if (gpu.value("isEnabled") == "true") return gpu;
-    }
-    return {};
 }
 
 void MainWindow::on_checkBox_MultiGPU_RealCUGAN_stateChanged(int)
@@ -603,247 +601,6 @@ void MainWindow::on_pushButton_Add_TileSize_RealCUGAN_clicked()
 void MainWindow::on_pushButton_Minus_TileSize_RealCUGAN_clicked()
 {
     ui->spinBox_retry->setValue(MinusTileSize_NCNNVulkan_Converter(ui->spinBox_retry->value()));
-}
-
-/*
-计算 临时放大倍率
-result_map["ScaleRatio_tmp"] = ScaleRatio_tmp;
-result_map["Initial_ScaleRatio"] = Initial_ScaleRatio;
-*/
-QMap<QString,int> MainWindow::Calculate_ScaleRatio_RealCUGAN_NCNNVulkan(int ScaleRatio)
-{
-    int ScaleRatio_tmp=0;
-    int Initial_ScaleRatio=0;
-    //检查是否启用了"总是使用2x倍率"
-    bool AlwaysUse2x = ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked();
-    do
-    {
-        if(ScaleRatio<=1)
-        {
-            ScaleRatio_tmp = 2;
-            Initial_ScaleRatio = 2;
-            break;
-        }
-        //如果启用了"总是使用2x倍率"
-        if(AlwaysUse2x)
-        {
-            Initial_ScaleRatio = 2;
-            if((ScaleRatio%2)==0)
-            {
-                ScaleRatio_tmp = ScaleRatio;
-            }
-            else
-            {
-                ScaleRatio_tmp = ScaleRatio+1;
-            }
-            if((ScaleRatio_tmp&(ScaleRatio_tmp-1))!=0)
-            {
-                for(int i=1; true; i++)
-                {
-                    int pow_ =pow(2,i);
-                    if(pow_>=ScaleRatio_tmp)
-                    {
-                        ScaleRatio_tmp=pow_;
-                        break;
-                    }
-                }
-            }
-            break;
-        }
-        //判断是否为原生支持的倍率
-        if(ScaleRatio>=2&&ScaleRatio<=4)
-        {
-            ScaleRatio_tmp=ScaleRatio;
-            Initial_ScaleRatio=ScaleRatio;
-            break;
-        }
-        //开始判断是否是3的幂
-        if(387420489%ScaleRatio==0)
-        {
-            ScaleRatio_tmp = ScaleRatio;
-            Initial_ScaleRatio = 3;
-            break;
-        }
-        //判断是否是4的幂
-        if((ScaleRatio%2)==0)
-        {
-            ScaleRatio_tmp = ScaleRatio;
-        }
-        else
-        {
-            ScaleRatio_tmp = ScaleRatio+1;
-        }
-        if((((ScaleRatio_tmp&(ScaleRatio_tmp-1))==0)&&(ScaleRatio_tmp&0x555555555))==true)
-        {
-            Initial_ScaleRatio = 4;
-            break;
-        }
-        //判断是否是2的幂
-        if((ScaleRatio_tmp&(ScaleRatio_tmp-1))==0)
-        {
-            Initial_ScaleRatio = 2;
-            break;
-        }
-        //谁的幂都不是,就比谁更近
-        int res_2=0;
-        int res_3=0;
-        int res_4=0;
-        int pow_ = 0;
-        for(int i=1; true; i++)
-        {
-            pow_ =pow(2,i);
-            if(pow_>=ScaleRatio)
-            {
-                res_2=pow_;
-                break;
-            }
-        }
-        for(int i=1; true; i++)
-        {
-            pow_ =pow(3,i);
-            if(pow_>=ScaleRatio)
-            {
-                res_3=pow_;
-                break;
-            }
-        }
-        for(int i=1; true; i++)
-        {
-            pow_ =pow(4,i);
-            if(pow_>=ScaleRatio)
-            {
-                res_4=pow_;
-                break;
-            }
-        }
-        QList<int> sort_list;
-        sort_list<<res_2<<res_3<<res_4;
-        std::sort(sort_list.begin(),sort_list.end());
-        int small_res = sort_list.at(0);
-        if(small_res == res_4)
-        {
-            ScaleRatio_tmp=res_4;
-            Initial_ScaleRatio=4;
-            break;
-        }
-        if(small_res == res_3)
-        {
-            ScaleRatio_tmp=res_3;
-            Initial_ScaleRatio=3;
-            break;
-        }
-        if(small_res == res_2)
-        {
-            ScaleRatio_tmp=res_2;
-            Initial_ScaleRatio=2;
-            break;
-        }
-        Initial_ScaleRatio=2;
-        if((ScaleRatio%2)==0)
-        {
-            ScaleRatio_tmp = ScaleRatio;
-        }
-        else
-        {
-            ScaleRatio_tmp = ScaleRatio+1;
-        }
-        if((ScaleRatio_tmp&(ScaleRatio_tmp-1))!=0)
-        {
-            for(int i=1; true; i++)
-            {
-                int pow_ =pow(2,i);
-                if(pow_>=ScaleRatio_tmp)
-                {
-                    ScaleRatio_tmp=pow_;
-                    break;
-                }
-            }
-        }
-        break;
-    }
-    while(false);
-    QMap<QString,int> result_map;
-    result_map["ScaleRatio_tmp"] = ScaleRatio_tmp;
-    result_map["Initial_ScaleRatio"] = Initial_ScaleRatio;
-    return result_map;
-}
-
-/*
-RealCUGAN_NCNN_Vulkan
-读取引擎配置
-*/
-QString MainWindow::RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum)
-{
-    QString RealCUGAN_NCNN_Vulkan_Settings_str = " ";
-    if(ui->checkBox_OutPath_isEnabled->isChecked()==false)
-    {
-        //==========单显卡==========
-        if(ui->comboBox_GPUID_RealCUGAN->currentText()!="auto")
-        {
-            RealCUGAN_NCNN_Vulkan_Settings_str.append("-g "+ui->comboBox_GPUID_RealCUGAN->currentText()+" ");
-        }
-        RealCUGAN_NCNN_Vulkan_Settings_str.append("-t "+QString::number(ui->spinBox_retry->value(),10)+" ");
-        QString jobs_num_str = QString("%1").arg(ThreadNum);
-        RealCUGAN_NCNN_Vulkan_Settings_str.append("-j "+jobs_num_str+":"+jobs_num_str+":"+jobs_num_str+" ");
-    }
-    else
-    {
-        int NumOfGPUs_Available = GPUIDs_List_MultiGPU_RealCUGAN.size();
-        int NumOfGPUs_Enabled = 0;
-        QString GPU_ID_cmd = "-g ";
-        QString TileSize_cmd = "-t ";
-        for(int i=0; i<NumOfGPUs_Available; i++)
-        {
-            QMap<QString,QString> GPUInfo = GPUIDs_List_MultiGPU_RealCUGAN.at(i);
-            if(GPUInfo["isEnabled"] != "true")continue;
-            NumOfGPUs_Enabled++;
-            if(i==0)
-            {
-                GPU_ID_cmd.append(GPUInfo["ID"]);
-                TileSize_cmd.append(GPUInfo["TileSize"]);
-            }
-            else
-            {
-                GPU_ID_cmd.append(","+GPUInfo["ID"]);
-                TileSize_cmd.append(","+GPUInfo["TileSize"]);
-            }
-        }
-        RealCUGAN_NCNN_Vulkan_Settings_str.append(GPU_ID_cmd+" ");
-        RealCUGAN_NCNN_Vulkan_Settings_str.append(TileSize_cmd+" ");
-        int NumOfThreads_PerGPU = ThreadNum/NumOfGPUs_Enabled;
-        if(NumOfThreads_PerGPU<1)NumOfThreads_PerGPU=1;
-        int LoadAndWrite_tnum = NumOfGPUs_Enabled*NumOfThreads_PerGPU;
-        QString Jobs_cmd = "";
-        for(int i=0; i<NumOfGPUs_Enabled; i++)
-        {
-            if(i==0)
-            {
-                Jobs_cmd.append(QString("%1").arg(NumOfThreads_PerGPU));
-            }
-            else
-            {
-                Jobs_cmd.append(QString(",%1").arg(NumOfThreads_PerGPU));
-            }
-        }
-        RealCUGAN_NCNN_Vulkan_Settings_str.append(QString("-j %1:").arg(LoadAndWrite_tnum)+Jobs_cmd+QString(":%1 ").arg(LoadAndWrite_tnum));
-    }
-    //TTA
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
-    {
-        RealCUGAN_NCNN_Vulkan_Settings_str.append("-x ");
-    }
-    //Model - select variant based on comboBox_ModelVariant_RealCUGAN
-    QString engine_folder = resolveEngineDirectory(Current_Path, "realcugan-ncnn-vulkan");
-    QString model_variant = "";
-    switch(ui->comboBox_ModelVariant_RealCUGAN->currentIndex())
-    {
-        case 0: model_variant = "models-se"; break;
-        case 1: model_variant = "models-pro"; break;
-        case 2: model_variant = "models-nose"; break;
-    }
-    RealCUGAN_NCNN_Vulkan_Settings_str.append("-m \""+engine_folder+"/"+model_variant+"\" ");
-    //=======================================
-    return RealCUGAN_NCNN_Vulkan_Settings_str;
 }
 
 void MainWindow::on_checkBox_TTA_RealCUGAN_clicked()

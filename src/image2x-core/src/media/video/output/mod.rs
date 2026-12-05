@@ -10,3 +10,4 @@
 pub(crate) mod assembly;
 pub(crate) mod audio;
 pub(crate) mod clips;
+pub(crate) mod options;

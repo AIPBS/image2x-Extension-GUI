@@ -53,32 +53,22 @@ pub struct SelectedGpu {
 }
 
 pub(crate) fn select_gpu(request: GpuSelection) -> Result<SelectedGpu, String> {
-    let count = request.gpus.len();
-    if count == 0 {
-        return Err("no enabled Real-ESRGAN GPU".into());
-    }
-    let mut cursor =
-        usize::try_from(request.cursor.max(0)).map_err(|_| "invalid GPU cursor")? % count;
-    for _ in 0..count {
-        let selected = &request.gpus[cursor];
-        cursor = (cursor + 1) % count;
-        if selected.enabled {
-            let tile = selected
-                .tile
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| "invalid Real-ESRGAN GPU tile")?;
-            if selected.id.is_empty() {
-                return Err("invalid Real-ESRGAN GPU ID".into());
-            }
-            return Ok(SelectedGpu {
-                gpu: selected.id.clone(),
-                tile,
-                next_cursor: cursor,
-            });
-        }
-    }
-    Err("no enabled Real-ESRGAN GPU".into())
+    let cursor = usize::try_from(request.cursor.max(0)).map_err(|_| "invalid GPU cursor")?;
+    let gpus: Vec<crate::engines::selection::Gpu> = request
+        .gpus
+        .into_iter()
+        .map(|gpu| crate::engines::selection::Gpu {
+            id: gpu.id,
+            tile: gpu.tile,
+            enabled: gpu.enabled,
+        })
+        .collect();
+    let selected = crate::engines::selection::select_at("Real-ESRGAN", &gpus, cursor)?;
+    Ok(SelectedGpu {
+        gpu: selected.gpu,
+        tile: selected.tile,
+        next_cursor: selected.next_cursor,
+    })
 }
 
 fn next_power(base: i32, target: i32) -> Result<i32, String> {

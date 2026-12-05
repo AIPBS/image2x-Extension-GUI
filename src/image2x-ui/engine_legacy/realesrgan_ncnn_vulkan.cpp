@@ -42,6 +42,7 @@
 
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
+#include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 
 int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
@@ -95,36 +96,22 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
             const qint64 generation = qint64(number);
             if (double(generation) != number) return;
             if (!allocations.contains(generation)) {
-                // The mutex also protects animated workers' cursor. It is held
-                // only for this bounded selection request, never for an engine.
-                QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
                 QJsonArray devices;
-                for (const auto &device : GPUIDs_List_MultiGPU_RealESRGAN) {
-                    devices.append(QJsonObject{{"id", device.value("ID")},
-                        {"tile", device.value("TileSize")},
-                        {"enabled", device.value("isEnabled") == QStringLiteral("true")}});
+                {
+                    // The widget list is the engine's device source, not its cursor.
+                    QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
                 }
-                const QString selectId = QStringLiteral("realesrgan-select-%1")
-                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-                const QJsonObject response = backendClient->runRequestBlocking({
-                    {"type", "realesrgan_gpu_selection"}, {"id", selectId},
-                    {"gpus", devices}, {"cursor", GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU}
-                }, 1000);
-                const QJsonObject selected = response.value("data").toObject();
-                const QJsonValue next = selected.value("next_cursor");
-                const QJsonValue tile = selected.value("tile");
-                if (response.value("id").toString() == selectId && response.value("ok").toBool()
-                    && response.value("event").toString() == QStringLiteral("realesrgan_gpu_selection")
-                    && !selected.value("gpu").toString().isEmpty() && tile.isDouble()
-                    && next.isDouble() && next.toInt(-1) >= 0 && next.toInt(-1) < devices.size()) {
-                    allocations.insert(generation, QJsonArray{QJsonObject{
-                        {"gpu", selected.value("gpu")}, {"tile", tile}}});
-                    GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = next.toInt();
+                QJsonObject selected;
+                QString selectionError;
+                if (!GpuSelection::next(backendClient, QStringLiteral("realesrgan-ncnn-vulkan"),
+                                        devices, &selected, &selectionError)) {
+                    qWarning().noquote() << "[image2x] Waifu GPU selection failed:" << selectionError;
+                    backendClient->cancelFramesBlocking(jobId);
+                    return;
                 }
-            }
-            if (!allocations.contains(generation)) {
-                backendClient->cancelFramesBlocking(jobId);
-                return;
+                allocations.insert(generation, QJsonArray{QJsonObject{
+                    {"gpu", selected.value("gpu")}, {"tile", selected.value("tile")}}});
             }
             backendClient->runRequestBlocking({
                 {"type", "waifu_gpu_reply"}, {"id", QStringLiteral("realesrgan-gpu-%1")
@@ -192,50 +179,6 @@ int MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU()
     return 0;
 }
 /*
-RealESRGAN_NCNN_Vulkan_MultiGPU
-向RealESRGAN_NCNN_Vulkan_ReadSettings()提交显卡信息.
-通过 轮流提交显卡信息+多线程 一起实现多显卡
-*/
-QMap<QString,QString> MainWindow::RealESRGAN_NCNN_Vulkan_MultiGPU()
-{
-    MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan.lock();
-    //====
-    int MAX_GPU_ID_RealESRGAN = GPUIDs_List_MultiGPU_RealESRGAN.size()-1;
-    if(GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_RealESRGAN)
-    {
-        GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU=0;
-    }
-    //======
-    QMap<QString,QString> GPUInfo;
-    do
-    {
-        GPUInfo = GPUIDs_List_MultiGPU_RealESRGAN.at(GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU++;
-            if(GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_RealESRGAN)
-            {
-                GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU=0;
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-    while(true);
-    //======
-    GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU++;
-    if(GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU>MAX_GPU_ID_RealESRGAN)
-    {
-        GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU=0;
-    }
-    //======
-    MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan.unlock();
-    return GPUInfo;
-}
-
-/*
 RealESRGAN 块大小调整按钮
 */
 void MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked()
@@ -246,147 +189,6 @@ void MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked()
 void MainWindow::on_pushButton_Minus_TileSize_RealESRGAN_clicked()
 {
     ui->spinBox_TileSize_RealESRGAN->setValue(MinusTileSize_NCNNVulkan_Converter(ui->spinBox_TileSize_RealESRGAN->value()));
-}
-
-/*
-计算 临时放大倍率
-result_map["ScaleRatio_tmp"] = ScaleRatio_tmp;
-result_map["Initial_ScaleRatio"] = Initial_ScaleRatio;
-*/
-QMap<QString,int> MainWindow::Calculate_ScaleRatio_RealESRGAN_NCNNVulkan(int ScaleRatio)
-{
-    int ScaleRatio_tmp=0;
-    int Initial_ScaleRatio=0;
-    do
-    {
-        //判断是否为1
-        if(ScaleRatio<=1)
-        {
-            ScaleRatio_tmp = 2;
-            Initial_ScaleRatio = 2;
-            break;
-        }
-        //判断是否为原生支持的倍率
-        if(ScaleRatio>=2&&ScaleRatio<=4)
-        {
-            ScaleRatio_tmp=ScaleRatio;
-            Initial_ScaleRatio=ScaleRatio;
-            break;
-        }
-        //若不是原生支持,则判断是否为2,3,4中某个数的幂
-        //开始判断是否是3的幂
-        if(387420489%ScaleRatio==0)
-        {
-            ScaleRatio_tmp = ScaleRatio;
-            Initial_ScaleRatio = 3;
-            break;
-        }
-        //开始判断是否是2和4的幂,先转换为偶数
-        if((ScaleRatio%2)==0)
-        {
-            ScaleRatio_tmp = ScaleRatio;
-        }
-        else
-        {
-            ScaleRatio_tmp = ScaleRatio+1;
-        }
-        //判断是否是4的幂
-        if((((ScaleRatio_tmp&(ScaleRatio_tmp-1))==0)&&(ScaleRatio_tmp&0x555555555))==true)
-        {
-            Initial_ScaleRatio = 4;
-            break;
-        }
-        //判断是否是2的幂
-        if((ScaleRatio_tmp&(ScaleRatio_tmp-1))==0)
-        {
-            Initial_ScaleRatio = 2;
-            break;
-        }
-        //谁的幂都不是,就比谁更近
-        int res_2=0;
-        int res_3=0;
-        int res_4=0;
-        int pow_ = 0;
-        for(int i=1; true; i++)
-        {
-            pow_ =pow(2,i);
-            if(pow_>=ScaleRatio)
-            {
-                res_2=pow_;
-                break;
-            }
-        }
-        for(int i=1; true; i++)
-        {
-            pow_ =pow(3,i);
-            if(pow_>=ScaleRatio)
-            {
-                res_3=pow_;
-                break;
-            }
-        }
-        for(int i=1; true; i++)
-        {
-            pow_ =pow(4,i);
-            if(pow_>=ScaleRatio)
-            {
-                res_4=pow_;
-                break;
-            }
-        }
-        QList<int> sort_list;
-        sort_list<<res_2<<res_3<<res_4;
-        std::sort(sort_list.begin(),sort_list.end());
-        int small_res = sort_list.at(0);
-        if(small_res == res_4)
-        {
-            ScaleRatio_tmp=res_4;
-            Initial_ScaleRatio=4;
-            break;
-        }
-        if(small_res == res_3)
-        {
-            ScaleRatio_tmp=res_3;
-            Initial_ScaleRatio=3;
-            break;
-        }
-        if(small_res == res_2)
-        {
-            ScaleRatio_tmp=res_2;
-            Initial_ScaleRatio=2;
-            break;
-        }
-        //当倍率为非原生时
-        Initial_ScaleRatio=2;
-        //如果设定的scaleRatio不是偶数,则+1,并输出到tmp
-        if((ScaleRatio%2)==0)
-        {
-            ScaleRatio_tmp = ScaleRatio;
-        }
-        else
-        {
-            ScaleRatio_tmp = ScaleRatio+1;
-        }
-        //判断是否为2的幂数
-        if((ScaleRatio_tmp&(ScaleRatio_tmp-1))!=0)
-        {
-            for(int i=1; true; i++)
-            {
-                int pow_ =pow(2,i);
-                if(pow_>=ScaleRatio_tmp)
-                {
-                    ScaleRatio_tmp=pow_;
-                    break;
-                }
-            }
-        }
-        break;
-    }
-    while(false);
-    QMap<QString,int> result_map;
-    result_map["ScaleRatio_tmp"] = ScaleRatio_tmp;
-    result_map["Initial_ScaleRatio"] = Initial_ScaleRatio;
-    return result_map;
 }
 
 void MainWindow::on_checkBox_TTA_RealESRGAN_clicked()

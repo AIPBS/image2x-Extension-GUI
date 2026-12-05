@@ -104,6 +104,8 @@ HEADERS += \
     ipc/cancellable_request.h \
     ipc/engine_identity.h \
     ipc/gpu_detection_request.h \
+    ipc/gpu_selection_request.h \
+    ipc/media_planning_request.h \
     ipc/processing_names.h \
     ipc/frame_request.h \
     presentation/compatibility_presentation.h \

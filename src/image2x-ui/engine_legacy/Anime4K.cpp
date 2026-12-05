@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QUuid>
 #include "ui_mainwindow.h"
+#include "gpu_selection_request.h"
 /*
 处理图片
 */
@@ -73,6 +74,7 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"post_processing_filters", QJsonValue(QJsonValue::Null)},
         {"gpu", QJsonValue(QJsonValue::Null)}};
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonArray animeDevices = GpuSelection::anime4kDevices(ui->lineEdit_GPUs_Anime4k->text());
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -85,7 +87,7 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"check_alpha", !ReProcess_MissingAlphaChannel},
         {"pre_filter_enabled", ui->checkBox_EnablePreProcessing_Anime4k->isChecked()}, {"pre_filter_flags", pre},
         {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}}, 2147483647,
-        [this, allocateGpu, allocations = QMap<qint64, QJsonArray>(),
+        [this, allocateGpu, animeDevices, allocations = QMap<qint64, QJsonArray>(),
          selectedPasses = QList<QJsonArray>(), activeCycle = quint64(0), pass = 0]
         (const QString &jobId, quint64 cycle) mutable {
             if (!allocateGpu) return;
@@ -106,14 +108,15 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
                 if (pass < selectedPasses.size()) {
                     allocations.insert(key, selectedPasses.at(pass));
                 } else {
-                    const QStringList selected = QProcess::splitCommand(Anime4k_GetGPUInfo());
-                    bool validPlatform = false, validDevice = false;
-                    if (selected.size() != 4) { backendClient->cancelFramesBlocking(jobId); return; }
-                    const uint platform = selected.at(1).toUInt(&validPlatform);
-                    const uint device = selected.at(3).toUInt(&validDevice);
-                    if (!validPlatform || !validDevice) { backendClient->cancelFramesBlocking(jobId); return; }
+                    QJsonObject selected;
+                    QString selectionError;
+                    if (!GpuSelection::next(backendClient, QStringLiteral("anime4k"), animeDevices,
+                                            &selected, &selectionError)) {
+                        backendClient->cancelFramesBlocking(jobId);
+                        return;
+                    }
                     const QJsonArray selection{QJsonObject{
-                        {"gpu", QString::number(platform)}, {"tile", double(device)}}};
+                        {"gpu", selected.value("gpu")}, {"tile", selected.value("tile")}}};
                     selectedPasses.append(selection);
                     allocations.insert(key, selection);
                 }
@@ -152,176 +155,6 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     const QString finalPath = result.value("output_path").toString();
     FinishStillImageOutcome(rowNum, original, finalPath);
     return 0;
-}
-/*
-预读取引擎配置
-*/
-QString MainWindow::Anime4k_PreLoad_Settings()
-{
-    QString Anime4k_Settings_str = " ";
-    //快速模式
-    if(ui->checkBox_FastMode_Anime4K->isChecked())
-    {
-        Anime4k_Settings_str.append("-f ");
-    }
-    //GPU加速
-    if(ui->checkBox_GPUMode_Anime4K->isChecked())
-    {
-        Anime4k_Settings_str.append("-q ");
-        //加载GPGPU模式
-        QString GPGPU_Model = ui->comboBox_GPGPUModel_A4k->currentText().toLower().trimmed();
-        Anime4k_Settings_str.append("-M "+GPGPU_Model+" ");
-        //加载OpenCL选项
-        if(GPGPU_Model=="opencl")
-        {
-            if(ui->checkBox_OpenCLParallelIO_A4k->isChecked())Anime4k_Settings_str.append("-P ");
-            Anime4k_Settings_str.append("-Q "+QString::number(ui->spinBox_OpenCLCommandQueues_A4k->value(),10)+" ");
-        }
-    }
-    //ACNet
-    if(ui->checkBox_ACNet_Anime4K->isChecked())
-    {
-        Anime4k_Settings_str.append("-w ");//启用acnet
-        if(ui->checkBox_HDNMode_Anime4k->isChecked())
-        {
-            Anime4k_Settings_str.append("-H ");//启用HDN
-        }
-        return Anime4k_Settings_str;
-    }
-    //============= 非ACNET选项 ===========
-    //Passes
-    Anime4k_Settings_str.append("-p "+QString::number(ui->spinBox_Passes_Anime4K->value(),10)+" ");
-    //Push color count
-    Anime4k_Settings_str.append("-n "+QString::number(ui->spinBox_PushColorCount_Anime4K->value(),10)+" ");
-    //Push color strength
-    Anime4k_Settings_str.append("-c "+QString::number(ui->doubleSpinBox_PushColorStrength_Anime4K->value(),'f',2)+" ");
-    //Push gradient strength
-    Anime4k_Settings_str.append("-g "+QString::number(ui->doubleSpinBox_PushGradientStrength_Anime4K->value(),'f',2)+" ");
-    //Pre-processing
-    if(ui->checkBox_EnablePreProcessing_Anime4k->isChecked())
-    {
-        Anime4k_Settings_str.append("-b ");
-        uint8_t PreProcessingFilters = 0;
-        //读取滤镜选择情况
-        if (ui->checkBox_MedianBlur_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=1;
-        }
-        if (ui->checkBox_MeanBlur_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=2;
-        }
-        if (ui->checkBox_CASSharping_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=4;
-        }
-        if (ui->checkBox_GaussianBlurWeak_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=8;
-        }
-        if (ui->checkBox_GaussianBlur_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=16;
-        }
-        if (ui->checkBox_BilateralFilter_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=32;
-        }
-        if (ui->checkBox_BilateralFilterFaster_Pre_Anime4k->isChecked())
-        {
-            PreProcessingFilters|=64;
-        }
-        //生成添加滤镜指令
-        if(PreProcessingFilters!=0)
-        {
-            Anime4k_Settings_str.append("-r "+QString::number(PreProcessingFilters,10)+" ");
-        }
-        else
-        {
-            Anime4k_Settings_str.append("-r 4 ");
-        }
-    }
-    //Post-processing
-    if(ui->checkBox_EnablePostProcessing_Anime4k->isChecked())
-    {
-        Anime4k_Settings_str.append("-a ");
-        uint8_t PostProcessingFilters = 0;
-        //读取滤镜选择情况
-        if (ui->checkBox_MedianBlur_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=1;
-        }
-        if (ui->checkBox_MeanBlur_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=2;
-        }
-        if (ui->checkBox_CASSharping_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=4;
-        }
-        if (ui->checkBox_GaussianBlurWeak_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=8;
-        }
-        if (ui->checkBox_GaussianBlur_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=16;
-        }
-        if (ui->checkBox_BilateralFilter_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=32;
-        }
-        if (ui->checkBox_BilateralFilterFaster_Post_Anime4k->isChecked())
-        {
-            PostProcessingFilters|=64;
-        }
-        //生成添加滤镜指令
-        if(PostProcessingFilters!=0)
-        {
-            Anime4k_Settings_str.append("-e "+QString::number(PostProcessingFilters,10)+" ");
-        }
-        else
-        {
-            Anime4k_Settings_str.append("-e 4 ");
-        }
-    }
-    return Anime4k_Settings_str;
-}
-
-QString MainWindow::Anime4k_GetGPUInfo()
-{
-    GetGPUInfo_QMutex_Anime4k.lock();
-    //====
-    QStringList GPU_List = ui->lineEdit_GPUs_Anime4k->text().trimmed().remove(" ").remove("　").split(":");
-    GPU_List.removeDuplicates();
-    GPU_List.removeAll("");
-    //====
-    int MAX_GPU_ID_Anime4k = GPU_List.size()-1;
-    if(GPU_ID_Anime4k_GetGPUInfo>MAX_GPU_ID_Anime4k)
-    {
-        GPU_ID_Anime4k_GetGPUInfo=0;
-    }
-    //======
-    QString GPUInfo="";
-    QStringList PID_DID = GPU_List.at(GPU_ID_Anime4k_GetGPUInfo).split(",");
-    PID_DID.removeAll("");
-    if(PID_DID.size()==2)
-    {
-        GPUInfo = "-h "+PID_DID.at(0).trimmed()+" -d "+PID_DID.at(1).trimmed();
-    }
-    else
-    {
-        GPUInfo = "-h 0 -d 0";
-    }
-    //======
-    GPU_ID_Anime4k_GetGPUInfo++;
-    if(GPU_ID_Anime4k_GetGPUInfo>MAX_GPU_ID_Anime4k)
-    {
-        GPU_ID_Anime4k_GetGPUInfo=0;
-    }
-    //======
-    GetGPUInfo_QMutex_Anime4k.unlock();
-    return GPUInfo;
 }
 /*
 列出可用的GPUs

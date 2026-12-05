@@ -8,6 +8,7 @@
 //! APNG decoding, job execution, metadata and progress.
 
 pub(crate) mod codec;
+pub(crate) mod geometry;
 pub(crate) mod job;
 pub(crate) mod metadata;
 pub(crate) mod progress;

@@ -4,6 +4,8 @@
 #include "cancellable_request.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
+#include "gpu_selection_request.h"
+#include "media_planning_request.h"
 #include <QJsonArray>
 #include <QUuid>
 #include <chrono>
@@ -52,19 +54,20 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         fail(tr("Invalid APNG dimensions: ") + source);
         return;
     }
-    const bool resize = custom || requested != int(requested);
-    const int width = custom ? resolution.record.value("width").toInt()
-        : resize ? qRound(originalWidth * requested) : 0;
-    const int height = custom ? resolution.record.value("height").toInt()
-        : resize ? qRound(originalHeight * requested) : 0;
-    if (resize && (width <= 0 || height <= 0)) {
+    QString geometryDiagnostic;
+    const QJsonObject geometry = MediaPlanning::apngGeometry(backendClient, originalWidth,
+        originalHeight, requested,
+        custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue(),
+        custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue(),
+        &geometryDiagnostic);
+    if (geometry.isEmpty()) {
         fail(tr("Invalid APNG output dimensions: ") + source);
         return;
     }
-    const int scale = resize
-        ? qMax(1, qMax((width + originalWidth - 1) / originalWidth,
-                       (height + originalHeight - 1) / originalHeight))
-        : int(requested);
+    const int scale = geometry.value("scale").toInt();
+    const bool resize = geometry.value("resize_mode").toString() == QStringLiteral("exact");
+    const int width = geometry.value("width").toInt();
+    const int height = geometry.value("height").toInt();
     const QJsonObject plan = AnimationRequest::flow(backendClient, {
         {"action", "plan"}, {"source", source}, {"scale", requested},
         {"scale_label", QString("%1").arg(requested)}, {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
@@ -112,27 +115,36 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
     QStringList options;
     const bool realcugan = engineIndex == 8;
-    if (realcugan && gpuOnDemand) {
-        bool enabled = false;
+    if (realcugan) {
+        QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-            for (const auto &gpu : GPUIDs_List_MultiGPU_RealCUGAN)
-                enabled = enabled || gpu.value("isEnabled") == "true";
+            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
         }
-        if (!enabled) {
+        QString diagnostic;
+        const QJsonObject plan = MediaPlanning::realcuganOptions(backendClient, {
+            {"multi_gpu", gpuOnDemand},
+            {"gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
+            {"tile", QString::number(ui->spinBox_retry->value())},
+            {"threads", ui->spinBox_ThreadNum_gif_internal->value()},
+            {"tta", gpuOnDemand},
+            {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
+            {"devices", devices}}, &diagnostic);
+        if (plan.isEmpty()) {
             cleanup();
             fail(tr("No Real-CUGAN GPU is enabled."));
             return;
         }
+        const QJsonArray composed = plan.value("options").toArray();
+        for (const QJsonValue &option : composed) options.append(option.toString());
     }
-    if (realcugan) {
-        options = QProcess::splitCommand(RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(
-            ui->spinBox_ThreadNum_gif_internal->value()));
-        const int modelIndex = options.indexOf(QStringLiteral("-m"));
-        if (modelIndex >= 0 && modelIndex + 1 < options.size()) {
-            options.removeAt(modelIndex + 1);
-            options.removeAt(modelIndex);
-        }
+    QString retryDiagnostic;
+    const QJsonObject retry = MediaPlanning::retryCount(backendClient,
+        ui->spinBox_retry->value(), ForceRetryCount, &retryDiagnostic);
+    if (retry.isEmpty()) {
+        cleanup();
+        fail(tr("Unable to plan APNG processing: ") + retryDiagnostic);
+        return;
     }
     const QString id = QStringLiteral("apng-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
@@ -144,7 +156,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
                               : ui->spinBox_DenoiseLevel_gif->value()}, {"model", model},
         {"options", QJsonArray::fromStringList(options)}, {"resize_mode", resize ? "exact" : "none"},
         {"width", width}, {"height", height}, {"disable_resize", false}, {"optimize", false},
-        {"retry_count", qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
+        {"retry_count", retry.value("retry_count")},
         {"timeout_ms", timeout}, {"gpu_on_demand", gpuOnDemand},
         {"finish", QJsonObject{
             {"delete_original", ui->checkBox_DelOriginal->isChecked()},
@@ -162,11 +174,11 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     }
     bool cancellationAccepted = false;
     bool stopObserved = false;
-    QMap<qint64, QMap<QString, QString>> allocations;
+    QMap<qint64, QPair<QString, QString>> allocations;
     int displayedPass = -1;
     const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &stopObserved, &cancellationAccepted,
-        [this, id, source, engineIndex, gpuOnDemand, showProgress, &allocations, &displayedPass] {
+        [this, id, source, engine, gpuOnDemand, showProgress, &allocations, &displayedPass] {
             if (waifu2x_STOP || QProcess_stop) return;
             if (gpuOnDemand) {
                 const QJsonObject poll = backendClient->runRequestBlocking({
@@ -182,33 +194,43 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
                     const qint64 key = qint64(generation);
                     if (waifu2x_STOP || QProcess_stop) return;
                     if (!allocations.contains(key)) {
-                        QMap<QString, QString> selected;
-                        if (engineIndex == 0) selected = Waifu2x_NCNN_Vulkan_MultiGPU();
-                        else if (engineIndex == 1) selected = Waifu2xConverter_MultiGPU();
-                        else if (engineIndex == 3) {
-                            const QStringList parts = QProcess::splitCommand(Anime4k_GetGPUInfo());
-                            if (parts.size() == 4 && parts.at(0) == "-h" && parts.at(2) == "-d") {
-                                selected["ID"] = parts.at(1);
-                                selected["TileSize"] = parts.at(3);
-                            }
+                        QJsonArray devices;
+                        if (engine == "waifu2x-ncnn-vulkan") {
+                            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+                        } else if (engine == "waifu2x-converter") {
+                            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
+                        } else if (engine == "anime4k") {
+                            devices = GpuSelection::anime4kDevices(ui->lineEdit_GPUs_Anime4k->text());
+                        } else if (engine == "srmd-ncnn-vulkan") {
+                            QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+                        } else if (engine == "realsr-ncnn-vulkan") {
+                            QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
+                        } else if (engine == "realesrgan-ncnn-vulkan") {
+                            QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
+                        } else if (engine == "realcugan-ncnn-vulkan") {
+                            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
                         }
-                        else if (engineIndex == 2) selected = SrmdNcnnVulkan_MultiGPU();
-                        else if (engineIndex == 5) selected = RealsrNcnnVulkan_MultiGPU();
-                        else if (engineIndex == 7) selected = RealESRGAN_NCNN_Vulkan_MultiGPU();
-                        else if (engineIndex == 8) selected = RealCUGAN_NCNN_Vulkan_MultiGPU();
-                        allocations.insert(key, selected);
+                        QString gpu, tile, selectionError;
+                        if (!GpuSelection::next(backendClient, engine, devices, &gpu, &tile,
+                                                &selectionError)) {
+                            emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected APNG engine."));
+                            backendClient->cancelFramesBlocking(id);
+                            return;
+                        }
+                        allocations.insert(key, qMakePair(gpu, tile));
                     }
                     const auto selected = allocations.value(key);
-                    if (selected.value("ID").isEmpty() || selected.value("TileSize").isEmpty()) {
-                        emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected APNG engine."));
-                        backendClient->cancelFramesBlocking(id);
-                        return;
-                    }
                     if (waifu2x_STOP || QProcess_stop) return;
                     backendClient->runRequestBlocking({
                         {"type", "srmd_gpu_supply"}, {"id", "animation-gpu-supply"}, {"target_id", id},
-                        {"stage", stage}, {"generation", generation}, {"gpu", selected.value("ID")},
-                        {"tile", selected.value("TileSize")}}, 1000);
+                        {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
+                        {"tile", selected.second}}, 1000);
                 }
             }
             if (!showProgress || waifu2x_STOP || QProcess_stop) return;

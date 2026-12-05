@@ -10,4 +10,5 @@
 pub(crate) mod animation;
 pub(crate) mod apng;
 pub(crate) mod gif;
+pub(crate) mod retry;
 pub(crate) mod video;

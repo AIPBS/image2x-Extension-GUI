@@ -4,6 +4,7 @@
 #include "caffe_settings.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
+#include "media_planning_request.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QMutexLocker>
@@ -144,12 +145,23 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"video_bitrate_kbps", ui->spinBox_bitrate_vid_2mp4->value()},
         {"audio_bitrate_kbps", ui->spinBox_bitrate_audio_2mp4->value()},
         {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_ExCommand_2mp4->text().trimmed()))}};
-    QStringList audioOptions;
-    if (ui->groupBox_video_settings->isChecked()) {
-        const QString codec = ui->lineEdit_encoder_audio->text().trimmed();
-        if (!codec.isEmpty()) audioOptions.append(QProcess::splitCommand(QStringLiteral("-c:a ") + codec));
-        if (ui->spinBox_bitrate_audio->value() > 0)
-            audioOptions << QStringLiteral("-b:a") << QStringLiteral("%1k").arg(ui->spinBox_bitrate_audio->value());
+    QString outputDiagnostic;
+    const QJsonArray outputOptions = MediaPlanning::videoOutputOptions(backendClient, {
+        {"enabled", ui->groupBox_video_settings->isChecked()},
+        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_vid->text().trimmed()))},
+        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_audio->text().trimmed()))},
+        {"audio_present", false},
+        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
+        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_pixformat->text().trimmed()))},
+        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(
+            ui->lineEdit_ExCommand_output->text().trimmed()))}}, &outputDiagnostic);
+    QString retryDiagnostic;
+    const QJsonObject retry = MediaPlanning::retryCount(backendClient, ui->spinBox_retry->value(),
+        ForceRetryCount, &retryDiagnostic);
+    if (outputOptions.isEmpty() || retry.isEmpty()) {
+        fail(tr("Invalid video output settings: ")
+            + (outputDiagnostic.isEmpty() ? retryDiagnostic : outputDiagnostic), false);
+        return 0;
     }
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
@@ -165,12 +177,11 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"tile", cuda || caffe ? 0 : waifu ? ui->spinBox_TileSize->value()
             : converter ? ui->spinBox_BlockSize_converter->value() : ui->spinBox_TileSize_srmd->value()},
         {"devices", devices}, {"threads", ui->spinBox_ThreadNum_video_internal->value()},
-        {"retry_count", double(qMax<qint64>(0,
-            qint64(ui->spinBox_retry->value()) + qint64(ForceRetryCount) - 1))}, {"timeout_ms", timeout},
+        {"retry_count", retry.value("retry_count")}, {"timeout_ms", timeout},
         {"bitrate_kbps", ui->groupBox_video_settings->isChecked() ? ui->spinBox_bitrate_vid->value() : 0},
         {"aspect", aspect}, {"conversion", conversion},
-        {"output_options", QJsonArray::fromStringList(QProcess::splitCommand(video_ReadSettings_OutputVid(QString())))},
-        {"audio_output_options", QJsonArray::fromStringList(audioOptions)},
+        {"output_options", outputOptions},
+        {"audio_output_options", QJsonArray()},
         {"denoise_level", ui->checkBox_AudioDenoise->isChecked()
             ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
         {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},

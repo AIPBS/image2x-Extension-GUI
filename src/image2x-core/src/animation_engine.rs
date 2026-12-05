@@ -113,18 +113,6 @@ fn validate_frames(folder: &Path, input: &Path, names: &[std::ffi::OsString], sc
     Ok(())
 }
 
-/// Runs only in the caller's private workspace; children are reaped before return.
-pub(crate) fn run(
-    application: &Path,
-    request: &EngineRequest,
-    deadline: Instant,
-    cancellation: &Cancellation,
-    select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
-) -> Result<EngineResult, String> {
-    run_with_progress(application, request, deadline, cancellation, select_device,
-        &mut |_, _, _, _, _, _| Ok(()))
-}
-
 /// The callback may watch the output and restore opacity before the next pass.
 /// Paths are owned by the caller's workspace and must not outlive that workspace.
 pub(crate) fn run_with_progress(

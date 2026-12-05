@@ -91,6 +91,48 @@ pub(crate) fn model_available(directory: &Path, model: &str, allow_pair: bool) -
             && directory.join(format!("{model}.bin")).is_file())
 }
 
+/// Discover the selected interpolation executable and model without sentinel models.
+pub(crate) fn interpolation_available(application: &Path, engine: &str, model: &str) -> Result<(), String> {
+    use std::path::Component;
+    let networks: &[&str] = match engine {
+        "rife-ncnn-vulkan" if model.starts_with("rife-v4") => &["flownet"],
+        "rife-ncnn-vulkan" => &["flownet", "contextnet", "fusionnet"],
+        "cain-ncnn-vulkan" if model == "cain" => &["cain"],
+        "dain-ncnn-vulkan" if model == "best" => &["ctxnet", "depthnet", "flownet", "interpolation"],
+        "ifrnet-ncnn-vulkan" => &[],
+        _ => return Err("unsupported interpolation engine or model".into()),
+    };
+    let mut components = Path::new(model).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return Err("interpolation model must be a directory name".into());
+    }
+    let directory = std::fs::canonicalize(runtime_root(application).join(engine))
+        .map_err(|error| format!("interpolation runtime is unavailable: {error}"))?;
+    let executable = directory.join(engine);
+    if !executable.is_file() || !is_executable(&executable) {
+        return Err(format!("interpolation executable is unavailable: {}", executable.display()));
+    }
+    let model_path = std::fs::canonicalize(directory.join(model))
+        .map_err(|error| format!("interpolation model is unavailable: {error}"))?;
+    if !model_path.is_dir() || !model_path.starts_with(&directory)
+        || std::fs::read_dir(&model_path).map_err(|error| error.to_string())?.next().is_none()
+    {
+        return Err("interpolation model directory is empty or outside the runtime".into());
+    }
+    for network in networks {
+        for extension in ["param", "bin"] {
+            let file = model_path.join(format!("{network}.{extension}"));
+            let canonical = std::fs::canonicalize(&file)
+                .map_err(|error| format!("interpolation model file is unavailable: {}: {error}", file.display()))?;
+            let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
+            if !canonical.starts_with(&model_path) || !metadata.is_file() || metadata.len() == 0 {
+                return Err(format!("interpolation model file is empty or outside model: {}", file.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn runtime_root(application_directory: &Path) -> PathBuf {
     if let Ok(configured) = std::env::var("IMAGE2X_RUNTIME_DIRECTORY") {
         if !configured.is_empty() {

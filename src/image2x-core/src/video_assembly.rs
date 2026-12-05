@@ -152,7 +152,7 @@ pub(crate) fn run(id: &str, job: &Assembly) -> Result<Value, String> {
     let deadline = Instant::now().checked_add(Duration::from_millis(job.timeout_ms))
         .ok_or("video timeout is too large")?;
     let cancel = Cancellation::register(id)?;
-    run_inner(id, job, deadline, &cancel, false)
+    run_inner(id, job, deadline, &cancel, false, false)
 }
 
 /// The caller owns the cancellation registration through this terminal stage.
@@ -163,7 +163,14 @@ pub(crate) fn run_scoped(
     deadline: Instant,
     cancel: &Cancellation,
 ) -> Result<Value, String> {
-    run_inner(id, job, deadline, cancel, true)
+    run_inner(id, job, deadline, cancel, true, false)
+}
+
+/// Assemble interpolation-only output with the legacy VFI name.
+pub(crate) fn run_interpolation_scoped(
+    id: &str, job: &Assembly, deadline: Instant, cancel: &Cancellation,
+) -> Result<Value, String> {
+    run_inner(id, job, deadline, cancel, true, true)
 }
 
 fn run_inner(
@@ -172,6 +179,7 @@ fn run_inner(
     deadline: Instant,
     cancel: &Cancellation,
     require_snapshot: bool,
+    interpolation_only: bool,
 ) -> Result<Value, String> {
     if !cancel.owns_id(id)? {
         return Err("video assembly cancellation identity does not match the job".into());
@@ -205,7 +213,13 @@ fn run_inner(
     };
     let naming = crate::file_naming::video_output_name(&job.source, &job.dimensions, job.denoise)
         .map_err(|e| format!("video output name: {e}"))?;
-    let output = video_media::output_path(naming["path"].as_str().ok_or("video output name missing")?)?;
+    let output = if interpolation_only {
+        let names = crate::file_naming::video_names(&job.source)
+            .map_err(|e| format!("video output name: {e}"))?;
+        video_media::output_path(names["vfi_output"].as_str().ok_or("video output name missing")?)?
+    } else {
+        video_media::output_path(naming["path"].as_str().ok_or("video output name missing")?)?
+    };
     if output == source {
         return Err("video output aliases the original".into());
     }

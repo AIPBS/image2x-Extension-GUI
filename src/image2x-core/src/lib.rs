@@ -45,6 +45,7 @@ mod finish_seccomp;
 mod frame_cancel;
 pub mod frame_job;
 pub mod frame_plan;
+mod frame_workflow;
 mod frame_process;
 mod frame_transfer;
 mod gif_job;
@@ -105,6 +106,7 @@ mod video_orchestration;
 mod video_policy;
 mod video_progress;
 mod video_real_job;
+mod video_interpolation_job;
 mod video_real_identity;
 mod video_real_clip;
 mod video_real_cleanup;
@@ -177,6 +179,12 @@ pub fn handle_line_with_disconnect(
 ) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
     let response = match request {
+        Request::InterpolationRuntime { id, engine, model } => {
+            match runtime::interpolation_available(application_directory, &engine, &model) {
+                Ok(()) => Response::ok(id, "interpolation_runtime", serde_json::json!({})),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::RuntimeSnapshot {
             id,
             application_directory,
@@ -308,10 +316,17 @@ pub fn handle_line_with_disconnect(
         Request::Hello { id } => Response::ok(
             id,
             "hello",
-            serde_json::json!({
+            {
+            let mut hello = serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
             "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "waifu_force_retry", "srmd_gpu_poll", "srmd_gpu_supply", "srmd_force_retry", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "realesrgan_gpu_selection", "realesrgan_force_retry", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "real_image_force_retry", "process_gif", "gif_progress", "process_apng", "apng_progress", "animation_force_retry", "video_media", "video_assembly", "video_prepare", "process_video_real", "video_upscale", "video_job_progress", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
-            }),
+            });
+            if let Some(capabilities) = hello["capabilities"].as_array_mut() {
+                capabilities.push(serde_json::json!("process_video_interpolation"));
+                capabilities.push(serde_json::json!("interpolation_runtime"));
+            }
+            hello
+            },
         ),
         Request::ImageMedia { id, operation } => {
             match image_media::run(&id, operation, application_directory) {
@@ -572,6 +587,10 @@ pub fn handle_line_with_disconnect(
         },
         Request::ProcessVideoReal { id, job } => match video_real_job::run(application_directory, &id, &job) {
             Ok(data) => Response::ok(id, "video_real_result", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::ProcessVideoInterpolation { id, job } => match video_interpolation_job::run(application_directory, &id, &job.into()) {
+            Ok(data) => Response::ok(id, "video_interpolation_result", data),
             Err(message) => Response::error(id, message),
         },
         Request::VideoJobProgress { id, target_id } => match video_job_progress::poll(&target_id) {

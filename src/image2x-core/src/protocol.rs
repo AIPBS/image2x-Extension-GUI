@@ -136,9 +136,79 @@ pub struct ImageJobStage {
     pub args: Vec<String>,
 }
 
+/// Public interpolation-only job, without unrelated upscaling controls.
+#[derive(Debug, Deserialize)]
+pub struct InterpolationVideoRequest {
+    source: String,
+    interpolation: crate::frame_workflow::Settings,
+    timeout_ms: u64,
+    bitrate_kbps: i32,
+    conversion: crate::video_prepare_media::Conversion,
+    output_options: Vec<String>,
+    #[serde(default)]
+    audio_output_options: Vec<String>,
+    denoise_level: Option<f64>,
+    keep_cache: bool,
+    segment_duration: Option<u32>,
+    delete_original: bool,
+    replace_original: bool,
+    trash_original: bool,
+    trash_replaced: bool,
+    output_directory: Option<String>,
+    keep_name: bool,
+    keep_parent: bool,
+    overwrite: bool,
+    #[serde(default)]
+    queue_row: Option<usize>,
+}
+
+impl From<InterpolationVideoRequest> for crate::video_upscale_job::Request {
+    fn from(job: InterpolationVideoRequest) -> Self {
+        Self {
+            source: job.source,
+            engine: String::new(),
+            model: String::new(),
+            scale: 1.0,
+            custom_width: None,
+            custom_height: None,
+            denoise: 0,
+            tta: false,
+            gpu: None,
+            tile: 0,
+            devices: Vec::new(),
+            threads: 1,
+            retry_count: 0,
+            timeout_ms: job.timeout_ms,
+            bitrate_kbps: job.bitrate_kbps,
+            aspect: "ignore".into(),
+            conversion: job.conversion,
+            output_options: job.output_options,
+            audio_output_options: job.audio_output_options,
+            denoise_level: job.denoise_level,
+            keep_cache: job.keep_cache,
+            delete_original: job.delete_original,
+            replace_original: job.replace_original,
+            trash_original: job.trash_original,
+            trash_replaced: job.trash_replaced,
+            output_directory: job.output_directory,
+            keep_name: job.keep_name,
+            keep_parent: job.keep_parent,
+            overwrite: job.overwrite,
+            segment_duration: job.segment_duration,
+            interpolation: Some(job.interpolation),
+            queue_row: job.queue_row,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    InterpolationRuntime {
+        id: String,
+        engine: String,
+        model: String,
+    },
     RuntimeSnapshot {
         id: String,
         application_directory: String,
@@ -422,6 +492,11 @@ pub enum Request {
         id: String,
         #[serde(flatten)]
         job: crate::video_real_job::Request,
+    },
+    ProcessVideoInterpolation {
+        id: String,
+        #[serde(flatten)]
+        job: InterpolationVideoRequest,
     },
     VideoJobProgress {
         id: String,

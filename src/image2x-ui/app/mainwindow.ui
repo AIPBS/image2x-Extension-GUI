@@ -8524,6 +8524,11 @@ Only works when using [rife-ncnn-vulkan] engine.</string>
                        <string notr="true">rife-v2.4</string>
                       </property>
                      </item>
+                     <item>
+                      <property name="text">
+                       <string notr="true">rife-v4.6</string>
+                      </property>
+                     </item>
                     </widget>
                    </item>
                    <item>

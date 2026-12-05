@@ -56,6 +56,7 @@
 - Keep custom-resolution records and finish-action coordination in Rust.
 
 ### Fixed
+- Fix packaged RIFE model selection, interpolation retry settings, and automatic UHD notices when processing fails.
 - Stop Linux image jobs through the backend and retain outputs when cleanup
   cannot be confirmed.
 - Keep progress updates and remaining-time estimates consistent across runs.

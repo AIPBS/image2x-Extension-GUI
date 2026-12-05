@@ -17,7 +17,8 @@ mod segment;
 
 /// Run an interpolation-only job. The request's interpolation settings are required;
 /// scaling fields are ignored.
-pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, String> {
+pub(crate) fn run(application: &Path, id: &str, job: &Request,
+    notice: Arc<AtomicBool>) -> Result<Value, String> {
     let settings = job.interpolation.as_ref().ok_or("interpolation settings are required")?;
     let interpolation_state = match job.queue_row {
         Some(row) => crate::queue_slots::interpolation_state(row)?,
@@ -34,7 +35,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
     let deadline = Instant::now().checked_add(Duration::from_millis(job.timeout_ms))
         .ok_or("video timeout is too large")?;
     let cancel = Cancellation::register(id)?;
-    let progress = crate::video_job_progress::Lease::register(id)?;
+    let progress = crate::video_job_progress::Lease::register_with_notice(id, notice)?;
     progress.stage("identifying_source")?;
     let work = Workspace { path: crate::gif_media::workspace()?, retain: Cell::new(false) };
     let source = fs::canonicalize(&job.source).map_err(|e| format!("video source: {e}"))?;

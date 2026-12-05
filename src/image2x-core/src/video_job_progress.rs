@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -25,6 +25,7 @@ struct State {
     video_duration: Option<u32>,
     video_completed: Option<u32>,
     automatic_uhd: bool,
+    uhd_notice: Arc<AtomicBool>,
     started: Instant,
 }
 
@@ -36,6 +37,10 @@ pub(crate) struct Lease(String);
 
 impl Lease {
     pub(crate) fn register(id: &str) -> Result<Self, String> {
+        Self::register_with_notice(id, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub(crate) fn register_with_notice(id: &str, uhd_notice: Arc<AtomicBool>) -> Result<Self, String> {
         if id.is_empty() { return Err("video progress job id is missing".into()); }
         // The registry only protects snapshots; neither media I/O nor child
         // execution occurs while this lock is held.
@@ -48,6 +53,7 @@ impl Lease {
             directory: None, pass: None, passes: None, attempt: None,
             segment_start: None, segment_duration: None, video_duration: None, video_completed: None,
             automatic_uhd: false,
+            uhd_notice,
             started: Instant::now(),
         });
         Ok(Self(id.to_owned()))
@@ -64,7 +70,10 @@ impl Lease {
 
     /// Remember automatic UHD detection for the lifetime of the video job.
     pub(crate) fn mark_automatic_uhd(&self) -> Result<(), String> {
-        self.change(|state| state.automatic_uhd = true)
+        self.change(|state| {
+            state.automatic_uhd = true;
+            state.uhd_notice.store(true, Ordering::Release);
+        })
     }
 
     /// Read the job-level signal before dropping the lease.

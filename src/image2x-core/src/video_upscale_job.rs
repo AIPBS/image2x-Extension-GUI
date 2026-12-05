@@ -155,7 +155,8 @@ fn complete(outcome: Result<Value, String>, cache: &Path, work: &Workspace,
     }
 }
 /// Keep registration alive from probing through atomic publication and disposition.
-pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, String> {
+pub(crate) fn run(application: &Path, id: &str, job: &Request,
+    notice: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Value, String> {
     if !matches!(job.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan")
         || !job.scale.is_finite() || job.scale <= 0.0 || job.threads == 0 || job.timeout_ms == 0 {
         return Err("invalid video upscaling settings".into());
@@ -166,7 +167,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request) -> Result<Value, 
     let deadline = Instant::now().checked_add(Duration::from_millis(job.timeout_ms))
         .ok_or("video timeout is too large")?;
     let cancel = Cancellation::register(id)?;
-    let progress = crate::video_job_progress::Lease::register(id)?;
+    let progress = crate::video_job_progress::Lease::register_with_notice(id, notice)?;
     let interpolation_state = helpers::interpolation_state(job.queue_row)?;
     progress.stage("identifying_source")?;
     let work = Workspace { path: crate::gif_media::workspace()?, retain: Cell::new(false) };

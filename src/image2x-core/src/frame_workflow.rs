@@ -106,7 +106,8 @@ pub(crate) fn run(
         return Err(Error::Fatal("unsupported frame engine".into()));
     }
     if settings.fps_multiple < 2 || (!dain && !settings.fps_multiple.is_power_of_two())
-        || settings.threads == 0 || settings.attempts == 0 || settings.attempts > 101
+        || settings.threads == 0 || settings.attempts == 0
+        || settings.attempts > crate::frame_job::MAX_INTERPOLATION_ATTEMPTS
     {
         return Err(Error::Fatal("invalid interpolation settings".into()));
     }
@@ -140,6 +141,7 @@ pub(crate) fn run(
     let attempts = if settings.auto_adjust_threads && settings.multi_thread {
         settings.attempts.max(6)
     } else { settings.attempts };
+    let retries = attempts.checked_sub(1).ok_or_else(|| Error::Fatal("invalid interpolation settings".into()))?;
     let mut source = input.to_path_buf();
     let mut current_count = count;
     for pass in 1..=passes {
@@ -159,7 +161,7 @@ pub(crate) fn run(
                 _ => settings.model.clone(),
             },
             input_path: text(&source)?, output_path: text(&output)?, args,
-            timeout_ms: 1, expected_frames: expected, retry_count: attempts - 1,
+            timeout_ms: 1, expected_frames: expected, retry_count: retries,
         };
         progress.interpolation_pass(pass - 1, passes, &output, u64::from(expected), false).map_err(Error::Fatal)?;
         match run_scoped(application, &job, deadline, cancel,

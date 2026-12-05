@@ -171,6 +171,26 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
     handle_line_with_disconnect(line, application_directory, None)
 }
 
+fn video_response(
+    id: String,
+    event: &str,
+    run: impl FnOnce(&str, std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<serde_json::Value, String>,
+) -> Response {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let notice = Arc::new(AtomicBool::new(false));
+    match run(&id, Arc::clone(&notice)) {
+        Ok(data) => Response::ok(id, event, data),
+        Err(message) => {
+            let mut response = Response::error(id, message);
+            if notice.load(Ordering::Acquire) {
+                response.data["automatic_uhd"] = serde_json::json!(true);
+            }
+            response
+        }
+    }
+}
+
 /// Dispatch a request while observing its connection's cancellation state.
 pub fn handle_line_with_disconnect(
     line: &str,
@@ -573,10 +593,8 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "video_media_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoUpscale { id, job } => match video_upscale_job::run(application_directory, &id, &job) {
-            Ok(data) => Response::ok(id, "video_upscale_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::VideoUpscale { id, job } => video_response(id, "video_upscale_result", |id, notice|
+            video_upscale_job::run(application_directory, id, &job, notice)),
         Request::VideoAssembly { id, job } => match video_assembly::run(&id, &job) {
             Ok(data) => Response::ok(id, "video_assembly_result", data),
             Err(message) => Response::error(id, message),
@@ -585,14 +603,10 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "video_prepare_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::ProcessVideoReal { id, job } => match video_real_job::run(application_directory, &id, &job) {
-            Ok(data) => Response::ok(id, "video_real_result", data),
-            Err(message) => Response::error(id, message),
-        },
-        Request::ProcessVideoInterpolation { id, job } => match video_interpolation_job::run(application_directory, &id, &job.into()) {
-            Ok(data) => Response::ok(id, "video_interpolation_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::ProcessVideoReal { id, job } => video_response(id, "video_real_result", |id, notice|
+            video_real_job::run(application_directory, id, &job, notice)),
+        Request::ProcessVideoInterpolation { id, job } => video_response(id, "video_interpolation_result", |id, notice|
+            video_interpolation_job::run(application_directory, id, &job.into(), notice)),
         Request::VideoJobProgress { id, target_id } => match video_job_progress::poll(&target_id) {
             Ok(data) => Response::ok(id, "video_job_progress", data),
             Err(message) => Response::error(id, message),

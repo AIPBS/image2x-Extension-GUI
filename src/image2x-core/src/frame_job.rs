@@ -63,7 +63,8 @@ struct Prepared {
     width: usize,
     _lease: OutputLease,
 }
-fn prepare(application: &Path, job: &FrameJob) -> Result<Prepared, String> {
+pub(crate) const MAX_INTERPOLATION_ATTEMPTS: u32 = 999_999_999;
+fn prepare(application: &Path, job: &FrameJob, scoped: bool) -> Result<Prepared, String> {
     if !matches!(
         job.engine.as_str(),
         "ifrnet-ncnn-vulkan" | "rife-ncnn-vulkan" | "cain-ncnn-vulkan" | "dain-ncnn-vulkan"
@@ -74,11 +75,12 @@ fn prepare(application: &Path, job: &FrameJob) -> Result<Prepared, String> {
     if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
         return Err("model must be a directory name".into());
     }
-    if job.timeout_ms == 0 || job.expected_frames == 0 || job.retry_count > 100 {
+    if job.timeout_ms == 0 || job.expected_frames == 0 || (!scoped && job.retry_count > 100) {
         return Err(
             "timeout and expected_frames must be positive; retry_count must be <= 100".into(),
         );
     }
+    if scoped && job.retry_count >= MAX_INTERPOLATION_ATTEMPTS { return Err("interpolation retry count exceeds the UI limit".into()); }
     let directory = fs::canonicalize(runtime_root(application).join(&job.engine))
         .map_err(|error| format!("runtime is unavailable: {error}"))?;
     let executable = directory.join(&job.engine);
@@ -304,7 +306,7 @@ fn run_attempts(
     application: &Path, job: &FrameJob, deadline: Instant, cancellation: &Cancellation,
     adjustment: Option<(bool, &AtomicBool)>,
 ) -> (FrameResult, bool) {
-    let prepared = match prepare(application, job) {
+    let prepared = match prepare(application, job, adjustment.is_some()) {
         Ok(prepared) => prepared,
         Err(message) => {
             return (FrameResult {

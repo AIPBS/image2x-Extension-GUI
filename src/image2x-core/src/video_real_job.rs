@@ -96,7 +96,8 @@ struct JobScope<'a> {
 
 /// The cancellation registration and GPU lease outlive preparation, every
 /// engine child, assembly and the atomic publication decision.
-pub(crate) fn run(application: &Path, id: &str, request: &Request) -> Result<Value, String> {
+pub(crate) fn run(application: &Path, id: &str, request: &Request,
+    notice: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Value, String> {
     if !matches!(request.engine.as_str(), "realcugan-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realsr-ncnn-vulkan")
         || request.timeout_ms == 0
         || !request.requested_scale.is_finite() || !(0.0..=1024.0).contains(&request.requested_scale)
@@ -112,7 +113,7 @@ pub(crate) fn run(application: &Path, id: &str, request: &Request) -> Result<Val
     let deadline = Instant::now().checked_add(Duration::from_millis(request.timeout_ms))
         .ok_or("video timeout is too large")?;
     let cancel = Cancellation::register(id)?;
-    let progress = crate::video_job_progress::Lease::register(id)?;
+    let progress = crate::video_job_progress::Lease::register_with_notice(id, notice)?;
     let interpolation_state = match request.queue_row {
         Some(row) => crate::queue_slots::interpolation_state(row)?,
         None => std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

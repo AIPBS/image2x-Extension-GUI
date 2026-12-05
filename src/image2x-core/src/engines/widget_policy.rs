@@ -24,6 +24,62 @@ const REALCUGAN_DENOISE: &str = "realcugan";
 /// The engine selector that shows the waifu2x style and Caffe model choices.
 const WAIFU2X_INDEX: i64 = 0;
 const CAFFE_INDEX: i64 = 4;
+const SRMD_NCNN_VULKAN: &str = "srmd-ncnn-vulkan";
+const SRMD_CUDA: &str = "srmd-cuda";
+const WAIFU2X_CAFFE: &str = "waifu2x-caffe";
+
+/// Which controls an engine honours. The still-image SRMD slot is shared by
+/// three engines, so the Qt owner asks here instead of comparing engine names.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Capability {
+    /// The engine applies TTA at all.
+    tta: bool,
+    /// The engine honours the shared device/GPU selection.
+    device: bool,
+    /// The engine honours the shared tile size.
+    tile: bool,
+    /// A job asks for a device per pass, so the owner polls for one.
+    per_pass_devices: bool,
+    /// The engine reads the waifu2x-caffe settings instead of the shared ones.
+    caffe_settings: bool,
+}
+
+/// The engines that share the still-image slot's controls. Every other engine
+/// owns distinct widgets and a distinct worker, so the owner masks nothing.
+fn still_capabilities() -> BTreeMap<&'static str, Capability> {
+    BTreeMap::from([
+        (
+            SRMD_NCNN_VULKAN,
+            Capability {
+                tta: true,
+                device: true,
+                tile: true,
+                per_pass_devices: true,
+                caffe_settings: false,
+            },
+        ),
+        (
+            SRMD_CUDA,
+            Capability {
+                tta: false,
+                device: false,
+                tile: false,
+                per_pass_devices: false,
+                caffe_settings: false,
+            },
+        ),
+        (
+            WAIFU2X_CAFFE,
+            Capability {
+                tta: true,
+                device: false,
+                tile: false,
+                per_pass_devices: false,
+                caffe_settings: true,
+            },
+        ),
+    ])
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Values {
@@ -145,6 +201,10 @@ pub fn table() -> Value {
             "0": {"allowed": [0, 1, 2, 3]},
             "1": {"allowed": [0, 3]},
             "2": {"allowed": [0]},
+        },
+        // Only the workloads whose owner masks controls appear here.
+        "capabilities": {
+            "image": still_capabilities(),
         },
     })
 }
@@ -272,6 +332,26 @@ mod tests {
                 "1": {"allowed": [0, 3]},
                 "2": {"allowed": [0]},
             })
+        );
+    }
+
+    #[test]
+    fn still_slot_capabilities_describe_the_masked_controls() {
+        let capabilities = &table()["capabilities"]["image"];
+        assert_eq!(
+            capabilities["srmd-ncnn-vulkan"],
+            json!({"tta": true, "device": true, "tile": true,
+                   "per_pass_devices": true, "caffe_settings": false})
+        );
+        assert_eq!(
+            capabilities["srmd-cuda"],
+            json!({"tta": false, "device": false, "tile": false,
+                   "per_pass_devices": false, "caffe_settings": false})
+        );
+        assert_eq!(
+            capabilities["waifu2x-caffe"],
+            json!({"tta": true, "device": false, "tile": false,
+                   "per_pass_devices": false, "caffe_settings": true})
         );
     }
 }

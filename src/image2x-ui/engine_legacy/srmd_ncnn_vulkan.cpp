@@ -58,8 +58,19 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
-    const bool cuda = engine == QStringLiteral("srmd-cuda");
-    const bool caffe = engine == QStringLiteral("waifu2x-caffe");
+    // The core decides which of the slot's controls this engine honours.
+    if (!LoadWidgetPolicy()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to read the engine widget policy: ") + engine);
+        return 0;
+    }
+    const QJsonObject capabilities = widgetPolicyTable.value(QStringLiteral("capabilities"))
+        .toObject().value(QStringLiteral("image")).toObject()
+        .value(engine).toObject();
+    if (capabilities.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("The engine widget policy has no entry for: ") + engine);
+        return 0;
+    }
+    const bool caffe = capabilities.value(QStringLiteral("caffe_settings")).toBool();
     const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
     if (caffe && caffeSettings.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Invalid Caffe GPU settings."));
@@ -80,7 +91,8 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const bool multiGpu = !cuda && !caffe && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
+    const bool multiGpu = capabilities.value(QStringLiteral("per_pass_devices")).toBool()
+        && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID_srmd->currentText();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -97,11 +109,13 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
-        {"denoise", DenoiseLevel}, {"tta", caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
-            : (!cuda && ui->checkBox_TTA_srmd->isChecked())},
+        {"denoise", DenoiseLevel}, {"tta", capabilities.value(QStringLiteral("tta")).toBool()
+            && (caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
+                      : ui->checkBox_TTA_srmd->isChecked())},
         {"multi_gpu", multiGpu},
-        {"gpu", cuda || caffe ? QJsonValue() : QJsonValue(gpu)},
-        {"tile", cuda || caffe ? 0 : ui->spinBox_TileSize_srmd->value()}, {"timeout_ms", 120000},
+        {"gpu", capabilities.value(QStringLiteral("device")).toBool() ? QJsonValue(gpu) : QJsonValue()},
+        {"tile", capabilities.value(QStringLiteral("tile")).toBool() ? ui->spinBox_TileSize_srmd->value() : 0},
+        {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()},
         {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},

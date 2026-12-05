@@ -5,11 +5,13 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-//! The settings document: key set, design defaults and value validation.
+//! The settings document: key set, UI bindings, design defaults and value
+//! validation.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
 
 use crate::state::settings::qt_ini::{IniMap, IniValue};
 
@@ -23,198 +25,306 @@ pub enum Kind {
     Variant,
 }
 
-/// Key, value kind, and design default as the INI stores it. Lists and variants
-/// default to empty, so their default text is unused.
-pub type Setting = (&'static str, Kind, &'static str);
+impl Kind {
+    /// The name the UI uses to convert a stored value for its widget.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Bool => "bool",
+            Kind::Int => "int",
+            Kind::Double => "double",
+            Kind::Text => "text",
+            Kind::List => "list",
+            Kind::Variant => "variant",
+        }
+    }
+}
 
-/// Every key the settings document owns, with the default the widgets use.
+/// Where the UI applies a key: a widget it looks up by object name, a member
+/// the main window owns, or a member mirrored into the widget that shows it.
+#[derive(Clone, Copy)]
+pub enum Target {
+    Widget(&'static str),
+    WidgetAndMember(&'static str, &'static str),
+    Member(&'static str),
+}
+
+/// One owned key: name, value kind, design default as the INI stores it, and
+/// the UI binding. Lists and variants default to empty, so their default text
+/// is unused.
+#[derive(Clone, Copy)]
+pub struct Setting {
+    pub key: &'static str,
+    pub kind: Kind,
+    pub default: &'static str,
+    pub target: Target,
+    /// Applied after the UI refresh handlers, which rewrite the widget's range.
+    pub deferred: bool,
+    /// Written from the UI but never applied back: the running version string.
+    pub output_only: bool,
+}
+
+const fn widget(
+    key: &'static str,
+    kind: Kind,
+    default: &'static str,
+    name: &'static str,
+) -> Setting {
+    Setting {
+        key,
+        kind,
+        default,
+        target: Target::Widget(name),
+        deferred: false,
+        output_only: false,
+    }
+}
+
+const fn mirrored_widget(
+    key: &'static str,
+    kind: Kind,
+    default: &'static str,
+    name: &'static str,
+    member: &'static str,
+) -> Setting {
+    Setting {
+        key,
+        kind,
+        default,
+        target: Target::WidgetAndMember(name, member),
+        deferred: false,
+        output_only: false,
+    }
+}
+
+const fn member(
+    key: &'static str,
+    kind: Kind,
+    default: &'static str,
+    name: &'static str,
+) -> Setting {
+    Setting {
+        key,
+        kind,
+        default,
+        target: Target::Member(name),
+        deferred: false,
+        output_only: false,
+    }
+}
+
+const fn deferred_widget(
+    key: &'static str,
+    kind: Kind,
+    default: &'static str,
+    name: &'static str,
+) -> Setting {
+    Setting {
+        deferred: true,
+        ..widget(key, kind, default, name)
+    }
+}
+
+const fn output_member(
+    key: &'static str,
+    kind: Kind,
+    default: &'static str,
+    name: &'static str,
+) -> Setting {
+    Setting {
+        output_only: true,
+        ..member(key, kind, default, name)
+    }
+}
+
+/// Every key the settings document owns, in the order the UI applies it, with
+/// the default the widgets use.
 #[rustfmt::skip]
 pub const SETTINGS: &[Setting] = &[
-    ("settings/VERSION", Kind::Text, ""),
-    ("settings/ImageScaleRatio", Kind::Double, "2"),
-    ("settings/GIFScaleRatio", Kind::Double, "2"),
-    ("settings/VideoScaleRatio", Kind::Double, "2"),
-    ("settings/ImageDenoiseLevel", Kind::Int, "2"),
-    ("settings/GIFDenoiseLevel", Kind::Int, "2"),
-    ("settings/VideoDenoiseLevel", Kind::Int, "2"),
-    ("settings/CustResWidth", Kind::Int, "1920"),
-    ("settings/CustResHeight", Kind::Int, "1080"),
-    ("settings/CustResAspectRatioMode", Kind::Int, "1"),
-    ("settings/ImageThreadNum", Kind::Int, "1"),
-    ("settings/GIFThreadNumInternal", Kind::Int, "1"),
-    ("settings/VideoThreadNumInternal", Kind::Int, "1"),
-    ("settings/ImageEngine", Kind::Int, "0"),
-    ("settings/GIFEngine", Kind::Int, "0"),
-    ("settings/VideoEngine", Kind::Int, "0"),
-    ("settings/ImageStyle", Kind::Int, "0"),
-    ("settings/ModelVulkan", Kind::Int, "0"),
-    ("settings/TileSize", Kind::Int, "128"),
-    ("settings/BlockSizeConverter", Kind::Int, "256"),
-    ("settings/DisableGPUConverter", Kind::Bool, "false"),
-    ("settings/ForceOpenCLConverter", Kind::Bool, "false"),
-    ("settings/TTAVulkan", Kind::Bool, "false"),
-    ("settings/TTAConverter", Kind::Bool, "false"),
-    ("settings/TTA_SRMD", Kind::Bool, "false"),
-    ("settings/TileSize_SRMD", Kind::Int, "128"),
-    ("settings/TTA_RealCUGAN", Kind::Bool, "false"),
-    ("settings/TileSize_RealCUGAN", Kind::Int, "0"),
-    ("settings/RealCUGAN_ImageMultiGPU", Kind::Bool, "false"),
-    ("settings/RealCUGAN_ImageGPUIds", Kind::Text, ""),
-    ("settings/Version_Waifu2xNCNNVulkan", Kind::Int, "0"),
-    ("settings/TTA_Waifu2xCaffe", Kind::Bool, "false"),
-    ("settings/Model_2D_Waifu2xCaffe", Kind::Int, "1"),
-    ("settings/Model_3D_Waifu2xCaffe", Kind::Int, "0"),
-    ("settings/ProcessMode_Waifu2xCaffe", Kind::Int, "0"),
-    ("settings/BatchSize_Waifu2xCaffe", Kind::Int, "0"),
-    ("settings/GPUID_Waifu2xCaffe", Kind::Int, "0"),
-    ("settings/SplitSize_Waifu2xCaffe", Kind::Int, "128"),
-    ("settings/checkBox_EnableMultiGPU_Waifu2xCaffe", Kind::Bool, "false"),
-    ("settings/lineEdit_MultiGPUInfo_Waifu2xCaffe", Kind::Text, "0,1,128:"),
-    ("settings/checkBox_TTA_RealsrNCNNVulkan", Kind::Bool, "false"),
-    ("settings/comboBox_Model_RealsrNCNNVulkan", Kind::Int, "0"),
-    ("settings/spinBox_TileSize_RealsrNCNNVulkan", Kind::Int, "128"),
-    ("settings/CurrentGPUID_Waifu2xNCNNVulkan", Kind::Int, "0"),
-    ("settings/Available_GPUID_Waifu2xNCNNVulkan", Kind::List, ""),
-    ("settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan", Kind::Variant, ""),
-    ("settings/checkBox_MultiGPU_Waifu2xNCNNVulkan", Kind::Bool, "false"),
-    ("settings/comboBox_GPUID_RealsrNCNNVulkan", Kind::Int, "0"),
-    ("settings/Available_GPUID_Realsr_ncnn_vulkan", Kind::List, ""),
-    ("settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan", Kind::Variant, ""),
-    ("settings/checkBox_MultiGPU_RealsrNcnnVulkan", Kind::Bool, "false"),
-    ("settings/comboBox_TargetProcessor_converter", Kind::Int, "0"),
-    ("settings/Available_ProcessorList_converter", Kind::List, ""),
-    ("settings/GPUIDs_List_MultiGPU_Waifu2xConverter", Kind::Variant, ""),
-    ("settings/checkBox_MultiGPU_Waifu2xConverter", Kind::Bool, "false"),
-    ("settings/comboBox_GPUID_srmd", Kind::Int, "0"),
-    ("settings/Available_GPUID_srmd", Kind::List, ""),
-    ("settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan", Kind::Variant, ""),
-    ("settings/checkBox_MultiGPU_SrmdNCNNVulkan", Kind::Bool, "false"),
-    ("settings/ImageEXT", Kind::Text, "png:jpg:jpeg:tif:tiff:bmp"),
-    ("settings/VideoEXT", Kind::Text, "mp4:3gp:avi:flv:mkv:mov:mpg:ogg:vob:webm:wmv"),
-    ("settings/checkBox_SummaryPopup", Kind::Bool, "true"),
-    ("settings/checkBox_DisableResize_gif", Kind::Bool, "false"),
-    ("settings/checkBox_AutoSkip_CustomRes", Kind::Bool, "false"),
-    ("settings/checkBox_AlwaysPreProcessAlphaPNG", Kind::Bool, "false"),
-    ("settings/spinBox_ImageQualityLevel", Kind::Int, "100"),
-    ("settings/comboBox_ImageSaveFormat", Kind::Int, "0"),
-    ("settings/checkBox_KeepParentFolder", Kind::Bool, "false"),
-    ("settings/checkBox_BanGitee", Kind::Bool, "false"),
-    ("settings/comboBox_UpdateChannel", Kind::Int, "0"),
-    ("settings/checkBox_MinimizeToTaskbar", Kind::Bool, "false"),
-    ("settings/checkBox_custres_isAll", Kind::Bool, "false"),
-    ("settings/DelOriginal", Kind::Bool, "false"),
-    ("settings/OptGIF", Kind::Bool, "false"),
-    ("settings/NFSound", Kind::Bool, "true"),
-    ("settings/ReProFinFiles", Kind::Bool, "false"),
-    ("settings/ShowInterPro", Kind::Bool, "true"),
-    ("settings/UpdatePopup", Kind::Bool, "true"),
-    ("settings/FileListAutoScroll", Kind::Bool, "true"),
-    ("settings/AutoSaveSettings", Kind::Bool, "true"),
-    ("settings/AlwaysHideSettings", Kind::Bool, "false"),
-    ("settings/AlwaysHideTextBrowser", Kind::Bool, "false"),
-    ("settings/ScanSubFolders", Kind::Bool, "true"),
-    ("settings/InteractiveFileList", Kind::Bool, "false"),
-    ("settings/RetryTimes", Kind::Int, "6"),
-    ("settings/AutoDetectAlphaChannel", Kind::Bool, "true"),
-    ("settings/PromptWhenExit", Kind::Bool, "true"),
-    ("settings/KeepVideoCache", Kind::Bool, "false"),
-    ("settings/checkBox_ReplaceOriginalFile", Kind::Bool, "false"),
-    ("settings/QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile", Kind::Bool, "false"),
-    ("settings/QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal", Kind::Bool, "false"),
-    ("settings/ProcessVideoBySegment", Kind::Bool, "true"),
-    ("settings/SegmentDuration", Kind::Int, "30"),
-    ("settings/AudioDenoise", Kind::Bool, "false"),
-    ("settings/AudioDenoiseLevel", Kind::Double, "0.2"),
-    ("settings/checkBox_PreProcessImage", Kind::Bool, "false"),
-    ("settings/TextBrowserFontSize", Kind::Int, "9"),
-    ("settings/Language", Kind::Int, "0"),
-    ("settings/GlobalFontSize", Kind::Int, "15"),
-    ("settings/CustFont", Kind::Variant, ""),
-    ("settings/CustFont_isEnabled", Kind::Bool, "false"),
-    ("settings/VideoSettingsIsEnabled", Kind::Bool, "false"),
-    ("settings/EncoderVideo", Kind::Text, "libx264"),
-    ("settings/EncoderAudio", Kind::Text, "aac"),
-    ("settings/PixelFormat", Kind::Text, "yuv420p"),
-    ("settings/BitrateVideo", Kind::Int, "6000"),
-    ("settings/BitrateAudio", Kind::Int, "320"),
-    ("settings/ExtraCommandOutput", Kind::Text, ""),
-    ("settings/BitrateVideo2mp4", Kind::Int, "2500"),
-    ("settings/BitrateAudio2mp4", Kind::Int, "320"),
-    ("settings/vcodecCopy", Kind::Bool, "false"),
-    ("settings/acodecCopy", Kind::Bool, "false"),
-    ("settings/checkBox_IgnoreFrameRateMode", Kind::Bool, "false"),
-    ("settings/ExtraCommand2mp4", Kind::Text, ""),
-    ("settings/OutPutPath", Kind::Text, ""),
-    ("settings/OutPutPathIsEnabled", Kind::Bool, "false"),
-    ("settings/checkBox_OutPath_KeepOriginalFileName", Kind::Bool, "false"),
-    ("settings/checkBox_OutPath_Overwrite", Kind::Bool, "false"),
-    ("settings/checkBox_AutoOpenOutputPath", Kind::Bool, "false"),
-    ("settings/spinBox_OpenCLCommandQueues_A4k", Kind::Int, "0"),
-    ("settings/checkBox_OpenCLParallelIO_A4k", Kind::Bool, "false"),
-    ("settings/comboBox_GPGPUModel_A4k", Kind::Int, "0"),
-    ("settings/checkBox_HDNMode_Anime4k", Kind::Bool, "true"),
-    ("settings/checkBox_FastMode_Anime4K", Kind::Bool, "false"),
-    ("settings/checkBox_ACNet_Anime4K", Kind::Bool, "false"),
-    ("settings/checkBox_GPUMode_Anime4K", Kind::Bool, "false"),
-    ("settings/spinBox_Passes_Anime4K", Kind::Int, "2"),
-    ("settings/spinBox_PushColorCount_Anime4K", Kind::Int, "2"),
-    ("settings/doubleSpinBox_PushColorStrength_Anime4K", Kind::Double, "0.3"),
-    ("settings/doubleSpinBox_PushGradientStrength_Anime4K", Kind::Double, "1"),
-    ("settings/checkBox_SpecifyGPU_Anime4k", Kind::Bool, "false"),
-    ("settings/lineEdit_GPUs_Anime4k", Kind::Text, "0,0:"),
-    ("settings/checkBox_EnablePreProcessing_Anime4k", Kind::Bool, "true"),
-    ("settings/checkBox_MedianBlur_Pre_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_MeanBlur_Pre_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_CASSharping_Pre_Anime4k", Kind::Bool, "true"),
-    ("settings/checkBox_GaussianBlurWeak_Pre_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_GaussianBlur_Pre_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_BilateralFilter_Pre_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_BilateralFilterFaster_Pre_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_EnablePostProcessing_Anime4k", Kind::Bool, "true"),
-    ("settings/checkBox_MedianBlur_Post_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_MeanBlur_Post_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_CASSharping_Post_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_GaussianBlurWeak_Post_Anime4k", Kind::Bool, "true"),
-    ("settings/checkBox_GaussianBlur_Post_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_BilateralFilter_Post_Anime4k", Kind::Bool, "true"),
-    ("settings/checkBox_BilateralFilterFaster_Post_Anime4k", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_Converter", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_SRMD_NCNN_Vulkan", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_SRMD_CUDA", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Anime4k_CPU", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Anime4k_GPU", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_FFmpeg", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_FFprobe", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_ImageMagick", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Gifsicle", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_SoX", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_Caffe_CPU", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_Caffe_GPU", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Waifu2x_Caffe_cuDNN", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_Realsr_NCNN_Vulkan", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_RifeNcnnVulkan", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_CainNcnnVulkan", Kind::Bool, "false"),
-    ("settings/checkBox_isCompatible_DainNcnnVulkan", Kind::Bool, "false"),
-    ("settings/checkBox_VfiAfterScale_VFI", Kind::Bool, "false"),
-    ("settings/checkBox_MultiThread_VFI", Kind::Bool, "false"),
-    ("settings/checkBox_AutoAdjustNumOfThreads_VFI", Kind::Bool, "false"),
-    ("settings/checkBox_FrameInterpolationOnly_Video", Kind::Bool, "false"),
-    ("settings/groupBox_FrameInterpolation", Kind::Bool, "false"),
-    ("settings/checkBox_MultiGPU_VFI", Kind::Bool, "false"),
-    ("settings/checkBox_TTA_VFI", Kind::Bool, "false"),
-    ("settings/checkBox_UHD_VFI", Kind::Bool, "false"),
-    ("settings/comboBox_Model_VFI", Kind::Int, "5"),
-    ("settings/comboBox_Model_IFRNet", Kind::Int, "1"),
-    ("settings/comboBox_GPUID_VFI", Kind::Int, "0"),
-    ("settings/Available_GPUID_FrameInterpolation", Kind::List, ""),
-    ("settings/lineEdit_MultiGPU_IDs_VFI", Kind::Text, ""),
-    ("settings/spinBox_NumOfThreads_VFI", Kind::Int, "0"),
-    ("settings/comboBox_Engine_VFI", Kind::Int, "0"),
-    ("settings/spinBox_MultipleOfFPS_VFI", Kind::Int, "0"),
-    ("settings/spinBox_TileSize_VFI", Kind::Int, "0"),
+    output_member("settings/VERSION", Kind::Text, "", "VERSION"),
+    widget("settings/GlobalFontSize", Kind::Int, "15", "spinBox_GlobalFontSize"),
+    widget("settings/CustFont", Kind::Variant, "", "fontComboBox_CustFont"),
+    widget("settings/CustFont_isEnabled", Kind::Bool, "false", "checkBox_isCustFontEnable"),
+    widget("settings/ImageScaleRatio", Kind::Double, "2", "doubleSpinBox_ScaleRatio_image"),
+    widget("settings/GIFScaleRatio", Kind::Double, "2", "doubleSpinBox_ScaleRatio_gif"),
+    widget("settings/VideoScaleRatio", Kind::Double, "2", "doubleSpinBox_ScaleRatio_video"),
+    widget("settings/CustResWidth", Kind::Int, "1920", "spinBox_CustRes_width"),
+    widget("settings/CustResHeight", Kind::Int, "1080", "spinBox_CustRes_height"),
+    widget("settings/CustResAspectRatioMode", Kind::Int, "1", "comboBox_AspectRatio_custRes"),
+    widget("settings/ImageThreadNum", Kind::Int, "1", "spinBox_ThreadNum_image"),
+    widget("settings/GIFThreadNumInternal", Kind::Int, "1", "spinBox_ThreadNum_gif_internal"),
+    widget("settings/VideoThreadNumInternal", Kind::Int, "1", "spinBox_ThreadNum_video_internal"),
+    widget("settings/ImageEngine", Kind::Int, "0", "comboBox_Engine_Image"),
+    widget("settings/GIFEngine", Kind::Int, "0", "comboBox_Engine_GIF"),
+    widget("settings/VideoEngine", Kind::Int, "0", "comboBox_Engine_Video"),
+    widget("settings/ImageStyle", Kind::Int, "0", "comboBox_ImageStyle"),
+    widget("settings/ModelVulkan", Kind::Int, "0", "comboBox_model_vulkan"),
+    widget("settings/TileSize", Kind::Int, "128", "spinBox_TileSize"),
+    widget("settings/BlockSizeConverter", Kind::Int, "256", "spinBox_BlockSize_converter"),
+    widget("settings/DisableGPUConverter", Kind::Bool, "false", "checkBox_DisableGPU_converter"),
+    widget("settings/ForceOpenCLConverter", Kind::Bool, "false", "checkBox_ForceOpenCL_converter"),
+    widget("settings/TTAVulkan", Kind::Bool, "false", "checkBox_TTA_vulkan"),
+    widget("settings/TTAConverter", Kind::Bool, "false", "checkBox_TTA_converter"),
+    widget("settings/TTA_SRMD", Kind::Bool, "false", "checkBox_TTA_srmd"),
+    widget("settings/TileSize_SRMD", Kind::Int, "128", "spinBox_TileSize_srmd"),
+    widget("settings/TTA_RealCUGAN", Kind::Bool, "false", "checkBox_TTA_RealCUGAN"),
+    widget("settings/TileSize_RealCUGAN", Kind::Int, "0", "spinBox_TileSize_RealCUGAN"),
+    widget("settings/RealCUGAN_ImageMultiGPU", Kind::Bool, "false", "checkBox_RealCUGAN_ImageMultiGPU"),
+    widget("settings/RealCUGAN_ImageGPUIds", Kind::Text, "", "lineEdit_RealCUGAN_ImageGPUIds"),
+    widget("settings/Version_Waifu2xNCNNVulkan", Kind::Int, "0", "comboBox_version_Waifu2xNCNNVulkan"),
+    widget("settings/checkBox_TTA_RealsrNCNNVulkan", Kind::Bool, "false", "checkBox_TTA_RealsrNCNNVulkan"),
+    widget("settings/comboBox_Model_RealsrNCNNVulkan", Kind::Int, "0", "comboBox_Model_RealsrNCNNVulkan"),
+    widget("settings/spinBox_TileSize_RealsrNCNNVulkan", Kind::Int, "128", "spinBox_TileSize_RealsrNCNNVulkan"),
+    widget("settings/TTA_Waifu2xCaffe", Kind::Bool, "false", "checkBox_TTA_Waifu2xCaffe"),
+    widget("settings/Model_2D_Waifu2xCaffe", Kind::Int, "1", "comboBox_Model_2D_Waifu2xCaffe"),
+    widget("settings/Model_3D_Waifu2xCaffe", Kind::Int, "0", "comboBox_Model_3D_Waifu2xCaffe"),
+    widget("settings/ProcessMode_Waifu2xCaffe", Kind::Int, "0", "comboBox_ProcessMode_Waifu2xCaffe"),
+    widget("settings/BatchSize_Waifu2xCaffe", Kind::Int, "0", "spinBox_BatchSize_Waifu2xCaffe"),
+    widget("settings/GPUID_Waifu2xCaffe", Kind::Int, "0", "spinBox_GPUID_Waifu2xCaffe"),
+    widget("settings/SplitSize_Waifu2xCaffe", Kind::Int, "128", "spinBox_SplitSize_Waifu2xCaffe"),
+    widget("settings/checkBox_EnableMultiGPU_Waifu2xCaffe", Kind::Bool, "false", "checkBox_EnableMultiGPU_Waifu2xCaffe"),
+    widget("settings/lineEdit_MultiGPUInfo_Waifu2xCaffe", Kind::Text, "0,1,128:", "lineEdit_MultiGPUInfo_Waifu2xCaffe"),
+    member("settings/Available_GPUID_Waifu2xNCNNVulkan", Kind::List, "", "Available_GPUID"),
+    widget("settings/CurrentGPUID_Waifu2xNCNNVulkan", Kind::Int, "0", "comboBox_GPUID"),
+    member("settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan"),
+    widget("settings/checkBox_MultiGPU_Waifu2xNCNNVulkan", Kind::Bool, "false", "checkBox_MultiGPU_Waifu2xNCNNVulkan"),
+    member("settings/Available_GPUID_Realsr_ncnn_vulkan", Kind::List, "", "Available_GPUID_Realsr_ncnn_vulkan"),
+    widget("settings/comboBox_GPUID_RealsrNCNNVulkan", Kind::Int, "0", "comboBox_GPUID_RealsrNCNNVulkan"),
+    member("settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_RealsrNcnnVulkan"),
+    widget("settings/checkBox_MultiGPU_RealsrNcnnVulkan", Kind::Bool, "false", "checkBox_MultiGPU_RealsrNcnnVulkan"),
+    member("settings/Available_ProcessorList_converter", Kind::List, "", "Available_ProcessorList_converter"),
+    widget("settings/comboBox_TargetProcessor_converter", Kind::Int, "0", "comboBox_TargetProcessor_converter"),
+    member("settings/GPUIDs_List_MultiGPU_Waifu2xConverter", Kind::Variant, "", "GPUIDs_List_MultiGPU_Waifu2xConverter"),
+    widget("settings/checkBox_MultiGPU_Waifu2xConverter", Kind::Bool, "false", "checkBox_MultiGPU_Waifu2xConverter"),
+    member("settings/Available_GPUID_srmd", Kind::List, "", "Available_GPUID_srmd"),
+    widget("settings/comboBox_GPUID_srmd", Kind::Int, "0", "comboBox_GPUID_srmd"),
+    member("settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_SrmdNcnnVulkan"),
+    widget("settings/checkBox_MultiGPU_SrmdNCNNVulkan", Kind::Bool, "false", "checkBox_MultiGPU_SrmdNCNNVulkan"),
+    widget("settings/ImageEXT", Kind::Text, "png:jpg:jpeg:tif:tiff:bmp", "Ext_image"),
+    widget("settings/VideoEXT", Kind::Text, "mp4:3gp:avi:flv:mkv:mov:mpg:ogg:vob:webm:wmv", "Ext_video"),
+    widget("settings/checkBox_SummaryPopup", Kind::Bool, "true", "checkBox_SummaryPopup"),
+    widget("settings/checkBox_DisableResize_gif", Kind::Bool, "false", "checkBox_DisableResize_gif"),
+    widget("settings/checkBox_AutoSkip_CustomRes", Kind::Bool, "false", "checkBox_AutoSkip_CustomRes"),
+    widget("settings/checkBox_AlwaysPreProcessAlphaPNG", Kind::Bool, "false", "checkBox_AlwaysPreProcessAlphaPNG"),
+    widget("settings/spinBox_ImageQualityLevel", Kind::Int, "100", "spinBox_ImageQualityLevel"),
+    widget("settings/comboBox_ImageSaveFormat", Kind::Int, "0", "comboBox_ImageSaveFormat"),
+    widget("settings/checkBox_KeepParentFolder", Kind::Bool, "false", "checkBox_KeepParentFolder"),
+    widget("settings/checkBox_BanGitee", Kind::Bool, "false", "checkBox_BanGitee"),
+    widget("settings/comboBox_UpdateChannel", Kind::Int, "0", "comboBox_UpdateChannel"),
+    widget("settings/checkBox_MinimizeToTaskbar", Kind::Bool, "false", "checkBox_MinimizeToTaskbar"),
+    widget("settings/checkBox_custres_isAll", Kind::Bool, "false", "checkBox_custres_isAll"),
+    widget("settings/DelOriginal", Kind::Bool, "false", "checkBox_DelOriginal"),
+    widget("settings/OptGIF", Kind::Bool, "false", "checkBox_OptGIF"),
+    widget("settings/NFSound", Kind::Bool, "true", "checkBox_NfSound"),
+    widget("settings/ReProFinFiles", Kind::Bool, "false", "checkBox_ReProcFinFiles"),
+    widget("settings/ShowInterPro", Kind::Bool, "true", "checkBox_ShowInterPro"),
+    widget("settings/UpdatePopup", Kind::Bool, "true", "checkBox_UpdatePopup"),
+    widget("settings/FileListAutoScroll", Kind::Bool, "true", "checkBox_FileListAutoSlide"),
+    widget("settings/AutoSaveSettings", Kind::Bool, "true", "checkBox_AutoSaveSettings"),
+    widget("settings/AlwaysHideSettings", Kind::Bool, "false", "checkBox_AlwaysHideSettings"),
+    widget("settings/AlwaysHideTextBrowser", Kind::Bool, "false", "checkBox_AlwaysHideTextBrowser"),
+    widget("settings/ScanSubFolders", Kind::Bool, "true", "checkBox_ScanSubFolders"),
+    widget("settings/InteractiveFileList", Kind::Bool, "false", "checkBox_FileList_Interactive"),
+    widget("settings/RetryTimes", Kind::Int, "6", "spinBox_retry"),
+    widget("settings/AutoDetectAlphaChannel", Kind::Bool, "true", "checkBox_AutoDetectAlphaChannel"),
+    widget("settings/PromptWhenExit", Kind::Bool, "true", "checkBox_PromptWhenExit"),
+    widget("settings/KeepVideoCache", Kind::Bool, "false", "checkBox_KeepVideoCache"),
+    widget("settings/checkBox_ReplaceOriginalFile", Kind::Bool, "false", "checkBox_ReplaceOriginalFile"),
+    member("settings/QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile", Kind::Bool, "false", "QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile"),
+    member("settings/QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal", Kind::Bool, "false", "QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal"),
+    widget("settings/ProcessVideoBySegment", Kind::Bool, "true", "checkBox_ProcessVideoBySegment"),
+    widget("settings/SegmentDuration", Kind::Int, "30", "spinBox_SegmentDuration"),
+    widget("settings/AudioDenoise", Kind::Bool, "false", "checkBox_AudioDenoise"),
+    widget("settings/AudioDenoiseLevel", Kind::Double, "0.2", "doubleSpinBox_AudioDenoiseLevel"),
+    widget("settings/checkBox_PreProcessImage", Kind::Bool, "false", "checkBox_PreProcessImage"),
+    widget("settings/TextBrowserFontSize", Kind::Int, "9", "spinBox_textbrowser_fontsize"),
+    widget("settings/VideoSettingsIsEnabled", Kind::Bool, "false", "groupBox_video_settings"),
+    widget("settings/EncoderVideo", Kind::Text, "libx264", "lineEdit_encoder_vid"),
+    widget("settings/EncoderAudio", Kind::Text, "aac", "lineEdit_encoder_audio"),
+    widget("settings/PixelFormat", Kind::Text, "yuv420p", "lineEdit_pixformat"),
+    widget("settings/BitrateVideo", Kind::Int, "6000", "spinBox_bitrate_vid"),
+    widget("settings/BitrateAudio", Kind::Int, "320", "spinBox_bitrate_audio"),
+    widget("settings/ExtraCommandOutput", Kind::Text, "", "lineEdit_ExCommand_output"),
+    widget("settings/BitrateVideo2mp4", Kind::Int, "2500", "spinBox_bitrate_vid_2mp4"),
+    widget("settings/BitrateAudio2mp4", Kind::Int, "320", "spinBox_bitrate_audio_2mp4"),
+    widget("settings/vcodecCopy", Kind::Bool, "false", "checkBox_vcodec_copy_2mp4"),
+    widget("settings/acodecCopy", Kind::Bool, "false", "checkBox_acodec_copy_2mp4"),
+    widget("settings/checkBox_IgnoreFrameRateMode", Kind::Bool, "false", "checkBox_IgnoreFrameRateMode"),
+    widget("settings/ExtraCommand2mp4", Kind::Text, "", "lineEdit_ExCommand_2mp4"),
+    widget("settings/OutPutPath", Kind::Text, "", "lineEdit_outputPath"),
+    widget("settings/OutPutPathIsEnabled", Kind::Bool, "false", "checkBox_OutPath_isEnabled"),
+    widget("settings/checkBox_OutPath_KeepOriginalFileName", Kind::Bool, "false", "checkBox_OutPath_KeepOriginalFileName"),
+    widget("settings/checkBox_OutPath_Overwrite", Kind::Bool, "false", "checkBox_OutPath_Overwrite"),
+    widget("settings/checkBox_AutoOpenOutputPath", Kind::Bool, "false", "checkBox_AutoOpenOutputPath"),
+    widget("settings/spinBox_OpenCLCommandQueues_A4k", Kind::Int, "0", "spinBox_OpenCLCommandQueues_A4k"),
+    widget("settings/checkBox_OpenCLParallelIO_A4k", Kind::Bool, "false", "checkBox_OpenCLParallelIO_A4k"),
+    widget("settings/comboBox_GPGPUModel_A4k", Kind::Int, "0", "comboBox_GPGPUModel_A4k"),
+    widget("settings/checkBox_HDNMode_Anime4k", Kind::Bool, "true", "checkBox_HDNMode_Anime4k"),
+    widget("settings/checkBox_FastMode_Anime4K", Kind::Bool, "false", "checkBox_FastMode_Anime4K"),
+    widget("settings/checkBox_ACNet_Anime4K", Kind::Bool, "false", "checkBox_ACNet_Anime4K"),
+    widget("settings/checkBox_GPUMode_Anime4K", Kind::Bool, "false", "checkBox_GPUMode_Anime4K"),
+    widget("settings/spinBox_Passes_Anime4K", Kind::Int, "2", "spinBox_Passes_Anime4K"),
+    widget("settings/spinBox_PushColorCount_Anime4K", Kind::Int, "2", "spinBox_PushColorCount_Anime4K"),
+    widget("settings/doubleSpinBox_PushColorStrength_Anime4K", Kind::Double, "0.3", "doubleSpinBox_PushColorStrength_Anime4K"),
+    widget("settings/doubleSpinBox_PushGradientStrength_Anime4K", Kind::Double, "1", "doubleSpinBox_PushGradientStrength_Anime4K"),
+    widget("settings/checkBox_SpecifyGPU_Anime4k", Kind::Bool, "false", "checkBox_SpecifyGPU_Anime4k"),
+    widget("settings/lineEdit_GPUs_Anime4k", Kind::Text, "0,0:", "lineEdit_GPUs_Anime4k"),
+    widget("settings/checkBox_EnablePreProcessing_Anime4k", Kind::Bool, "true", "checkBox_EnablePreProcessing_Anime4k"),
+    widget("settings/checkBox_MedianBlur_Pre_Anime4k", Kind::Bool, "false", "checkBox_MedianBlur_Pre_Anime4k"),
+    widget("settings/checkBox_MeanBlur_Pre_Anime4k", Kind::Bool, "false", "checkBox_MeanBlur_Pre_Anime4k"),
+    widget("settings/checkBox_CASSharping_Pre_Anime4k", Kind::Bool, "true", "checkBox_CASSharping_Pre_Anime4k"),
+    widget("settings/checkBox_GaussianBlurWeak_Pre_Anime4k", Kind::Bool, "false", "checkBox_GaussianBlurWeak_Pre_Anime4k"),
+    widget("settings/checkBox_GaussianBlur_Pre_Anime4k", Kind::Bool, "false", "checkBox_GaussianBlur_Pre_Anime4k"),
+    widget("settings/checkBox_BilateralFilter_Pre_Anime4k", Kind::Bool, "false", "checkBox_BilateralFilter_Pre_Anime4k"),
+    widget("settings/checkBox_BilateralFilterFaster_Pre_Anime4k", Kind::Bool, "false", "checkBox_BilateralFilterFaster_Pre_Anime4k"),
+    widget("settings/checkBox_EnablePostProcessing_Anime4k", Kind::Bool, "true", "checkBox_EnablePostProcessing_Anime4k"),
+    widget("settings/checkBox_MedianBlur_Post_Anime4k", Kind::Bool, "false", "checkBox_MedianBlur_Post_Anime4k"),
+    widget("settings/checkBox_MeanBlur_Post_Anime4k", Kind::Bool, "false", "checkBox_MeanBlur_Post_Anime4k"),
+    widget("settings/checkBox_CASSharping_Post_Anime4k", Kind::Bool, "false", "checkBox_CASSharping_Post_Anime4k"),
+    widget("settings/checkBox_GaussianBlurWeak_Post_Anime4k", Kind::Bool, "true", "checkBox_GaussianBlurWeak_Post_Anime4k"),
+    widget("settings/checkBox_GaussianBlur_Post_Anime4k", Kind::Bool, "false", "checkBox_GaussianBlur_Post_Anime4k"),
+    widget("settings/checkBox_BilateralFilter_Post_Anime4k", Kind::Bool, "true", "checkBox_BilateralFilter_Post_Anime4k"),
+    widget("settings/checkBox_BilateralFilterFaster_Post_Anime4k", Kind::Bool, "false", "checkBox_BilateralFilterFaster_Post_Anime4k"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW", "isCompatible_Waifu2x_NCNN_Vulkan_NEW"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P", "isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD", "isCompatible_Waifu2x_NCNN_Vulkan_OLD"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_Converter", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_Converter", "isCompatible_Waifu2x_Converter"),
+    mirrored_widget("settings/checkBox_isCompatible_SRMD_NCNN_Vulkan", Kind::Bool, "false", "checkBox_isCompatible_SRMD_NCNN_Vulkan", "isCompatible_SRMD_NCNN_Vulkan"),
+    mirrored_widget("settings/checkBox_isCompatible_SRMD_CUDA", Kind::Bool, "false", "checkBox_isCompatible_SRMD_CUDA", "isCompatible_SRMD_CUDA"),
+    mirrored_widget("settings/checkBox_isCompatible_Anime4k_CPU", Kind::Bool, "false", "checkBox_isCompatible_Anime4k_CPU", "isCompatible_Anime4k_CPU"),
+    mirrored_widget("settings/checkBox_isCompatible_Anime4k_GPU", Kind::Bool, "false", "checkBox_isCompatible_Anime4k_GPU", "isCompatible_Anime4k_GPU"),
+    mirrored_widget("settings/checkBox_isCompatible_FFmpeg", Kind::Bool, "false", "checkBox_isCompatible_FFmpeg", "isCompatible_FFmpeg"),
+    mirrored_widget("settings/checkBox_isCompatible_FFprobe", Kind::Bool, "false", "checkBox_isCompatible_FFprobe", "isCompatible_FFprobe"),
+    mirrored_widget("settings/checkBox_isCompatible_ImageMagick", Kind::Bool, "false", "checkBox_isCompatible_ImageMagick", "isCompatible_ImageMagick"),
+    mirrored_widget("settings/checkBox_isCompatible_Gifsicle", Kind::Bool, "false", "checkBox_isCompatible_Gifsicle", "isCompatible_Gifsicle"),
+    mirrored_widget("settings/checkBox_isCompatible_SoX", Kind::Bool, "false", "checkBox_isCompatible_SoX", "isCompatible_SoX"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_Caffe_CPU", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_Caffe_CPU", "isCompatible_Waifu2x_Caffe_CPU"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_Caffe_GPU", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_Caffe_GPU", "isCompatible_Waifu2x_Caffe_GPU"),
+    mirrored_widget("settings/checkBox_isCompatible_Waifu2x_Caffe_cuDNN", Kind::Bool, "false", "checkBox_isCompatible_Waifu2x_Caffe_cuDNN", "isCompatible_Waifu2x_Caffe_cuDNN"),
+    mirrored_widget("settings/checkBox_isCompatible_Realsr_NCNN_Vulkan", Kind::Bool, "false", "checkBox_isCompatible_Realsr_NCNN_Vulkan", "isCompatible_Realsr_NCNN_Vulkan"),
+    mirrored_widget("settings/checkBox_isCompatible_RifeNcnnVulkan", Kind::Bool, "false", "checkBox_isCompatible_RifeNcnnVulkan", "isCompatible_RifeNcnnVulkan"),
+    mirrored_widget("settings/checkBox_isCompatible_CainNcnnVulkan", Kind::Bool, "false", "checkBox_isCompatible_CainNcnnVulkan", "isCompatible_CainNcnnVulkan"),
+    mirrored_widget("settings/checkBox_isCompatible_DainNcnnVulkan", Kind::Bool, "false", "checkBox_isCompatible_DainNcnnVulkan", "isCompatible_DainNcnnVulkan"),
+    widget("settings/checkBox_VfiAfterScale_VFI", Kind::Bool, "false", "checkBox_VfiAfterScale_VFI"),
+    widget("settings/checkBox_MultiThread_VFI", Kind::Bool, "false", "checkBox_MultiThread_VFI"),
+    widget("settings/checkBox_AutoAdjustNumOfThreads_VFI", Kind::Bool, "false", "checkBox_AutoAdjustNumOfThreads_VFI"),
+    widget("settings/checkBox_FrameInterpolationOnly_Video", Kind::Bool, "false", "checkBox_FrameInterpolationOnly_Video"),
+    widget("settings/groupBox_FrameInterpolation", Kind::Bool, "false", "groupBox_FrameInterpolation"),
+    widget("settings/checkBox_MultiGPU_VFI", Kind::Bool, "false", "checkBox_MultiGPU_VFI"),
+    widget("settings/checkBox_TTA_VFI", Kind::Bool, "false", "checkBox_TTA_VFI"),
+    widget("settings/checkBox_UHD_VFI", Kind::Bool, "false", "checkBox_UHD_VFI"),
+    widget("settings/comboBox_Model_VFI", Kind::Int, "5", "comboBox_Model_VFI"),
+    widget("settings/comboBox_Model_IFRNet", Kind::Int, "1", "comboBox_Model_IFRNet"),
+    member("settings/Available_GPUID_FrameInterpolation", Kind::List, "", "Available_GPUID_FrameInterpolation"),
+    widget("settings/comboBox_GPUID_VFI", Kind::Int, "0", "comboBox_GPUID_VFI"),
+    widget("settings/lineEdit_MultiGPU_IDs_VFI", Kind::Text, "", "lineEdit_MultiGPU_IDs_VFI"),
+    widget("settings/spinBox_NumOfThreads_VFI", Kind::Int, "0", "spinBox_NumOfThreads_VFI"),
+    widget("settings/comboBox_Engine_VFI", Kind::Int, "0", "comboBox_Engine_VFI"),
+    widget("settings/spinBox_MultipleOfFPS_VFI", Kind::Int, "0", "spinBox_MultipleOfFPS_VFI"),
+    widget("settings/spinBox_TileSize_VFI", Kind::Int, "0", "spinBox_TileSize_VFI"),
+    widget("settings/Language", Kind::Int, "0", "comboBox_language"),
+    deferred_widget("settings/ImageDenoiseLevel", Kind::Int, "2", "spinBox_DenoiseLevel_image"),
+    deferred_widget("settings/GIFDenoiseLevel", Kind::Int, "2", "spinBox_DenoiseLevel_gif"),
+    deferred_widget("settings/VideoDenoiseLevel", Kind::Int, "2", "spinBox_DenoiseLevel_video"),
 ];
 
 /// One settings value as the UI exchanges it: INI text, a string list, or
@@ -229,9 +339,40 @@ pub enum Value {
 
 pub type Values = BTreeMap<String, Value>;
 
+/// Describes every key and its UI binding as data, so the UI applies values by
+/// object name instead of naming keys itself.
+pub fn bindings() -> Vec<Json> {
+    SETTINGS.iter().map(binding).collect()
+}
+
+fn binding(setting: &Setting) -> Json {
+    let mut row = Map::new();
+    row.insert("key".to_owned(), Json::from(setting.key));
+    row.insert("kind".to_owned(), Json::from(setting.kind.name()));
+    if setting.deferred {
+        row.insert("deferred".to_owned(), Json::from(true));
+    }
+    if setting.output_only {
+        row.insert("apply".to_owned(), Json::from(false));
+    }
+    match setting.target {
+        Target::Widget(name) => {
+            row.insert("widget".to_owned(), Json::from(name));
+        }
+        Target::WidgetAndMember(name, member) => {
+            row.insert("widget".to_owned(), Json::from(name));
+            row.insert("member".to_owned(), Json::from(member));
+        }
+        Target::Member(name) => {
+            row.insert("member".to_owned(), Json::from(name));
+        }
+    }
+    Json::Object(row)
+}
+
 pub fn spec(key: &str) -> Option<Setting> {
     let key = key.strip_prefix('/').unwrap_or(key);
-    SETTINGS.iter().copied().find(|&(name, _, _)| name == key)
+    SETTINGS.iter().copied().find(|setting| setting.key == key)
 }
 
 /// Builds the whole document from the file, filling missing or ill-typed keys
@@ -239,11 +380,11 @@ pub fn spec(key: &str) -> Option<Setting> {
 pub fn decode(ini: &IniMap) -> Values {
     let mut values = Values::new();
     for &setting in SETTINGS {
-        values.insert(setting.0.to_owned(), fallback(setting));
+        values.insert(setting.key.to_owned(), fallback(setting));
     }
     for (key, value) in ini {
         let parsed = match spec(key) {
-            Some((_, kind, _)) => known_value(kind, value),
+            Some(setting) => known_value(setting.kind, value),
             None => match value {
                 IniValue::String(text) => Some(Value::Text(text.clone())),
                 IniValue::List(items) => Some(Value::List(items.clone())),
@@ -274,10 +415,10 @@ pub fn encode(values: &Values, existing: &IniMap) -> IniMap {
         .collect();
     for &setting in SETTINGS {
         let value = owned
-            .get(setting.0)
-            .and_then(|value| checked_value(setting.1, value))
+            .get(setting.key)
+            .and_then(|value| checked_value(setting.kind, value))
             .unwrap_or_else(|| fallback(setting));
-        ini.insert(setting.0.to_owned(), to_ini(&value));
+        ini.insert(setting.key.to_owned(), to_ini(&value));
     }
     for (key, value) in &owned {
         if spec(key).is_none() && !reserved(key) {
@@ -288,10 +429,10 @@ pub fn encode(values: &Values, existing: &IniMap) -> IniMap {
 }
 
 fn fallback(setting: Setting) -> Value {
-    match setting.1 {
+    match setting.kind {
         Kind::List => Value::List(Vec::new()),
         Kind::Variant => Value::Variant(Vec::new()),
-        _ => Value::Text(setting.2.to_owned()),
+        _ => Value::Text(setting.default.to_owned()),
     }
 }
 
@@ -372,7 +513,7 @@ mod tests {
     fn document() -> Values {
         SETTINGS
             .iter()
-            .map(|&(key, kind, _)| (key.to_owned(), sample(kind)))
+            .map(|setting| (setting.key.to_owned(), sample(setting.kind)))
             .collect()
     }
 
@@ -479,5 +620,44 @@ mod tests {
         assert!(text.contains("\nAvailable_GPUID_srmd=@Invalid()\n"));
         assert!(text.contains("\ncheckBox_SummaryPopup=true\n"));
         assert_eq!(text.matches('=').count(), SETTINGS.len());
+    }
+
+    #[test]
+    fn every_key_has_one_binding_and_every_target_is_distinct() {
+        assert_eq!(bindings().len(), SETTINGS.len());
+        let mut keys = std::collections::HashSet::new();
+        let mut widgets = std::collections::HashSet::new();
+        let mut members = std::collections::HashSet::new();
+        for setting in SETTINGS {
+            assert!(keys.insert(setting.key), "duplicate key {}", setting.key);
+            assert!(!setting.key.is_empty());
+            match setting.target {
+                Target::Widget(widget) => assert!(widgets.insert(widget), "duplicate {widget}"),
+                Target::WidgetAndMember(widget, member) => {
+                    assert!(widgets.insert(widget), "duplicate {widget}");
+                    assert!(members.insert(member), "duplicate {member}");
+                }
+                Target::Member(member) => assert!(members.insert(member), "duplicate {member}"),
+            }
+        }
+        assert_eq!(keys.len(), SETTINGS.len());
+        assert!(!widgets.is_empty() && !members.is_empty());
+    }
+
+    #[test]
+    fn bindings_describe_each_key_as_the_ui_applies_it() {
+        let rows = bindings();
+        assert_eq!(rows.len(), SETTINGS.len());
+        for (row, setting) in rows.iter().zip(SETTINGS) {
+            let row = row.as_object().unwrap();
+            assert_eq!(row["key"], serde_json::json!(setting.key));
+            assert_eq!(row["kind"], serde_json::json!(setting.kind.name()));
+            assert_eq!(row.contains_key("deferred"), setting.deferred);
+            assert_eq!(row.contains_key("apply"), setting.output_only);
+            assert!(row.contains_key("widget") || row.contains_key("member"));
+            assert!(row
+                .values()
+                .all(|value| value.is_string() || value.is_boolean()));
+        }
     }
 }

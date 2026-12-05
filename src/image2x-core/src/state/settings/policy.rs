@@ -63,7 +63,8 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
             "update_channel": if request.beta && (first_run || upgrade) { Some(1) } else { None }
         },
         "backup_exists": metadata["backup_exists"],
-        "values": values
+        "values": values,
+        "bindings": document::bindings()
     }))
 }
 

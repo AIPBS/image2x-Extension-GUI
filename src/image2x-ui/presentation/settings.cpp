@@ -20,9 +20,266 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
+#include <QComboBox>
 #include <QDataStream>
+#include <QDoubleSpinBox>
+#include <QFontComboBox>
+#include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QStringList>
+#include <QVariant>
+#include <QVector>
+
+#include <functional>
 
 namespace {
+
+enum class SettingKind { Bool, Int, Double, Text, List, Variant };
+
+// One settings key as the core describes it: the kind of value it holds and the
+// widget or main window member that stores it.
+struct SettingBinding
+{
+    QString key;    // as the document keys it: "/settings/Name"
+    SettingKind kind = SettingKind::Text;
+    QString widget; // ui object name, empty for member-only keys
+    QString member; // MainWindow member name, empty for widget-only keys
+    bool apply = true;     // false for values the UI only writes to the file
+    bool deferred = false; // applied after the UI refresh handlers
+};
+
+// The core returns one row per owned key; the window keeps them for the saves
+// that follow the load. One window runs per process.
+QVector<SettingBinding> &boundSettings()
+{
+    static QVector<SettingBinding> bindings;
+    return bindings;
+}
+
+bool parseBindings(const QJsonValue &input, QVector<SettingBinding> *output)
+{
+    output->clear();
+    if (!input.isArray()) return false;
+    for (const QJsonValue &entry : input.toArray())
+    {
+        const QJsonObject row = entry.toObject();
+        SettingBinding binding;
+        binding.key = row.value(QStringLiteral("key")).toString();
+        const QString kind = row.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("bool")) binding.kind = SettingKind::Bool;
+        else if (kind == QLatin1String("int")) binding.kind = SettingKind::Int;
+        else if (kind == QLatin1String("double")) binding.kind = SettingKind::Double;
+        else if (kind == QLatin1String("text")) binding.kind = SettingKind::Text;
+        else if (kind == QLatin1String("list")) binding.kind = SettingKind::List;
+        else if (kind == QLatin1String("variant")) binding.kind = SettingKind::Variant;
+        else return false;
+        binding.widget = row.value(QStringLiteral("widget")).toString();
+        binding.member = row.value(QStringLiteral("member")).toString();
+        binding.apply = row.value(QStringLiteral("apply")).toBool(true);
+        binding.deferred = row.value(QStringLiteral("deferred")).toBool();
+        if (binding.key.isEmpty() || (binding.widget.isEmpty() && binding.member.isEmpty()))
+            return false;
+        output->append(binding);
+    }
+    return !output->isEmpty();
+}
+
+// Values the window owns rather than a widget: detected devices, the
+// compatibility results the engine pages read back, and the version string.
+using MemberRead = QVariant (*)(MainWindow *);
+using MemberWrite = void (*)(MainWindow *, const QVariant &);
+
+struct MemberAccess
+{
+    MemberRead read = nullptr;
+    MemberWrite write = nullptr;
+};
+
+#define SETTINGS_MEMBER(name)                                                        \
+    values.insert(QStringLiteral(#name), MemberAccess{                               \
+        [](MainWindow *window) { return QVariant::fromValue(window->name); },        \
+        [](MainWindow *window, const QVariant &value) {                              \
+            window->name = value.value<decltype(window->name)>(); }})
+#define SETTINGS_ACTION(name)                                                        \
+    values.insert(QStringLiteral(#name), MemberAccess{                               \
+        [](MainWindow *window) { return QVariant(window->name->isChecked()); },      \
+        [](MainWindow *window, const QVariant &value) {                              \
+            window->name->setChecked(value.toBool()); }})
+
+const QHash<QString, MemberAccess> &memberAccessors()
+{
+    static const QHash<QString, MemberAccess> accessors = [] {
+        QHash<QString, MemberAccess> values;
+        SETTINGS_MEMBER(VERSION);
+        SETTINGS_MEMBER(Available_GPUID);
+        SETTINGS_MEMBER(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+        SETTINGS_MEMBER(Available_GPUID_Realsr_ncnn_vulkan);
+        SETTINGS_MEMBER(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
+        SETTINGS_MEMBER(Available_ProcessorList_converter);
+        SETTINGS_MEMBER(GPUIDs_List_MultiGPU_Waifu2xConverter);
+        SETTINGS_MEMBER(Available_GPUID_srmd);
+        SETTINGS_MEMBER(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+        SETTINGS_MEMBER(Available_GPUID_FrameInterpolation);
+        SETTINGS_ACTION(QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile);
+        SETTINGS_ACTION(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_NCNN_Vulkan_NEW);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_NCNN_Vulkan_OLD);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_Converter);
+        SETTINGS_MEMBER(isCompatible_SRMD_NCNN_Vulkan);
+        SETTINGS_MEMBER(isCompatible_SRMD_CUDA);
+        SETTINGS_MEMBER(isCompatible_Anime4k_CPU);
+        SETTINGS_MEMBER(isCompatible_Anime4k_GPU);
+        SETTINGS_MEMBER(isCompatible_FFmpeg);
+        SETTINGS_MEMBER(isCompatible_FFprobe);
+        SETTINGS_MEMBER(isCompatible_ImageMagick);
+        SETTINGS_MEMBER(isCompatible_Gifsicle);
+        SETTINGS_MEMBER(isCompatible_SoX);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_Caffe_CPU);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_Caffe_GPU);
+        SETTINGS_MEMBER(isCompatible_Waifu2x_Caffe_cuDNN);
+        SETTINGS_MEMBER(isCompatible_Realsr_NCNN_Vulkan);
+        SETTINGS_MEMBER(isCompatible_RifeNcnnVulkan);
+        SETTINGS_MEMBER(isCompatible_CainNcnnVulkan);
+        SETTINGS_MEMBER(isCompatible_DainNcnnVulkan);
+        return values;
+    }();
+    return accessors;
+}
+
+bool readSettingMember(MainWindow *window, const QString &name, QVariant *value)
+{
+    const MemberAccess access = memberAccessors().value(name);
+    if (!access.read) return false;
+    *value = access.read(window);
+    return true;
+}
+
+bool writeSettingMember(MainWindow *window, const QString &name, const QVariant &value)
+{
+    const MemberAccess access = memberAccessors().value(name);
+    if (!access.write) return false;
+    access.write(window, value);
+    return true;
+}
+
+// The kind a settings widget stores, so a descriptor that names the wrong
+// widget fails the load instead of silently saving a default.
+bool widgetKind(QWidget *widget, SettingKind *kind)
+{
+    if (qobject_cast<QFontComboBox *>(widget)) *kind = SettingKind::Variant;
+    else if (qobject_cast<QCheckBox *>(widget) || qobject_cast<QGroupBox *>(widget))
+        *kind = SettingKind::Bool;
+    else if (qobject_cast<QDoubleSpinBox *>(widget)) *kind = SettingKind::Double;
+    else if (qobject_cast<QSpinBox *>(widget) || qobject_cast<QComboBox *>(widget))
+        *kind = SettingKind::Int;
+    else if (qobject_cast<QLineEdit *>(widget)) *kind = SettingKind::Text;
+    else return false;
+    return true;
+}
+
+// Converts a stored value for its widget or member, matching the accessors the
+// per-key code used to read.
+QVariant convertedValue(SettingKind kind, const QVariant &value)
+{
+    switch (kind)
+    {
+        case SettingKind::Bool: return QVariant(value.toBool());
+        case SettingKind::Int: return QVariant(value.toInt());
+        case SettingKind::Double: return QVariant(value.toDouble());
+        case SettingKind::Text: return QVariant(value.toString());
+        case SettingKind::List: return QVariant(value.toStringList());
+        case SettingKind::Variant: return value;
+    }
+    return value;
+}
+
+bool readSettingWidget(MainWindow *window, const SettingBinding &binding, QVariant *value)
+{
+    if (binding.widget.isEmpty())
+        return readSettingMember(window, binding.member, value);
+    QWidget *target = window->findChild<QWidget *>(binding.widget);
+    if (qobject_cast<QFontComboBox *>(target)) *value = qobject_cast<QFontComboBox *>(target)->currentFont();
+    else if (qobject_cast<QCheckBox *>(target)) *value = qobject_cast<QCheckBox *>(target)->isChecked();
+    else if (qobject_cast<QGroupBox *>(target)) *value = qobject_cast<QGroupBox *>(target)->isChecked();
+    else if (qobject_cast<QComboBox *>(target)) *value = qobject_cast<QComboBox *>(target)->currentIndex();
+    else if (qobject_cast<QSpinBox *>(target)) *value = qobject_cast<QSpinBox *>(target)->value();
+    else if (qobject_cast<QDoubleSpinBox *>(target)) *value = qobject_cast<QDoubleSpinBox *>(target)->value();
+    else if (qobject_cast<QLineEdit *>(target)) *value = qobject_cast<QLineEdit *>(target)->text();
+    else return false;
+    return true;
+}
+
+bool writeSettingWidget(MainWindow *window, const SettingBinding &binding, const QVariant &value)
+{
+    if (binding.widget.isEmpty())
+        return writeSettingMember(window, binding.member, value);
+    QWidget *target = window->findChild<QWidget *>(binding.widget);
+    if (auto *font = qobject_cast<QFontComboBox *>(target)) font->setCurrentFont(value.value<QFont>());
+    else if (auto *check = qobject_cast<QCheckBox *>(target)) check->setChecked(value.toBool());
+    else if (auto *group = qobject_cast<QGroupBox *>(target)) group->setChecked(value.toBool());
+    else if (auto *combo = qobject_cast<QComboBox *>(target)) combo->setCurrentIndex(value.toInt());
+    else if (auto *spin = qobject_cast<QSpinBox *>(target)) spin->setValue(value.toInt());
+    else if (auto *decimal = qobject_cast<QDoubleSpinBox *>(target)) decimal->setValue(value.toDouble());
+    else if (auto *line = qobject_cast<QLineEdit *>(target)) line->setText(value.toString());
+    else return false;
+    // Compatibility results are shown by a checkbox and read back from the
+    // member the engine pages use.
+    if (!binding.member.isEmpty() && !writeSettingMember(window, binding.member, value)) return false;
+    return true;
+}
+
+// Settings the UI refreshes around a value: GPU detection repopulates the
+// selection, the update channel needs its guarded setter, and the frame
+// interpolation engine keeps its previous index so loading does not reset the
+// detected devices.
+enum class HookPhase { Before, Instead, After };
+
+struct SettingsHook
+{
+    QString key;
+    HookPhase phase = HookPhase::After;
+    std::function<bool(MainWindow *, const SettingBinding &, const QVariant &)> run;
+};
+
+struct GpuGroup
+{
+    const char *availableKey;
+    const char *rowsKey;
+    std::function<void(MainWindow *)> detect;
+    const char *rowsMember;
+    const char *combo;
+    const char *enabled;
+    const char *tile;
+};
+
+const GpuGroup GPU_GROUPS[] = {
+    {"settings/Available_GPUID_Waifu2xNCNNVulkan", "settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan",
+     [](MainWindow *window) { window->Waifu2x_DetectGPU_finished(); },
+     "GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan",
+     "comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan", "checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan",
+     "spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan"},
+    {"settings/Available_GPUID_Realsr_ncnn_vulkan", "settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan",
+     [](MainWindow *window) { window->Realsr_ncnn_vulkan_DetectGPU_finished(); },
+     "GPUIDs_List_MultiGPU_RealsrNcnnVulkan",
+     "comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan", "checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan",
+     "spinBox_TileSize_CurrentGPU_MultiGPU_RealsrNcnnVulkan"},
+    {"settings/Available_ProcessorList_converter", "settings/GPUIDs_List_MultiGPU_Waifu2xConverter",
+     [](MainWindow *window) { window->Waifu2x_DumpProcessorList_converter_finished(); },
+     "GPUIDs_List_MultiGPU_Waifu2xConverter",
+     "comboBox_GPUIDs_MultiGPU_Waifu2xConverter", "checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter",
+     "spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xConverter"},
+    {"settings/Available_GPUID_srmd", "settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan",
+     [](MainWindow *window) { window->SRMD_DetectGPU_finished(); },
+     "GPUIDs_List_MultiGPU_SrmdNcnnVulkan",
+     "comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan", "checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan",
+     "spinBox_TileSize_CurrentGPU_MultiGPU_SrmdNCNNVulkan"},
+    {"settings/Available_GPUID_FrameInterpolation", "",
+     [](MainWindow *window) { window->FrameInterpolation_DetectGPU_finished(); }, "", "", "", ""},
+};
 
 // Marshals widget values into the core-owned settings document: text for
 // scalars, string arrays for lists, and QDataStream bytes for Qt-only types
@@ -99,10 +356,33 @@ bool decodeSettingsDocument(const QJsonObject &input, QVariantMap *output)
     return true;
 }
 
-} // namespace
+// Every binding must reach a widget that stores its kind, or a member the
+// window exposes, before any value is applied or saved.
+bool bindingsMatchWindow(MainWindow *window)
+{
+    for (const SettingBinding &binding : boundSettings())
+    {
+        if (!binding.widget.isEmpty())
+        {
+            QWidget *target = window->findChild<QWidget *>(binding.widget);
+            SettingKind kind = SettingKind::Text;
+            if (!target || !widgetKind(target, &kind) || kind != binding.kind)
+            {
+                qWarning() << "Settings binding does not match a widget:" << binding.key;
+                return false;
+            }
+        }
+        if (!binding.member.isEmpty() && !memberAccessors().contains(binding.member))
+        {
+            qWarning() << "Settings binding does not match a member:" << binding.key;
+            return false;
+        }
+    }
+    return true;
+}
 
-static bool applyGpuOption(BackendClient *backend, const QList<QMap<QString, QString>> &options,
-                           int index, QCheckBox *enabled, QSpinBox *tile)
+bool applyGpuOption(BackendClient *backend, const QList<QMap<QString, QString>> &options,
+                    int index, QCheckBox *enabled, QSpinBox *tile)
 {
     QJsonArray entries;
     for (const auto &option : options)
@@ -126,6 +406,130 @@ static bool applyGpuOption(BackendClient *backend, const QList<QMap<QString, QSt
     }
     return true;
 }
+
+bool restoreGpuOption(MainWindow *window, const GpuGroup &group)
+{
+    QVariant rows;
+    if (!readSettingMember(window, QString::fromLatin1(group.rowsMember), &rows)) return false;
+    QComboBox *selection = window->findChild<QComboBox *>(QString::fromLatin1(group.combo));
+    QCheckBox *enabled = window->findChild<QCheckBox *>(QString::fromLatin1(group.enabled));
+    QSpinBox *tile = window->findChild<QSpinBox *>(QString::fromLatin1(group.tile));
+    if (!selection || !enabled || !tile) return false;
+    return applyGpuOption(window->backendClient,
+        rows.value<QList<QMap<QString, QString>>>(), selection->currentIndex(), enabled, tile);
+}
+
+const QVector<SettingsHook> &settingsHooks()
+{
+    static const QVector<SettingsHook> hooks = [] {
+        QVector<SettingsHook> result;
+        for (const GpuGroup &group : GPU_GROUPS)
+        {
+            result.append({QString::fromLatin1(group.availableKey), HookPhase::After,
+                [group](MainWindow *window, const SettingBinding &, const QVariant &) {
+                    group.detect(window);
+                    return true;
+                }});
+            if (group.rowsKey[0] == '\0') continue;
+            result.append({QString::fromLatin1(group.rowsKey), HookPhase::After,
+                [group](MainWindow *window, const SettingBinding &, const QVariant &) {
+                    return restoreGpuOption(window, group);
+                }});
+        }
+        result.append({QStringLiteral("settings/CustFont_isEnabled"), HookPhase::After,
+            [](MainWindow *window, const SettingBinding &, const QVariant &) {
+                window->Set_Font_fixed();
+                return true;
+            }});
+        result.append({QStringLiteral("settings/comboBox_UpdateChannel"), HookPhase::Instead,
+            [](MainWindow *window, const SettingBinding &, const QVariant &value) {
+                window->comboBox_UpdateChannel_setCurrentIndex_self(value.toInt());
+                return true;
+            }});
+        result.append({QStringLiteral("settings/comboBox_Engine_VFI"), HookPhase::Before,
+            [](MainWindow *window, const SettingBinding &, const QVariant &value) {
+                window->Old_FrameInterpolation_Engine_Index = value.toInt();
+                return true;
+            }});
+        // The IFRNet model list changed between versions: an index the current
+        // list does not have keeps the default instead of clearing the model.
+        result.append({QStringLiteral("settings/comboBox_Model_IFRNet"), HookPhase::Instead,
+            [](MainWindow *window, const SettingBinding &binding, const QVariant &value) {
+                auto *model = qobject_cast<QComboBox *>(window->findChild<QWidget *>(binding.widget));
+                if (!model) return false;
+                const int index = value.toInt();
+                if (index >= 0 && index < model->count()) model->setCurrentIndex(index);
+                return true;
+            }});
+        return result;
+    }();
+    return hooks;
+}
+
+bool applySettingBinding(MainWindow *window, const SettingBinding &binding, const QVariant &value)
+{
+    bool handled = false;
+    for (const SettingsHook &hook : settingsHooks())
+    {
+        if (hook.key != binding.key) continue;
+        if (hook.phase == HookPhase::Before && !hook.run(window, binding, value)) return false;
+        if (hook.phase == HookPhase::Instead)
+        {
+            handled = true;
+            if (!hook.run(window, binding, value)) return false;
+        }
+    }
+    if (!handled && !writeSettingWidget(window, binding, value))
+    {
+        qWarning() << "Unable to apply settings value:" << binding.key;
+        return false;
+    }
+    for (const SettingsHook &hook : settingsHooks())
+        if (hook.key == binding.key && hook.phase == HookPhase::After
+            && !hook.run(window, binding, value))
+            return false;
+    return true;
+}
+
+// Applies the loaded document through the core's bindings. Deferred keys are
+// applied after the window refreshed its engine-dependent widgets.
+bool applySettings(MainWindow *window, const QVariantMap &document, bool deferred)
+{
+    for (const SettingBinding &binding : boundSettings())
+    {
+        if (binding.deferred != deferred || !binding.apply) continue;
+        if (!document.contains(binding.key))
+        {
+            qWarning() << "Settings document is missing a binding:" << binding.key;
+            return false;
+        }
+        const QVariant value = convertedValue(binding.kind, document.value(binding.key));
+        if (!applySettingBinding(window, binding, value)) return false;
+    }
+    return true;
+}
+
+bool captureSettings(MainWindow *window, SettingsDocument *document)
+{
+    if (boundSettings().isEmpty())
+    {
+        qWarning() << "Settings bindings are unavailable; settings will not be saved.";
+        return false;
+    }
+    for (const SettingBinding &binding : boundSettings())
+    {
+        QVariant value;
+        if (!readSettingWidget(window, binding, &value))
+        {
+            qWarning() << "Unable to read settings value:" << binding.key;
+            return false;
+        }
+        document->setValue(binding.key, value);
+    }
+    return true;
+}
+
+} // namespace
 
 QString MainWindow::Settings_FilePath() const
 {
@@ -183,222 +587,7 @@ int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
 {
     const QString settings_ini = Settings_FilePath();
     SettingsDocument capture;
-    SettingsDocument *configIniWrite = &capture;
-    //==================== 存储版本识别 ==================================
-    configIniWrite->setValue("/settings/VERSION", VERSION);
-    //=======  存储放大值和降噪值  =================================
-    configIniWrite->setValue("/settings/ImageScaleRatio", ui->doubleSpinBox_ScaleRatio_image->value());
-    configIniWrite->setValue("/settings/GIFScaleRatio", ui->doubleSpinBox_ScaleRatio_gif->value());
-    configIniWrite->setValue("/settings/VideoScaleRatio", ui->doubleSpinBox_ScaleRatio_video->value());
-    configIniWrite->setValue("/settings/ImageDenoiseLevel", ui->spinBox_DenoiseLevel_image->value());
-    configIniWrite->setValue("/settings/GIFDenoiseLevel", ui->spinBox_DenoiseLevel_gif->value());
-    configIniWrite->setValue("/settings/VideoDenoiseLevel", ui->spinBox_DenoiseLevel_video->value());
-    //============ 存储自定义宽度和高度及设置 ============================
-    configIniWrite->setValue("/settings/CustResWidth", ui->spinBox_CustRes_width->value());
-    configIniWrite->setValue("/settings/CustResHeight", ui->spinBox_CustRes_height->value());
-    configIniWrite->setValue("/settings/CustResAspectRatioMode", ui->comboBox_AspectRatio_custRes->currentIndex());
-    //============ 存储线程数量 ====================================
-    configIniWrite->setValue("/settings/ImageThreadNum", ui->spinBox_ThreadNum_image->value());
-    configIniWrite->setValue("/settings/GIFThreadNumInternal", ui->spinBox_ThreadNum_gif_internal->value());
-    configIniWrite->setValue("/settings/VideoThreadNumInternal", ui->spinBox_ThreadNum_video_internal->value());
-    //================== 存储引擎设置 =========================
-    configIniWrite->setValue("/settings/ImageEngine", ui->comboBox_Engine_Image->currentIndex());
-    configIniWrite->setValue("/settings/GIFEngine", ui->comboBox_Engine_GIF->currentIndex());
-    configIniWrite->setValue("/settings/VideoEngine", ui->comboBox_Engine_Video->currentIndex());
-    configIniWrite->setValue("/settings/ImageStyle", ui->comboBox_ImageStyle->currentIndex());
-    configIniWrite->setValue("/settings/ModelVulkan", ui->comboBox_model_vulkan->currentIndex());
-    configIniWrite->setValue("/settings/TileSize", ui->spinBox_TileSize->value());
-    configIniWrite->setValue("/settings/BlockSizeConverter", ui->spinBox_BlockSize_converter->value());
-    configIniWrite->setValue("/settings/DisableGPUConverter", ui->checkBox_DisableGPU_converter->isChecked());
-    configIniWrite->setValue("/settings/ForceOpenCLConverter", ui->checkBox_ForceOpenCL_converter->isChecked());
-    configIniWrite->setValue("/settings/TTAVulkan", ui->checkBox_TTA_vulkan->isChecked());
-    configIniWrite->setValue("/settings/TTAConverter", ui->checkBox_TTA_converter->isChecked());
-    configIniWrite->setValue("/settings/TTA_SRMD", ui->checkBox_TTA_srmd->isChecked());
-    configIniWrite->setValue("/settings/TileSize_SRMD", ui->spinBox_TileSize_srmd->value());
-    configIniWrite->setValue("/settings/TTA_RealCUGAN", ui->checkBox_TTA_RealCUGAN->isChecked());
-    configIniWrite->setValue("/settings/TileSize_RealCUGAN", ui->spinBox_TileSize_RealCUGAN->value());
-    configIniWrite->setValue("/settings/RealCUGAN_ImageMultiGPU", ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked());
-    configIniWrite->setValue("/settings/RealCUGAN_ImageGPUIds", ui->lineEdit_RealCUGAN_ImageGPUIds->text());
-    configIniWrite->setValue("/settings/Version_Waifu2xNCNNVulkan", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex());
-    //===
-    configIniWrite->setValue("/settings/TTA_Waifu2xCaffe", ui->checkBox_TTA_Waifu2xCaffe->isChecked());
-    configIniWrite->setValue("/settings/Model_2D_Waifu2xCaffe", ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex());
-    configIniWrite->setValue("/settings/Model_3D_Waifu2xCaffe", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex());
-    configIniWrite->setValue("/settings/ProcessMode_Waifu2xCaffe", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex());
-    configIniWrite->setValue("/settings/BatchSize_Waifu2xCaffe", ui->spinBox_BatchSize_Waifu2xCaffe->value());
-    configIniWrite->setValue("/settings/GPUID_Waifu2xCaffe", ui->spinBox_GPUID_Waifu2xCaffe->value());
-    configIniWrite->setValue("/settings/SplitSize_Waifu2xCaffe", ui->spinBox_SplitSize_Waifu2xCaffe->value());
-    configIniWrite->setValue("/settings/checkBox_EnableMultiGPU_Waifu2xCaffe", ui->checkBox_EnableMultiGPU_Waifu2xCaffe->isChecked());
-    configIniWrite->setValue("/settings/lineEdit_MultiGPUInfo_Waifu2xCaffe", ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text());
-    //===
-    configIniWrite->setValue("/settings/checkBox_TTA_RealsrNCNNVulkan", ui->checkBox_TTA_RealsrNCNNVulkan->isChecked());
-    configIniWrite->setValue("/settings/comboBox_Model_RealsrNCNNVulkan", ui->comboBox_Model_RealsrNCNNVulkan->currentIndex());
-    configIniWrite->setValue("/settings/spinBox_TileSize_RealsrNCNNVulkan", ui->spinBox_TileSize_RealsrNCNNVulkan->value());
-    //GPU ID List
-    configIniWrite->setValue("/settings/CurrentGPUID_Waifu2xNCNNVulkan", ui->comboBox_GPUID->currentIndex());
-    configIniWrite->setValue("/settings/Available_GPUID_Waifu2xNCNNVulkan", Available_GPUID);
-    configIniWrite->setValue("/settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan", QVariant::fromValue(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan));
-    configIniWrite->setValue("/settings/checkBox_MultiGPU_Waifu2xNCNNVulkan", ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked());
-    //==
-    configIniWrite->setValue("/settings/comboBox_GPUID_RealsrNCNNVulkan", ui->comboBox_GPUID_RealsrNCNNVulkan->currentIndex());
-    configIniWrite->setValue("/settings/Available_GPUID_Realsr_ncnn_vulkan", Available_GPUID_Realsr_ncnn_vulkan);
-    configIniWrite->setValue("/settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan", QVariant::fromValue(GPUIDs_List_MultiGPU_RealsrNcnnVulkan));
-    configIniWrite->setValue("/settings/checkBox_MultiGPU_RealsrNcnnVulkan", ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked());
-    //==
-    configIniWrite->setValue("/settings/comboBox_TargetProcessor_converter", ui->comboBox_TargetProcessor_converter->currentIndex());
-    configIniWrite->setValue("/settings/Available_ProcessorList_converter", Available_ProcessorList_converter);
-    configIniWrite->setValue("/settings/GPUIDs_List_MultiGPU_Waifu2xConverter", QVariant::fromValue(GPUIDs_List_MultiGPU_Waifu2xConverter));
-    configIniWrite->setValue("/settings/checkBox_MultiGPU_Waifu2xConverter", ui->checkBox_MultiGPU_Waifu2xConverter->isChecked());
-    //==
-    configIniWrite->setValue("/settings/comboBox_GPUID_srmd", ui->comboBox_GPUID_srmd->currentIndex());
-    configIniWrite->setValue("/settings/Available_GPUID_srmd", Available_GPUID_srmd);
-    configIniWrite->setValue("/settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan", QVariant::fromValue(GPUIDs_List_MultiGPU_SrmdNcnnVulkan));
-    configIniWrite->setValue("/settings/checkBox_MultiGPU_SrmdNCNNVulkan", ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked());
-    //================== 存储 扩展名 =================================
-    configIniWrite->setValue("/settings/ImageEXT", ui->Ext_image->text());
-    configIniWrite->setValue("/settings/VideoEXT", ui->Ext_video->text());
-    //=================== 存储 杂项设置 =================================
-    configIniWrite->setValue("/settings/checkBox_SummaryPopup", ui->checkBox_SummaryPopup->isChecked());
-    configIniWrite->setValue("/settings/checkBox_DisableResize_gif", ui->checkBox_DisableResize_gif->isChecked());
-    configIniWrite->setValue("/settings/checkBox_AutoSkip_CustomRes", ui->checkBox_AutoSkip_CustomRes->isChecked());
-    configIniWrite->setValue("/settings/checkBox_AlwaysPreProcessAlphaPNG", ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked());
-    configIniWrite->setValue("/settings/spinBox_ImageQualityLevel", ui->spinBox_ImageQualityLevel->value());
-    configIniWrite->setValue("/settings/comboBox_ImageSaveFormat", ui->comboBox_ImageSaveFormat->currentIndex());
-    configIniWrite->setValue("/settings/checkBox_KeepParentFolder", ui->checkBox_KeepParentFolder->isChecked());
-    configIniWrite->setValue("/settings/checkBox_BanGitee", ui->checkBox_BanGitee->isChecked());
-    configIniWrite->setValue("/settings/comboBox_UpdateChannel", ui->comboBox_UpdateChannel->currentIndex());
-    configIniWrite->setValue("/settings/checkBox_MinimizeToTaskbar", ui->checkBox_MinimizeToTaskbar->isChecked());
-    configIniWrite->setValue("/settings/checkBox_custres_isAll", ui->checkBox_custres_isAll->isChecked());
-    configIniWrite->setValue("/settings/DelOriginal", ui->checkBox_DelOriginal->isChecked());
-    configIniWrite->setValue("/settings/OptGIF", ui->checkBox_OptGIF->isChecked());
-    configIniWrite->setValue("/settings/NFSound", ui->checkBox_NfSound->isChecked());
-    configIniWrite->setValue("/settings/ReProFinFiles", ui->checkBox_ReProcFinFiles->isChecked());
-    configIniWrite->setValue("/settings/ShowInterPro", ui->checkBox_ShowInterPro->isChecked());
-    configIniWrite->setValue("/settings/UpdatePopup", ui->checkBox_UpdatePopup->isChecked());
-    configIniWrite->setValue("/settings/FileListAutoScroll", ui->checkBox_FileListAutoSlide->isChecked());
-    configIniWrite->setValue("/settings/AutoSaveSettings", ui->checkBox_AutoSaveSettings->isChecked());
-    configIniWrite->setValue("/settings/AlwaysHideSettings", ui->checkBox_AlwaysHideSettings->isChecked());
-    configIniWrite->setValue("/settings/AlwaysHideTextBrowser", ui->checkBox_AlwaysHideTextBrowser->isChecked());
-    configIniWrite->setValue("/settings/ScanSubFolders", ui->checkBox_ScanSubFolders->isChecked());
-    configIniWrite->setValue("/settings/InteractiveFileList", ui->checkBox_FileList_Interactive->isChecked());
-    configIniWrite->setValue("/settings/RetryTimes", ui->spinBox_retry->value());
-    configIniWrite->setValue("/settings/AutoDetectAlphaChannel", ui->checkBox_AutoDetectAlphaChannel->isChecked());
-    configIniWrite->setValue("/settings/PromptWhenExit", ui->checkBox_PromptWhenExit->isChecked());
-    configIniWrite->setValue("/settings/KeepVideoCache", ui->checkBox_KeepVideoCache->isChecked());
-    configIniWrite->setValue("/settings/checkBox_ReplaceOriginalFile", ui->checkBox_ReplaceOriginalFile->isChecked());
-    //===
-    configIniWrite->setValue("/settings/QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked());
-    //===
-    configIniWrite->setValue("/settings/QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked());
-    //===
-    configIniWrite->setValue("/settings/ProcessVideoBySegment", ui->checkBox_ProcessVideoBySegment->isChecked());
-    configIniWrite->setValue("/settings/SegmentDuration", ui->spinBox_SegmentDuration->value());
-    //=====
-    configIniWrite->setValue("/settings/AudioDenoise", ui->checkBox_AudioDenoise->isChecked());
-    configIniWrite->setValue("/settings/AudioDenoiseLevel", ui->doubleSpinBox_AudioDenoiseLevel->value());
-    //=====
-    configIniWrite->setValue("/settings/checkBox_PreProcessImage", ui->checkBox_PreProcessImage->isChecked());
-    //===================== 存储 textbrowser 设置 =====================
-    configIniWrite->setValue("/settings/TextBrowserFontSize", ui->spinBox_textbrowser_fontsize->value());
-    //===================== 存储语言设置 ================================
-    configIniWrite->setValue("/settings/Language", ui->comboBox_language->currentIndex());
-    //================== 存储全局字体 =========================
-    configIniWrite->setValue("/settings/GlobalFontSize", ui->spinBox_GlobalFontSize->value());
-    configIniWrite->setValue("/settings/CustFont", ui->fontComboBox_CustFont->currentFont());
-    configIniWrite->setValue("/settings/CustFont_isEnabled", ui->checkBox_isCustFontEnable->isChecked());
-    //=================== 存储视频设置 ===========================
-    configIniWrite->setValue("/settings/VideoSettingsIsEnabled", ui->groupBox_video_settings->isChecked());
-    configIniWrite->setValue("/settings/EncoderVideo", ui->lineEdit_encoder_vid->text());
-    configIniWrite->setValue("/settings/EncoderAudio", ui->lineEdit_encoder_audio->text());
-    configIniWrite->setValue("/settings/PixelFormat", ui->lineEdit_pixformat->text());
-    configIniWrite->setValue("/settings/BitrateVideo", ui->spinBox_bitrate_vid->value());
-    configIniWrite->setValue("/settings/BitrateAudio", ui->spinBox_bitrate_audio->value());
-    configIniWrite->setValue("/settings/ExtraCommandOutput", ui->lineEdit_ExCommand_output->text());
-    //===
-    configIniWrite->setValue("/settings/BitrateVideo2mp4", ui->spinBox_bitrate_vid_2mp4->value());
-    configIniWrite->setValue("/settings/BitrateAudio2mp4", ui->spinBox_bitrate_audio_2mp4->value());
-    configIniWrite->setValue("/settings/vcodecCopy", ui->checkBox_vcodec_copy_2mp4->isChecked());
-    configIniWrite->setValue("/settings/acodecCopy", ui->checkBox_acodec_copy_2mp4->isChecked());
-    configIniWrite->setValue("/settings/checkBox_IgnoreFrameRateMode", ui->checkBox_IgnoreFrameRateMode->isChecked());
-    configIniWrite->setValue("/settings/ExtraCommand2mp4", ui->lineEdit_ExCommand_2mp4->text());
-    //==================== 存储输出路径设置 ========================
-    configIniWrite->setValue("/settings/OutPutPath", ui->lineEdit_outputPath->text());
-    configIniWrite->setValue("/settings/OutPutPathIsEnabled", ui->checkBox_OutPath_isEnabled->isChecked());
-    configIniWrite->setValue("/settings/checkBox_OutPath_KeepOriginalFileName", ui->checkBox_OutPath_KeepOriginalFileName->isChecked());
-    configIniWrite->setValue("/settings/checkBox_OutPath_Overwrite", ui->checkBox_OutPath_Overwrite->isChecked());
-    configIniWrite->setValue("/settings/checkBox_AutoOpenOutputPath", ui->checkBox_AutoOpenOutputPath->isChecked());
-    //=================== 存储Anime4k设置 =============================
-    configIniWrite->setValue("/settings/spinBox_OpenCLCommandQueues_A4k", ui->spinBox_OpenCLCommandQueues_A4k->value());
-    configIniWrite->setValue("/settings/checkBox_OpenCLParallelIO_A4k", ui->checkBox_OpenCLParallelIO_A4k->isChecked());
-    configIniWrite->setValue("/settings/comboBox_GPGPUModel_A4k", ui->comboBox_GPGPUModel_A4k->currentIndex());
-    configIniWrite->setValue("/settings/checkBox_HDNMode_Anime4k", ui->checkBox_HDNMode_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_FastMode_Anime4K", ui->checkBox_FastMode_Anime4K->isChecked());
-    configIniWrite->setValue("/settings/checkBox_ACNet_Anime4K", ui->checkBox_ACNet_Anime4K->isChecked());
-    configIniWrite->setValue("/settings/checkBox_GPUMode_Anime4K", ui->checkBox_GPUMode_Anime4K->isChecked());
-    configIniWrite->setValue("/settings/spinBox_Passes_Anime4K", ui->spinBox_Passes_Anime4K->value());
-    configIniWrite->setValue("/settings/spinBox_PushColorCount_Anime4K", ui->spinBox_PushColorCount_Anime4K->value());
-    configIniWrite->setValue("/settings/doubleSpinBox_PushColorStrength_Anime4K", ui->doubleSpinBox_PushColorStrength_Anime4K->value());
-    configIniWrite->setValue("/settings/doubleSpinBox_PushGradientStrength_Anime4K", ui->doubleSpinBox_PushGradientStrength_Anime4K->value());
-    configIniWrite->setValue("/settings/checkBox_SpecifyGPU_Anime4k", ui->checkBox_SpecifyGPU_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/lineEdit_GPUs_Anime4k", ui->lineEdit_GPUs_Anime4k->text());
-    //Pre-Processing
-    configIniWrite->setValue("/settings/checkBox_EnablePreProcessing_Anime4k", ui->checkBox_EnablePreProcessing_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_MedianBlur_Pre_Anime4k", ui->checkBox_MedianBlur_Pre_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_MeanBlur_Pre_Anime4k", ui->checkBox_MeanBlur_Pre_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_CASSharping_Pre_Anime4k", ui->checkBox_CASSharping_Pre_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_GaussianBlurWeak_Pre_Anime4k", ui->checkBox_GaussianBlurWeak_Pre_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_GaussianBlur_Pre_Anime4k", ui->checkBox_GaussianBlur_Pre_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_BilateralFilter_Pre_Anime4k", ui->checkBox_BilateralFilter_Pre_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_BilateralFilterFaster_Pre_Anime4k", ui->checkBox_BilateralFilterFaster_Pre_Anime4k->isChecked());
-    //Post-Processing
-    configIniWrite->setValue("/settings/checkBox_EnablePostProcessing_Anime4k", ui->checkBox_EnablePostProcessing_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_MedianBlur_Post_Anime4k", ui->checkBox_MedianBlur_Post_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_MeanBlur_Post_Anime4k", ui->checkBox_MeanBlur_Post_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_CASSharping_Post_Anime4k", ui->checkBox_CASSharping_Post_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_GaussianBlurWeak_Post_Anime4k", ui->checkBox_GaussianBlurWeak_Post_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_GaussianBlur_Post_Anime4k", ui->checkBox_GaussianBlur_Post_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_BilateralFilter_Post_Anime4k", ui->checkBox_BilateralFilter_Post_Anime4k->isChecked());
-    configIniWrite->setValue("/settings/checkBox_BilateralFilterFaster_Post_Anime4k", ui->checkBox_BilateralFilterFaster_Post_Anime4k->isChecked());
-    //========================= 存储兼容性测试结果 ================
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW", ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P", ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD", ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_Converter", ui->checkBox_isCompatible_Waifu2x_Converter->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_SRMD_NCNN_Vulkan", ui->checkBox_isCompatible_SRMD_NCNN_Vulkan->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_SRMD_CUDA", ui->checkBox_isCompatible_SRMD_CUDA->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Anime4k_CPU", ui->checkBox_isCompatible_Anime4k_CPU->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Anime4k_GPU", ui->checkBox_isCompatible_Anime4k_GPU->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_FFmpeg", ui->checkBox_isCompatible_FFmpeg->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_FFprobe", ui->checkBox_isCompatible_FFprobe->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_ImageMagick", ui->checkBox_isCompatible_ImageMagick->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Gifsicle", ui->checkBox_isCompatible_Gifsicle->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_SoX", ui->checkBox_isCompatible_SoX->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_Caffe_CPU", ui->checkBox_isCompatible_Waifu2x_Caffe_CPU->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_Caffe_GPU", ui->checkBox_isCompatible_Waifu2x_Caffe_GPU->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Waifu2x_Caffe_cuDNN", ui->checkBox_isCompatible_Waifu2x_Caffe_cuDNN->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_Realsr_NCNN_Vulkan", ui->checkBox_isCompatible_Realsr_NCNN_Vulkan->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_RifeNcnnVulkan", ui->checkBox_isCompatible_RifeNcnnVulkan->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_CainNcnnVulkan", ui->checkBox_isCompatible_CainNcnnVulkan->isChecked());
-    configIniWrite->setValue("/settings/checkBox_isCompatible_DainNcnnVulkan", ui->checkBox_isCompatible_DainNcnnVulkan->isChecked());
-    //======================== 存储VFI 设定 ========================
-    configIniWrite->setValue("/settings/checkBox_VfiAfterScale_VFI", ui->checkBox_VfiAfterScale_VFI->isChecked());
-    configIniWrite->setValue("/settings/checkBox_MultiThread_VFI", ui->checkBox_MultiThread_VFI->isChecked());
-    configIniWrite->setValue("/settings/checkBox_AutoAdjustNumOfThreads_VFI", ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked());
-    configIniWrite->setValue("/settings/checkBox_FrameInterpolationOnly_Video", ui->checkBox_FrameInterpolationOnly_Video->isChecked());
-    configIniWrite->setValue("/settings/groupBox_FrameInterpolation", ui->groupBox_FrameInterpolation->isChecked());
-    configIniWrite->setValue("/settings/checkBox_MultiGPU_VFI", ui->checkBox_MultiGPU_VFI->isChecked());
-    configIniWrite->setValue("/settings/checkBox_TTA_VFI", ui->checkBox_TTA_VFI->isChecked());
-    configIniWrite->setValue("/settings/checkBox_UHD_VFI", ui->checkBox_UHD_VFI->isChecked());
-    configIniWrite->setValue("/settings/comboBox_Model_VFI", ui->comboBox_Model_VFI->currentIndex());
-    configIniWrite->setValue("/settings/comboBox_Model_IFRNet", ui->comboBox_Model_IFRNet->currentIndex());
-    configIniWrite->setValue("/settings/comboBox_GPUID_VFI", ui->comboBox_GPUID_VFI->currentIndex());
-    configIniWrite->setValue("/settings/Available_GPUID_FrameInterpolation", Available_GPUID_FrameInterpolation);
-    configIniWrite->setValue("/settings/lineEdit_MultiGPU_IDs_VFI", ui->lineEdit_MultiGPU_IDs_VFI->text());
-    configIniWrite->setValue("/settings/spinBox_NumOfThreads_VFI", ui->spinBox_NumOfThreads_VFI->value());
-    configIniWrite->setValue("/settings/comboBox_Engine_VFI", ui->comboBox_Engine_VFI->currentIndex());
-    configIniWrite->setValue("/settings/spinBox_MultipleOfFPS_VFI", ui->spinBox_MultipleOfFPS_VFI->value());
-    configIniWrite->setValue("/settings/spinBox_TileSize_VFI", ui->spinBox_TileSize_VFI->value());
-    //========
+    if (!captureSettings(this, &capture)) return 1;
     if (!capture.valid) return 1;
     if (backendClient)
     {
@@ -446,6 +635,14 @@ int MainWindow::Settings_Read_Apply()
         qWarning() << "Unable to load settings:" << metadata.value(QStringLiteral("message")).toString();
         return 1;
     }
+    QVector<SettingBinding> bindings;
+    if (!parseBindings(metadata.value(QStringLiteral("bindings")), &bindings))
+    {
+        qWarning() << "Unable to read the settings bindings from the backend.";
+        return 1;
+    }
+    boundSettings() = bindings;
+    if (!bindingsMatchWindow(this)) return 1;
     if (metadata.value(QStringLiteral("initialize")).toBool())
     {
         const QJsonValue initial = metadata.value(QStringLiteral("initial_values"));
@@ -478,279 +675,10 @@ int MainWindow::Settings_Read_Apply()
         qWarning() << "Unable to decode settings file:" << settings_ini;
         return 1;
     }
-    //=================== 加载全局字体设置 =========================
-    ui->spinBox_GlobalFontSize->setValue(Settings_Read_value("settings/GlobalFontSize").toInt());
-    ui->fontComboBox_CustFont->setCurrentFont(Settings_Read_value("settings/CustFont").value<QFont>());
-    ui->checkBox_isCustFontEnable->setChecked(Settings_Read_value("settings/CustFont_isEnabled").toBool());
-    Set_Font_fixed();
-    //=======  加载放大值和降噪值  ======
-    ui->doubleSpinBox_ScaleRatio_image->setValue(Settings_Read_value("settings/ImageScaleRatio").toDouble());
-    ui->doubleSpinBox_ScaleRatio_gif->setValue(Settings_Read_value("settings/GIFScaleRatio").toDouble());
-    ui->doubleSpinBox_ScaleRatio_video->setValue(Settings_Read_value("settings/VideoScaleRatio").toDouble());
-    //============= 加载自定义宽度和高度 ============================
-    ui->spinBox_CustRes_width->setValue(Settings_Read_value("settings/CustResWidth").toInt());
-    ui->spinBox_CustRes_height->setValue(Settings_Read_value("settings/CustResHeight").toInt());
-    ui->comboBox_AspectRatio_custRes->setCurrentIndex(Settings_Read_value("settings/CustResAspectRatioMode").toInt());
-    //============ 加载 线程数量 ==================================
-    ui->spinBox_ThreadNum_image->setValue(Settings_Read_value("settings/ImageThreadNum").toInt());
-    ui->spinBox_ThreadNum_gif_internal->setValue(Settings_Read_value("settings/GIFThreadNumInternal").toInt());
-    ui->spinBox_ThreadNum_video_internal->setValue(Settings_Read_value("settings/VideoThreadNumInternal").toInt());
-    //================ 加载 引擎设置 ================================
     isShowAnime4kWarning=false;
-    ui->comboBox_Engine_Image->setCurrentIndex(Settings_Read_value("settings/ImageEngine").toInt());
-    ui->comboBox_Engine_GIF->setCurrentIndex(Settings_Read_value("settings/GIFEngine").toInt());
-    ui->comboBox_Engine_Video->setCurrentIndex(Settings_Read_value("settings/VideoEngine").toInt());
-    ui->comboBox_ImageStyle->setCurrentIndex(Settings_Read_value("settings/ImageStyle").toInt());
-    ui->comboBox_model_vulkan->setCurrentIndex(Settings_Read_value("settings/ModelVulkan").toInt());
-    ui->spinBox_TileSize->setValue(Settings_Read_value("settings/TileSize").toInt());
-    ui->spinBox_BlockSize_converter->setValue(Settings_Read_value("settings/BlockSizeConverter").toInt());
-    ui->checkBox_DisableGPU_converter->setChecked(Settings_Read_value("settings/DisableGPUConverter").toBool());
-    ui->checkBox_ForceOpenCL_converter->setChecked(Settings_Read_value("settings/ForceOpenCLConverter").toBool());
-    ui->checkBox_TTA_vulkan->setChecked(Settings_Read_value("settings/TTAVulkan").toBool());
-    ui->checkBox_TTA_converter->setChecked(Settings_Read_value("settings/TTAConverter").toBool());
-    ui->checkBox_TTA_srmd->setChecked(Settings_Read_value("settings/TTA_SRMD").toBool());
-    ui->spinBox_TileSize_srmd->setValue(Settings_Read_value("settings/TileSize_SRMD").toInt());
-    ui->checkBox_TTA_RealCUGAN->setChecked(Settings_Read_value("settings/TTA_RealCUGAN").toBool());
-    ui->spinBox_TileSize_RealCUGAN->setValue(Settings_Read_value("settings/TileSize_RealCUGAN").toInt());
-    ui->checkBox_RealCUGAN_ImageMultiGPU->setChecked(Settings_Read_value("settings/RealCUGAN_ImageMultiGPU").toBool());
-    ui->lineEdit_RealCUGAN_ImageGPUIds->setText(Settings_Read_value("settings/RealCUGAN_ImageGPUIds").toString());
-    ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(Settings_Read_value("settings/Version_Waifu2xNCNNVulkan").toInt());
-    //===
-    ui->checkBox_TTA_RealsrNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_TTA_RealsrNCNNVulkan").toBool());
-    ui->comboBox_Model_RealsrNCNNVulkan->setCurrentIndex(Settings_Read_value("settings/comboBox_Model_RealsrNCNNVulkan").toInt());
-    ui->spinBox_TileSize_RealsrNCNNVulkan->setValue(Settings_Read_value("settings/spinBox_TileSize_RealsrNCNNVulkan").toInt());
-    //===
-    ui->checkBox_TTA_Waifu2xCaffe->setChecked(Settings_Read_value("settings/TTA_Waifu2xCaffe").toBool());
-    ui->comboBox_Model_2D_Waifu2xCaffe->setCurrentIndex(Settings_Read_value("settings/Model_2D_Waifu2xCaffe").toInt());
-    ui->comboBox_Model_3D_Waifu2xCaffe->setCurrentIndex(Settings_Read_value("settings/Model_3D_Waifu2xCaffe").toInt());
-    ui->comboBox_ProcessMode_Waifu2xCaffe->setCurrentIndex(Settings_Read_value("settings/ProcessMode_Waifu2xCaffe").toInt());
-    ui->spinBox_BatchSize_Waifu2xCaffe->setValue(Settings_Read_value("settings/BatchSize_Waifu2xCaffe").toInt());
-    ui->spinBox_GPUID_Waifu2xCaffe->setValue(Settings_Read_value("settings/GPUID_Waifu2xCaffe").toInt());
-    ui->spinBox_SplitSize_Waifu2xCaffe->setValue(Settings_Read_value("settings/SplitSize_Waifu2xCaffe").toInt());
-    ui->checkBox_EnableMultiGPU_Waifu2xCaffe->setChecked(Settings_Read_value("settings/checkBox_EnableMultiGPU_Waifu2xCaffe").toBool());
-    ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->setText(Settings_Read_value("settings/lineEdit_MultiGPUInfo_Waifu2xCaffe").toString());
-    //GPU ID List
-    //Waifu2x-NCNN-Vulkan
-    Available_GPUID = Settings_Read_value("settings/Available_GPUID_Waifu2xNCNNVulkan").toStringList();
-    Waifu2x_DetectGPU_finished();
-    ui->comboBox_GPUID->setCurrentIndex(Settings_Read_value("settings/CurrentGPUID_Waifu2xNCNNVulkan").toInt());
-    //读取多显卡设定
-    GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan = Settings_Read_value("settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan").value<QList<QMap<QString, QString>> >();
-    if (!applyGpuOption(backendClient, GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan,
-            ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex(),
-            ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan,
-            ui->spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan)) {
-        return 1;
-    }
-    ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_Waifu2xNCNNVulkan").toBool());
-    //Realsr_ncnn_vulkan
-    Available_GPUID_Realsr_ncnn_vulkan = Settings_Read_value("settings/Available_GPUID_Realsr_ncnn_vulkan").toStringList();
-    Realsr_ncnn_vulkan_DetectGPU_finished();
-    ui->comboBox_GPUID_RealsrNCNNVulkan->setCurrentIndex(Settings_Read_value("settings/comboBox_GPUID_RealsrNCNNVulkan").toInt());
-    //读取多显卡设定
-    GPUIDs_List_MultiGPU_RealsrNcnnVulkan = Settings_Read_value("settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan").value<QList<QMap<QString, QString>> >();
-    if (!applyGpuOption(backendClient, GPUIDs_List_MultiGPU_RealsrNcnnVulkan,
-            ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex(),
-            ui->checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan,
-            ui->spinBox_TileSize_CurrentGPU_MultiGPU_RealsrNcnnVulkan)) {
-        return 1;
-    }
-    ui->checkBox_MultiGPU_RealsrNcnnVulkan->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_RealsrNcnnVulkan").toBool());
-    //Waifu2x-Converter
-    Available_ProcessorList_converter = Settings_Read_value("settings/Available_ProcessorList_converter").toStringList();
-    Waifu2x_DumpProcessorList_converter_finished();
-    ui->comboBox_TargetProcessor_converter->setCurrentIndex(Settings_Read_value("settings/comboBox_TargetProcessor_converter").toInt());
-    //读取多显卡设定
-    GPUIDs_List_MultiGPU_Waifu2xConverter = Settings_Read_value("settings/GPUIDs_List_MultiGPU_Waifu2xConverter").value<QList<QMap<QString, QString>> >();
-    if (!applyGpuOption(backendClient, GPUIDs_List_MultiGPU_Waifu2xConverter,
-            ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex(),
-            ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter,
-            ui->spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xConverter)) {
-        return 1;
-    }
-    ui->checkBox_MultiGPU_Waifu2xConverter->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_Waifu2xConverter").toBool());
-    //SRMD-NCNN-Vulkan
-    Available_GPUID_srmd = Settings_Read_value("settings/Available_GPUID_srmd").toStringList();
-    SRMD_DetectGPU_finished();
-    ui->comboBox_GPUID_srmd->setCurrentIndex(Settings_Read_value("settings/comboBox_GPUID_srmd").toInt());
-    //读取多显卡设定
-    GPUIDs_List_MultiGPU_SrmdNcnnVulkan = Settings_Read_value("settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan").value<QList<QMap<QString, QString>> >();
-    if (!applyGpuOption(backendClient, GPUIDs_List_MultiGPU_SrmdNcnnVulkan,
-            ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex(),
-            ui->checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan,
-            ui->spinBox_TileSize_CurrentGPU_MultiGPU_SrmdNCNNVulkan)) {
-        return 1;
-    }
-    ui->checkBox_MultiGPU_SrmdNCNNVulkan->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_SrmdNCNNVulkan").toBool());
-    //================= 加载 扩展名 ===========================
-    ui->Ext_image->setText(Settings_Read_value("settings/ImageEXT").toString());
-    ui->Ext_video->setText(Settings_Read_value("settings/VideoEXT").toString());
-    //================== 加载 杂项设置 ==================================
-    ui->checkBox_SummaryPopup->setChecked(Settings_Read_value("settings/checkBox_SummaryPopup").toBool());
-    ui->checkBox_DisableResize_gif->setChecked(Settings_Read_value("settings/checkBox_DisableResize_gif").toBool());
-    ui->checkBox_AutoSkip_CustomRes->setChecked(Settings_Read_value("settings/checkBox_AutoSkip_CustomRes").toBool());
-    ui->checkBox_AlwaysPreProcessAlphaPNG->setChecked(Settings_Read_value("settings/checkBox_AlwaysPreProcessAlphaPNG").toBool());
-    ui->spinBox_ImageQualityLevel->setValue(Settings_Read_value("settings/spinBox_ImageQualityLevel").toInt());
-    ui->comboBox_ImageSaveFormat->setCurrentIndex(Settings_Read_value("settings/comboBox_ImageSaveFormat").toInt());
-    ui->checkBox_KeepParentFolder->setChecked(Settings_Read_value("settings/checkBox_KeepParentFolder").toBool());
-    ui->checkBox_BanGitee->setChecked(Settings_Read_value("settings/checkBox_BanGitee").toBool());
-    comboBox_UpdateChannel_setCurrentIndex_self(Settings_Read_value("settings/comboBox_UpdateChannel").toInt());
-    ui->checkBox_MinimizeToTaskbar->setChecked(Settings_Read_value("settings/checkBox_MinimizeToTaskbar").toBool());
-    ui->checkBox_custres_isAll->setChecked(Settings_Read_value("settings/checkBox_custres_isAll").toBool());
-    ui->checkBox_DelOriginal->setChecked(Settings_Read_value("settings/DelOriginal").toBool());
-    ui->checkBox_OptGIF->setChecked(Settings_Read_value("settings/OptGIF").toBool());
-    ui->checkBox_NfSound->setChecked(Settings_Read_value("settings/NFSound").toBool());
-    ui->checkBox_ReProcFinFiles->setChecked(Settings_Read_value("settings/ReProFinFiles").toBool());
-    ui->checkBox_ShowInterPro->setChecked(Settings_Read_value("settings/ShowInterPro").toBool());
-    ui->checkBox_UpdatePopup->setChecked(Settings_Read_value("settings/UpdatePopup").toBool());
-    ui->checkBox_FileListAutoSlide->setChecked(Settings_Read_value("settings/FileListAutoScroll").toBool());
-    ui->checkBox_AutoSaveSettings->setChecked(Settings_Read_value("settings/AutoSaveSettings").toBool());
-    ui->checkBox_AlwaysHideSettings->setChecked(Settings_Read_value("settings/AlwaysHideSettings").toBool());
-    ui->checkBox_AlwaysHideTextBrowser->setChecked(Settings_Read_value("settings/AlwaysHideTextBrowser").toBool());
-    ui->checkBox_ScanSubFolders->setChecked(Settings_Read_value("settings/ScanSubFolders").toBool());
-    ui->checkBox_FileList_Interactive->setChecked(Settings_Read_value("settings/InteractiveFileList").toBool());
-    ui->spinBox_retry->setValue(Settings_Read_value("settings/RetryTimes").toInt());
-    ui->checkBox_AutoDetectAlphaChannel->setChecked(Settings_Read_value("settings/AutoDetectAlphaChannel").toBool());
-    ui->checkBox_PromptWhenExit->setChecked(Settings_Read_value("settings/PromptWhenExit").toBool());
-    ui->checkBox_KeepVideoCache->setChecked(Settings_Read_value("settings/KeepVideoCache").toBool());
-    ui->checkBox_ReplaceOriginalFile->setChecked(Settings_Read_value("settings/checkBox_ReplaceOriginalFile").toBool());
-    QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->setChecked(Settings_Read_value("settings/QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile").toBool());
-    QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->setChecked(Settings_Read_value("settings/QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal").toBool());
-    //===
-    ui->checkBox_ProcessVideoBySegment->setChecked(Settings_Read_value("settings/ProcessVideoBySegment").toBool());
-    ui->spinBox_SegmentDuration->setValue(Settings_Read_value("settings/SegmentDuration").toInt());
-    //=========
-    ui->checkBox_AudioDenoise->setChecked(Settings_Read_value("settings/AudioDenoise").toBool());
-    ui->doubleSpinBox_AudioDenoiseLevel->setValue(Settings_Read_value("settings/AudioDenoiseLevel").toDouble());
-    //=========
-    ui->checkBox_PreProcessImage->setChecked(Settings_Read_value("settings/checkBox_PreProcessImage").toBool());
-    //=================== 加载 textbrowser 设置 ==========================
-    ui->spinBox_textbrowser_fontsize->setValue(Settings_Read_value("settings/TextBrowserFontSize").toInt());
-    //=================== 加载视频设置 ===========================
-    ui->groupBox_video_settings->setChecked(Settings_Read_value("settings/VideoSettingsIsEnabled").toBool());
-    //===
-    ui->lineEdit_encoder_vid->setText(Settings_Read_value("settings/EncoderVideo").toString());
-    ui->lineEdit_encoder_audio->setText(Settings_Read_value("settings/EncoderAudio").toString());
-    ui->lineEdit_pixformat->setText(Settings_Read_value("settings/PixelFormat").toString());
-    ui->spinBox_bitrate_vid->setValue(Settings_Read_value("settings/BitrateVideo").toInt());
-    ui->spinBox_bitrate_audio->setValue(Settings_Read_value("settings/BitrateAudio").toInt());
-    ui->lineEdit_ExCommand_output->setText(Settings_Read_value("settings/ExtraCommandOutput").toString());
-    //===
-    ui->spinBox_bitrate_vid_2mp4->setValue(Settings_Read_value("settings/BitrateVideo2mp4").toInt());
-    ui->spinBox_bitrate_audio_2mp4->setValue(Settings_Read_value("settings/BitrateAudio2mp4").toInt());
-    ui->checkBox_vcodec_copy_2mp4->setChecked(Settings_Read_value("settings/vcodecCopy").toBool());
-    ui->checkBox_acodec_copy_2mp4->setChecked(Settings_Read_value("settings/acodecCopy").toBool());
-    ui->checkBox_IgnoreFrameRateMode->setChecked(Settings_Read_value("settings/checkBox_IgnoreFrameRateMode").toBool());
-    ui->lineEdit_ExCommand_2mp4->setText(Settings_Read_value("settings/ExtraCommand2mp4").toString());
-    //=============== 加载输出路径设置 ===========================
-    ui->lineEdit_outputPath->setText(Settings_Read_value("settings/OutPutPath").toString());
-    ui->checkBox_OutPath_isEnabled->setChecked(Settings_Read_value("settings/OutPutPathIsEnabled").toBool());
-    ui->checkBox_OutPath_KeepOriginalFileName->setChecked(Settings_Read_value("settings/checkBox_OutPath_KeepOriginalFileName").toBool());
-    ui->checkBox_OutPath_Overwrite->setChecked(Settings_Read_value("settings/checkBox_OutPath_Overwrite").toBool());
-    ui->checkBox_AutoOpenOutputPath->setChecked(Settings_Read_value("settings/checkBox_AutoOpenOutputPath").toBool());
-    //================== 加载Anime4k设置 ===================================
-    ui->spinBox_OpenCLCommandQueues_A4k->setValue(Settings_Read_value("settings/spinBox_OpenCLCommandQueues_A4k").toInt());
-    ui->checkBox_OpenCLParallelIO_A4k->setChecked(Settings_Read_value("settings/checkBox_OpenCLParallelIO_A4k").toBool());
-    ui->comboBox_GPGPUModel_A4k->setCurrentIndex(Settings_Read_value("settings/comboBox_GPGPUModel_A4k").toInt());
-    ui->checkBox_HDNMode_Anime4k->setChecked(Settings_Read_value("settings/checkBox_HDNMode_Anime4k").toBool());
-    ui->checkBox_FastMode_Anime4K->setChecked(Settings_Read_value("settings/checkBox_FastMode_Anime4K").toBool());
-    ui->checkBox_ACNet_Anime4K->setChecked(Settings_Read_value("settings/checkBox_ACNet_Anime4K").toBool());
-    ui->checkBox_GPUMode_Anime4K->setChecked(Settings_Read_value("settings/checkBox_GPUMode_Anime4K").toBool());
-    ui->spinBox_Passes_Anime4K->setValue(Settings_Read_value("settings/spinBox_Passes_Anime4K").toInt());
-    ui->spinBox_PushColorCount_Anime4K->setValue(Settings_Read_value("settings/spinBox_PushColorCount_Anime4K").toInt());
-    ui->doubleSpinBox_PushColorStrength_Anime4K->setValue(Settings_Read_value("settings/doubleSpinBox_PushColorStrength_Anime4K").toDouble());
-    ui->doubleSpinBox_PushGradientStrength_Anime4K->setValue(Settings_Read_value("settings/doubleSpinBox_PushGradientStrength_Anime4K").toDouble());
-    ui->checkBox_SpecifyGPU_Anime4k->setChecked(Settings_Read_value("settings/checkBox_SpecifyGPU_Anime4k").toBool());
-    ui->lineEdit_GPUs_Anime4k->setText(Settings_Read_value("settings/lineEdit_GPUs_Anime4k").toString());
-    //Pre-Processing
-    ui->checkBox_EnablePreProcessing_Anime4k->setChecked(Settings_Read_value("settings/checkBox_EnablePreProcessing_Anime4k").toBool());
-    ui->checkBox_MedianBlur_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_MedianBlur_Pre_Anime4k").toBool());
-    ui->checkBox_MeanBlur_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_MeanBlur_Pre_Anime4k").toBool());
-    ui->checkBox_CASSharping_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_CASSharping_Pre_Anime4k").toBool());
-    ui->checkBox_GaussianBlurWeak_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_GaussianBlurWeak_Pre_Anime4k").toBool());
-    ui->checkBox_GaussianBlur_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_GaussianBlur_Pre_Anime4k").toBool());
-    ui->checkBox_BilateralFilter_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_BilateralFilter_Pre_Anime4k").toBool());
-    ui->checkBox_BilateralFilterFaster_Pre_Anime4k->setChecked(Settings_Read_value("settings/checkBox_BilateralFilterFaster_Pre_Anime4k").toBool());
-    //Post-Processing
-    ui->checkBox_EnablePostProcessing_Anime4k->setChecked(Settings_Read_value("settings/checkBox_EnablePostProcessing_Anime4k").toBool());
-    ui->checkBox_MedianBlur_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_MedianBlur_Post_Anime4k").toBool());
-    ui->checkBox_MeanBlur_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_MeanBlur_Post_Anime4k").toBool());
-    ui->checkBox_CASSharping_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_CASSharping_Post_Anime4k").toBool());
-    ui->checkBox_GaussianBlurWeak_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_GaussianBlurWeak_Post_Anime4k").toBool());
-    ui->checkBox_GaussianBlur_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_GaussianBlur_Post_Anime4k").toBool());
-    ui->checkBox_BilateralFilter_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_BilateralFilter_Post_Anime4k").toBool());
-    ui->checkBox_BilateralFilterFaster_Post_Anime4k->setChecked(Settings_Read_value("settings/checkBox_BilateralFilterFaster_Post_Anime4k").toBool());
-    //===================== 加载兼容性测试结果 ============================
-    isCompatible_Waifu2x_NCNN_Vulkan_NEW = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW").toBool();
-    isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P").toBool();
-    isCompatible_Waifu2x_NCNN_Vulkan_OLD = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD").toBool();
-    isCompatible_Waifu2x_Converter = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_Converter").toBool();
-    isCompatible_SRMD_NCNN_Vulkan = Settings_Read_value("settings/checkBox_isCompatible_SRMD_NCNN_Vulkan").toBool();
-    isCompatible_SRMD_CUDA = Settings_Read_value("settings/checkBox_isCompatible_SRMD_CUDA").toBool();
-    isCompatible_Anime4k_CPU = Settings_Read_value("settings/checkBox_isCompatible_Anime4k_CPU").toBool();
-    isCompatible_Anime4k_GPU = Settings_Read_value("settings/checkBox_isCompatible_Anime4k_GPU").toBool();
-    isCompatible_FFmpeg = Settings_Read_value("settings/checkBox_isCompatible_FFmpeg").toBool();
-    isCompatible_FFprobe = Settings_Read_value("settings/checkBox_isCompatible_FFprobe").toBool();
-    isCompatible_ImageMagick = Settings_Read_value("settings/checkBox_isCompatible_ImageMagick").toBool();
-    isCompatible_Gifsicle = Settings_Read_value("settings/checkBox_isCompatible_Gifsicle").toBool();
-    isCompatible_SoX = Settings_Read_value("settings/checkBox_isCompatible_SoX").toBool();
-    isCompatible_Waifu2x_Caffe_CPU = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_Caffe_CPU").toBool();
-    isCompatible_Waifu2x_Caffe_GPU = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_Caffe_GPU").toBool();
-    isCompatible_Waifu2x_Caffe_cuDNN = Settings_Read_value("settings/checkBox_isCompatible_Waifu2x_Caffe_cuDNN").toBool();
-    isCompatible_Realsr_NCNN_Vulkan = Settings_Read_value("settings/checkBox_isCompatible_Realsr_NCNN_Vulkan").toBool();
-    isCompatible_RifeNcnnVulkan = Settings_Read_value("settings/checkBox_isCompatible_RifeNcnnVulkan").toBool();
-    isCompatible_CainNcnnVulkan = Settings_Read_value("settings/checkBox_isCompatible_CainNcnnVulkan").toBool();
-    isCompatible_DainNcnnVulkan = Settings_Read_value("settings/checkBox_isCompatible_DainNcnnVulkan").toBool();
-    //===
-    ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW->setChecked(isCompatible_Waifu2x_NCNN_Vulkan_NEW);
-    ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P->setChecked(isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P);
-    ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD->setChecked(isCompatible_Waifu2x_NCNN_Vulkan_OLD);
-    ui->checkBox_isCompatible_Waifu2x_Converter->setChecked(isCompatible_Waifu2x_Converter);
-    ui->checkBox_isCompatible_SRMD_NCNN_Vulkan->setChecked(isCompatible_SRMD_NCNN_Vulkan);
-    ui->checkBox_isCompatible_SRMD_CUDA->setChecked(isCompatible_SRMD_CUDA);
-    ui->checkBox_isCompatible_Anime4k_CPU->setChecked(isCompatible_Anime4k_CPU);
-    ui->checkBox_isCompatible_Anime4k_GPU->setChecked(isCompatible_Anime4k_GPU);
-    ui->checkBox_isCompatible_FFmpeg->setChecked(isCompatible_FFmpeg);
-    ui->checkBox_isCompatible_FFprobe->setChecked(isCompatible_FFprobe);
-    ui->checkBox_isCompatible_ImageMagick->setChecked(isCompatible_ImageMagick);
-    ui->checkBox_isCompatible_Gifsicle->setChecked(isCompatible_Gifsicle);
-    ui->checkBox_isCompatible_SoX->setChecked(isCompatible_SoX);
-    ui->checkBox_isCompatible_Waifu2x_Caffe_CPU->setChecked(isCompatible_Waifu2x_Caffe_CPU);
-    ui->checkBox_isCompatible_Waifu2x_Caffe_GPU->setChecked(isCompatible_Waifu2x_Caffe_GPU);
-    ui->checkBox_isCompatible_Waifu2x_Caffe_cuDNN->setChecked(isCompatible_Waifu2x_Caffe_cuDNN);
-    ui->checkBox_isCompatible_Realsr_NCNN_Vulkan->setChecked(isCompatible_Realsr_NCNN_Vulkan);
-    ui->checkBox_isCompatible_RifeNcnnVulkan->setChecked(isCompatible_RifeNcnnVulkan);
-    ui->checkBox_isCompatible_CainNcnnVulkan->setChecked(isCompatible_CainNcnnVulkan);
-    ui->checkBox_isCompatible_DainNcnnVulkan->setChecked(isCompatible_DainNcnnVulkan);
-    //======================== 加载 VFI 设定 ========================
-    ui->checkBox_VfiAfterScale_VFI->setChecked(Settings_Read_value("settings/checkBox_VfiAfterScale_VFI").toBool());
-    ui->checkBox_MultiThread_VFI->setChecked(Settings_Read_value("settings/checkBox_MultiThread_VFI").toBool());
-    ui->checkBox_AutoAdjustNumOfThreads_VFI->setChecked(Settings_Read_value("settings/checkBox_AutoAdjustNumOfThreads_VFI").toBool());
-    ui->checkBox_FrameInterpolationOnly_Video->setChecked(Settings_Read_value("settings/checkBox_FrameInterpolationOnly_Video").toBool());
-    ui->groupBox_FrameInterpolation->setChecked(Settings_Read_value("settings/groupBox_FrameInterpolation").toBool());
-    ui->checkBox_MultiGPU_VFI->setChecked(Settings_Read_value("settings/checkBox_MultiGPU_VFI").toBool());
-    ui->checkBox_TTA_VFI->setChecked(Settings_Read_value("settings/checkBox_TTA_VFI").toBool());
-    ui->checkBox_UHD_VFI->setChecked(Settings_Read_value("settings/checkBox_UHD_VFI").toBool());
-    ui->comboBox_Model_VFI->setCurrentIndex(Settings_Read_value("settings/comboBox_Model_VFI").toInt());
-    const QVariant ifrnetModel = Settings_Read_value("settings/comboBox_Model_IFRNet");
-    if (ifrnetModel.isValid() && !ifrnetModel.isNull()) {
-        const int index = ifrnetModel.toInt();
-        if (index >= 0 && index < ui->comboBox_Model_IFRNet->count())
-            ui->comboBox_Model_IFRNet->setCurrentIndex(index);
-    }
-    Available_GPUID_FrameInterpolation = Settings_Read_value("settings/Available_GPUID_FrameInterpolation").toStringList();
-    FrameInterpolation_DetectGPU_finished();
-    ui->comboBox_GPUID_VFI->setCurrentIndex(Settings_Read_value("settings/comboBox_GPUID_VFI").toInt());
-    ui->lineEdit_MultiGPU_IDs_VFI->setText(Settings_Read_value("settings/lineEdit_MultiGPU_IDs_VFI").toString());
-    ui->spinBox_NumOfThreads_VFI->setValue(Settings_Read_value("settings/spinBox_NumOfThreads_VFI").toInt());
-    Old_FrameInterpolation_Engine_Index = Settings_Read_value("settings/comboBox_Engine_VFI").toInt();
-    ui->comboBox_Engine_VFI->setCurrentIndex(Old_FrameInterpolation_Engine_Index);
-    ui->spinBox_MultipleOfFPS_VFI->setValue(Settings_Read_value("settings/spinBox_MultipleOfFPS_VFI").toInt());
-    ui->spinBox_TileSize_VFI->setValue(Settings_Read_value("settings/spinBox_TileSize_VFI").toInt());
-    //==================== 加载语言设置 =====================
-    ui->comboBox_language->setCurrentIndex(Settings_Read_value("settings/Language").toInt());
+    if (!applySettings(this, loadedSettings, false)) return 1;
+    //====
     on_comboBox_language_currentIndexChanged(0);
-    //====================================================
     on_groupBox_FrameInterpolation_clicked();
     isCustomVideoSettingsClicked=false;
     on_groupBox_video_settings_clicked();
@@ -775,9 +703,8 @@ int MainWindow::Settings_Read_Apply()
     on_comboBox_Engine_Video_currentIndexChanged(0);
     on_comboBox_ImageStyle_currentIndexChanged(0);
     on_comboBox_model_vulkan_currentIndexChanged(0);
-    ui->spinBox_DenoiseLevel_image->setValue(Settings_Read_value("settings/ImageDenoiseLevel").toInt());
-    ui->spinBox_DenoiseLevel_gif->setValue(Settings_Read_value("settings/GIFDenoiseLevel").toInt());
-    ui->spinBox_DenoiseLevel_video->setValue(Settings_Read_value("settings/VideoDenoiseLevel").toInt());
+    //=====
+    if (!applySettings(this, loadedSettings, true)) return 1;
     //=====
     on_spinBox_textbrowser_fontsize_valueChanged(0);
     //===

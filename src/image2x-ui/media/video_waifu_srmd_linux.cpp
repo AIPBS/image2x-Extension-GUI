@@ -2,6 +2,8 @@
 #include "ui_mainwindow.h"
 #ifdef PLATFORM_LINUX
 #include "cancellable_request.h"
+#include "caffe_settings.h"
+#include "gif_engine_settings.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QMutexLocker>
@@ -21,7 +23,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, interrupted ? "Interrupted" : "Failed");
         if (!interrupted) emit Send_progressbar_Add();
     };
-    if (engineIndex != 0 && engineIndex != 3) {
+    if (engineIndex != 0 && engineIndex != 1 && engineIndex != 2 && engineIndex != 3 && engineIndex != 4 && engineIndex != 6) {
         fail(tr("The selected video engine is unavailable."), false);
         return 0;
     }
@@ -32,21 +34,75 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
     }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
     const bool waifu = engineIndex == 0;
-    const QString engine = waifu ? QStringLiteral("waifu2x-ncnn-vulkan") : QStringLiteral("srmd-ncnn-vulkan");
+    const bool cuda = engineIndex == 6;
+    const bool caffe = engineIndex == 4;
+    const QStringList models2d{"anime_style_art", "anime_style_art_rgb", "cunet", "photo",
+        "upconv_7_anime_style_art_rgb", "upconv_7_photo", "upresnet10"};
+    const QStringList models3d{"upconv_7_photo", "photo"};
+    const bool is2d = ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0;
+    const QStringList &models = is2d ? models2d : models3d;
+    const int modelIndex = is2d ? ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()
+                                : ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex();
+    const QStringList modes{"cpu", "gpu", "cudnn"};
+    const int modeIndex = ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex();
+    const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
+    if (caffe && (caffeSettings.isEmpty() || modelIndex < 0
+        || modelIndex >= models.size() || modeIndex < 0 || modeIndex >= modes.size())) {
+        fail(tr("Invalid or unsupported Caffe video settings."), false);
+        return 0;
+    }
+    const bool converter = engineIndex == 1;
+    const bool anime = engineIndex == 2;
+    const QJsonObject animeSettings = anime ? GifEngineSettings::read(ui, 3) : QJsonObject();
+    if (anime && animeSettings.isEmpty()) {
+        fail(tr("Invalid Anime4K device settings."), false);
+        return 0;
+    }
+    const QString engine = waifu ? QStringLiteral("waifu2x-ncnn-vulkan")
+        : converter ? QStringLiteral("waifu2x-converter") : anime ? QStringLiteral("anime4k")
+        : cuda ? QStringLiteral("srmd-cuda") : caffe ? QStringLiteral("waifu2x-caffe") : QStringLiteral("srmd-ncnn-vulkan");
     const QString model = waifu
         ? (ui->comboBox_model_vulkan->currentIndex() == 1 ? QStringLiteral("waifu2x-cunet")
            : ui->comboBox_ImageStyle->currentIndex() == 0 ? QStringLiteral("waifu2x-upconv-anime")
                                                           : QStringLiteral("waifu2x-upconv-photo"))
-        : QStringLiteral("srmd");
+        : converter ? QStringLiteral("models_rgb") : anime ? QStringLiteral("anime4k") : cuda ? QStringLiteral("srmd-cuda") : caffe ? models.value(modelIndex) : QStringLiteral("srmd");
     const bool multi = waifu
         ? ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked()
             && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex() == 0
-        : ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
+        : converter ? ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()
+        : anime ? !animeSettings.value("devices").toArray().isEmpty()
+        : !cuda && !caffe && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
     QJsonArray devices;
-    if (multi) {
-        QMutex *mutex = waifu ? &MultiGPU_QMutex_Waifu2xNCNNVulkan : &MultiGPU_QMutex_SrmdNcnnVulkan;
+    if (multi && anime) {
+        QString text = ui->lineEdit_GPUs_Anime4k->text().trimmed();
+        text.remove(" ").remove(QStringLiteral("　"));
+        QStringList entries = text.split(':', Qt::SkipEmptyParts);
+        entries.removeDuplicates();
+        for (const QString &entry : entries) {
+            const QStringList pair = entry.split(',');
+            bool platformOk = false, deviceOk = false;
+            if (pair.size() != 2) {
+                fail(tr("Invalid Anime4K device settings."), false);
+                return 0;
+            }
+            const uint platform = pair.at(0).toUInt(&platformOk);
+            const uint device = pair.at(1).toUInt(&deviceOk);
+            if (!platformOk || !deviceOk) {
+                fail(tr("Invalid Anime4K device settings."), false);
+                return 0;
+            }
+            devices.append(QJsonObject{{"id", QString::number(platform)}, {"tile", double(device)}});
+        }
+        if (devices.isEmpty()) {
+            fail(tr("No Anime4K device is configured."), false);
+            return 0;
+        }
+    } else if (multi) {
+        QMutex *mutex = waifu ? &MultiGPU_QMutex_Waifu2xNCNNVulkan
+            : converter ? &MultiGPU_QMutex_Waifu2xConverter : &MultiGPU_QMutex_SrmdNcnnVulkan;
         QMutexLocker lock(mutex);
-        const auto &entries = waifu ? GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan : GPUIDs_List_MultiGPU_SrmdNcnnVulkan;
+        const auto &entries = waifu ? GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan
+            : converter ? GPUIDs_List_MultiGPU_Waifu2xConverter : GPUIDs_List_MultiGPU_SrmdNcnnVulkan;
         for (const auto &entry : entries) {
             if (entry.value("isEnabled") != "true") continue;
             bool ok = false;
@@ -62,7 +118,15 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
             return 0;
         }
     }
-    const QString gpu = waifu ? ui->comboBox_GPUID->currentText() : ui->comboBox_GPUID_srmd->currentText();
+    const QString gpu = cuda || caffe ? QString() : waifu ? ui->comboBox_GPUID->currentText()
+        : converter ? ui->comboBox_TargetProcessor_converter->currentText()
+        : anime ? QStringLiteral("auto") : ui->comboBox_GPUID_srmd->currentText();
+    bool validProcessor = false;
+    const uint processor = gpu.toUInt(&validProcessor);
+    if (converter && gpu != QStringLiteral("auto") && !validProcessor) {
+        fail(tr("Invalid Converter processor."), false);
+        return 0;
+    }
     const QString aspect = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("ignore")
         : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit") : QStringLiteral("expand");
     const QJsonObject conversion{
@@ -88,9 +152,11 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"custom_width", custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue()},
         {"custom_height", custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue()},
         {"denoise", ui->spinBox_DenoiseLevel_video->value()},
-        {"tta", waifu ? ui->checkBox_TTA_vulkan->isChecked() : ui->checkBox_TTA_srmd->isChecked()},
-        {"gpu", gpu == "auto" ? QJsonValue() : QJsonValue(gpu)},
-        {"tile", waifu ? ui->spinBox_TileSize->value() : ui->spinBox_TileSize_srmd->value()},
+        {"tta", cuda ? false : caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
+            : waifu ? ui->checkBox_TTA_vulkan->isChecked() : converter ? ui->checkBox_TTA_converter->isChecked() : ui->checkBox_TTA_srmd->isChecked()},
+        {"gpu", gpu.isEmpty() || gpu == "auto" ? QJsonValue() : QJsonValue(gpu)},
+        {"tile", cuda || caffe ? 0 : waifu ? ui->spinBox_TileSize->value()
+            : converter ? ui->spinBox_BlockSize_converter->value() : ui->spinBox_TileSize_srmd->value()},
         {"devices", devices}, {"threads", ui->spinBox_ThreadNum_video_internal->value()},
         {"retry_count", double(qMax<qint64>(0,
             qint64(ui->spinBox_retry->value()) + qint64(ForceRetryCount) - 1))}, {"timeout_ms", timeout},
@@ -110,6 +176,16 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
         {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
         {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}};
+    if (caffe) request.insert("caffe", caffeSettings);
+    if (converter) {
+        request.insert("converter", QJsonObject{
+            {"processor", gpu == QStringLiteral("auto") ? QJsonValue() : QJsonValue(double(processor))},
+            {"block_size", ui->spinBox_BlockSize_converter->value()},
+            {"disable_gpu", ui->checkBox_DisableGPU_converter->isChecked()},
+            {"force_opencl", ui->checkBox_ForceOpenCL_converter->isChecked()},
+            {"tta", ui->checkBox_TTA_converter->isChecked()}});
+    }
+    if (anime) request.insert("anime", animeSettings.value("anime"));
     if (ui->groupBox_FrameInterpolation->isChecked()) {
         request.insert("interpolation", Video_InterpolationSettings());
         request.insert("queue_row", rowNum);

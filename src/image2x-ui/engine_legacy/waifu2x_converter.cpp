@@ -20,12 +20,115 @@
 #include "mainwindow.h"
 #ifdef PLATFORM_LINUX
 #include "image_request.h"
+#include <QTemporaryDir>
+#include <QJsonArray>
+#include <QSignalBlocker>
+#include <QUuid>
+#include <limits>
 #endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 
 int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
+#ifdef PLATFORM_LINUX
+    const QString original = Table_model_image->item(rowNum, 2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    if (!QFile::exists(original)) {
+        Image_ProcessingFailed(rowNum, tr("File does not exist."));
+        return 0;
+    }
+    QTemporaryDir staging(QFileInfo(original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
+    if (!staging.isValid()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
+        return 0;
+    }
+    const auto resolution = CustRes_lookup(original);
+    if (resolution.status == ResolutionLookup::Status::Error) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
+        return 0;
+    }
+    const bool custom = resolution.status == ResolutionLookup::Status::Found;
+    const int width = custom ? resolution.record["width"].toInt() : 0;
+    const int height = custom ? resolution.record["height"].toInt() : 0;
+    QString processor = ui->comboBox_TargetProcessor_converter->currentText();
+    int blockSize = ui->spinBox_BlockSize_converter->value();
+    if (ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()) {
+        MultiGPU_QMutex_Waifu2xConverter.lock();
+        bool enabled = false;
+        for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter)
+            enabled = enabled || device.value("isEnabled") == "true";
+        MultiGPU_QMutex_Waifu2xConverter.unlock();
+        if (!enabled) {
+            Image_ProcessingFailed(rowNum, tr("No Converter processor is enabled."));
+            return 0;
+        }
+        const auto device = Waifu2xConverter_MultiGPU();
+        processor = device.value("ID");
+        bool validBlock = false;
+        blockSize = device.value("TileSize").toInt(&validBlock);
+        if (!validBlock || blockSize < 0) {
+            Image_ProcessingFailed(rowNum, tr("Invalid Converter block size."));
+            return 0;
+        }
+    }
+    QJsonValue processorValue(QJsonValue::Null);
+    if (processor != QStringLiteral("auto")) {
+        bool valid = false;
+        const uint id = processor.toUInt(&valid);
+        if (!valid) {
+            Image_ProcessingFailed(rowNum, tr("Invalid Converter processor."));
+            return 0;
+        }
+        processorValue = double(id);
+    }
+    const QJsonObject settings{
+        {"processor", processorValue}, {"block_size", blockSize},
+        {"disable_gpu", ui->checkBox_DisableGPU_converter->isChecked()},
+        {"force_opencl", ui->checkBox_ForceOpenCL_converter->isChecked()},
+        {"tta", ui->checkBox_TTA_converter->isChecked()}};
+    const double scale = ui->doubleSpinBox_ScaleRatio_image->value();
+    const int retries = int(qBound<qint64>(0, qint64(ui->spinBox_retry->value()) + ForceRetryCount - 1,
+                                          std::numeric_limits<int>::max()));
+    const QString requestId = QStringLiteral("converter-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject response = backendClient->runAnime4kStillBlocking({
+        {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
+        {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+        {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+        {"scale", scale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
+        {"denoise", ui->spinBox_DenoiseLevel_image->value()}, {"settings", settings},
+        {"allocate_gpu", false}, {"timeout_ms", 120000}, {"retry_count", retries},
+        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
+        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_text", QString("%1").arg(scale)}},
+        2147483647, {});
+    const QJsonObject result = response.value("data").toObject();
+    if (response.value("id").toString() != requestId || !result.value("cleanup_confirmed").toBool()) {
+        staging.setAutoRemove(false);
+        qWarning().noquote() << "[image2x] unconfirmed image job; staging retained:" << staging.path();
+    }
+    const bool completed = response.value("id").toString() == requestId
+        && response.value("ok").toBool()
+        && response.value("event").toString() == QStringLiteral("anime4k_still_result")
+        && result.value("succeeded").toBool();
+    if ((waifu2x_STOP || QProcess_stop) && !completed) {
+        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
+        mutex_ThreadNumRunning.lock();
+        ThreadNumRunning--;
+        mutex_ThreadNumRunning.unlock();
+        return 0;
+    }
+    if (!completed) {
+        QString diagnostic = result.value("diagnostic").toString();
+        if (diagnostic.isEmpty()) diagnostic = result.value("message").toString();
+        Image_ProcessingFailed(rowNum, tr("Unable to scale the picture.") + " " + diagnostic);
+        return 0;
+    }
+    if (result.value("alpha_reprocessed").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
+    FinishStillImageOutcome(rowNum, original, result.value("output_path").toString());
+    return 0;
+#else
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
@@ -292,6 +395,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     ThreadNumRunning--;
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     return 0;
+#endif
 }
 
 
@@ -1840,6 +1944,29 @@ void MainWindow::on_pushButton_DumpProcessorList_converter_clicked()
 
 int MainWindow::Waifu2x_DumpProcessorList_converter()
 {
+#ifdef PLATFORM_LINUX
+    emit Send_TextBrowser_NewMessage(tr("Detecting available Processor, please wait."));
+    const QString id = QStringLiteral("converter-processors-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {"type", "detect_engine_gpus"}, {"id", id}, {"engine", "waifu2x-converter"}}, 3600000);
+    const QJsonObject data = response.value("data").toObject();
+    Available_ProcessorList_converter.clear();
+    if (response.value("id").toString() == id && response.value("ok").toBool()
+        && response.value("event").toString() == QStringLiteral("engine_gpus")
+        && data.value("ids").isArray()) {
+        const QJsonArray ids = data.value("ids").toArray();
+        for (const QJsonValue &value : ids)
+            if (value.isDouble()) Available_ProcessorList_converter.append(QString::number(value.toInt()));
+        Core_num = ids.size();
+        emit Send_TextBrowser_NewMessage(tr("\nWaifu2x-converter processor list:\n") + data.value("listing").toString().trimmed());
+        emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
+    } else {
+        Core_num = 0;
+        emit Send_TextBrowser_NewMessage(tr("Unable to detect Converter processors: ") + data.value("message").toString());
+    }
+    emit Send_Waifu2x_DumpProcessorList_converter_finished();
+    return 0;
+#else
     //============================
     //     调用converter输出列表
     //============================
@@ -1891,6 +2018,7 @@ int MainWindow::Waifu2x_DumpProcessorList_converter()
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     emit Send_Waifu2x_DumpProcessorList_converter_finished();
     return 0;
+#endif
 }
 int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
 {
@@ -1901,6 +2029,30 @@ int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
     ui->pushButton_DumpProcessorList_converter->setEnabled(1);
     on_checkBox_SpecifyGPU_Anime4k_stateChanged(1);
     ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(1);
+#ifdef PLATFORM_LINUX
+    const QString selected = ui->comboBox_TargetProcessor_converter->currentText();
+    const QString selectedDevice = ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentText();
+    const QSignalBlocker targetSignals(ui->comboBox_TargetProcessor_converter);
+    const QSignalBlocker deviceSignals(ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter);
+    if (ui->comboBox_TargetProcessor_converter->findText("auto") < 0)
+        ui->comboBox_TargetProcessor_converter->addItem("auto");
+    for (const QString &id : Available_ProcessorList_converter) {
+        if (ui->comboBox_TargetProcessor_converter->findText(id) < 0)
+            ui->comboBox_TargetProcessor_converter->addItem(id);
+        bool exists = false;
+        for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter)
+            exists = exists || device.value("ID") == id;
+        if (!exists) {
+            const bool preserveExisting = !GPUIDs_List_MultiGPU_Waifu2xConverter.isEmpty();
+            AddGPU_MultiGPU_Waifu2xConverter(id);
+            if (preserveExisting) GPUIDs_List_MultiGPU_Waifu2xConverter.last()["isEnabled"] = "false";
+        }
+    }
+    const int targetIndex = ui->comboBox_TargetProcessor_converter->findText(selected);
+    if (targetIndex >= 0) ui->comboBox_TargetProcessor_converter->setCurrentIndex(targetIndex);
+    const int deviceIndex = ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->findText(selectedDevice);
+    if (deviceIndex >= 0) ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->setCurrentIndex(deviceIndex);
+#else
     //===========================
     GPUIDs_List_MultiGPU_Waifu2xConverter.clear();
     ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->clear();
@@ -1915,6 +2067,7 @@ int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
             AddGPU_MultiGPU_Waifu2xConverter(Available_ProcessorList_converter.at(i));
         }
     }
+#endif
     //=====
     ui->pushButton_DumpProcessorList_converter->setText(tr("Dump processor list"));
     //=====

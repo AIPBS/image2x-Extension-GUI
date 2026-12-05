@@ -2158,8 +2158,23 @@ void MainWindow::on_pushButton_ListGPUs_Anime4k_clicked()
 
 void MainWindow::ListGPUs_Anime4k()
 {
+#ifdef PLATFORM_LINUX
+    const QString id = QStringLiteral("anime4k-devices-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {"type", "detect_engine_gpus"}, {"id", id}, {"engine", "anime4k"}}, 65000);
+    const QJsonObject data = response.value("data").toObject();
+    if (response.value("id").toString() != id || !response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("engine_gpus")
+        || !data.value("listing").isString()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to list Anime4K devices: ") + data.value("message").toString());
+        return;
+    }
+    emit Send_TextBrowser_NewMessage(tr("Anime4K device list:\n") + data.value("listing").toString().trimmed()
+        + "\n" + data.value("diagnostic").toString().trimmed());
+#else
     QString cmd = "\"" + Anime4k_ProgramPath + "\" -l";
     ExecuteCMD_batFile(cmd.replace("%","%%")+"\n title = GPU List for Anime4K @ Waifu2x-Extension-GUI\n pause",false);
+#endif
 }
 
 void MainWindow::on_lineEdit_GPUs_Anime4k_editingFinished()

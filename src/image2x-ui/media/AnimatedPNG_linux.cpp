@@ -24,7 +24,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         status(interrupted ? "Interrupted" : "Failed");
         emit Send_progressbar_Add();
     };
-    const QJsonObject settings = GifEngineSettings::read(ui);
+    QJsonObject settings = GifEngineSettings::read(ui);
     const QString engine = settings.value("engine").toString();
     const QString model = settings.value("model").toString();
     if (engine.isEmpty() || model.isEmpty()) {
@@ -77,6 +77,31 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
                 + result.value("data").toObject().value("message").toString());
     };
+    if (engine == QStringLiteral("waifu2x-converter") && settings.value("gpu_on_demand").toBool()) {
+        QJsonArray devices;
+        {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+            for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter) {
+                if (device.value("isEnabled") != "true") continue;
+                bool validId = false, validTile = false;
+                const uint id = device.value("ID").toUInt(&validId);
+                const uint tile = device.value("TileSize").toUInt(&validTile);
+                if (!validId || !validTile) {
+                    cleanup();
+                    fail(tr("Invalid Converter processor settings."));
+                    return;
+                }
+                devices.append(QJsonObject{{"id", QString::number(id)}, {"tile", double(tile)}});
+            }
+        }
+        if (devices.isEmpty()) {
+            cleanup();
+            fail(tr("No Converter processor is enabled."));
+            return;
+        }
+        settings.insert("devices", devices);
+        settings.insert("gpu_on_demand", false);
+    }
     const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
     QStringList options;
     const bool realcugan = engine == QStringLiteral("realcugan-ncnn-vulkan");
@@ -152,6 +177,14 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
                     if (!allocations.contains(key)) {
                         QMap<QString, QString> selected;
                         if (engine == "waifu2x-ncnn-vulkan") selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+                        else if (engine == "waifu2x-converter") selected = Waifu2xConverter_MultiGPU();
+                        else if (engine == "anime4k") {
+                            const QStringList parts = QProcess::splitCommand(Anime4k_GetGPUInfo());
+                            if (parts.size() == 4 && parts.at(0) == "-h" && parts.at(2) == "-d") {
+                                selected["ID"] = parts.at(1);
+                                selected["TileSize"] = parts.at(3);
+                            }
+                        }
                         else if (engine == "srmd-ncnn-vulkan") selected = SrmdNcnnVulkan_MultiGPU();
                         else if (engine == "realsr-ncnn-vulkan") selected = RealsrNcnnVulkan_MultiGPU();
                         else if (engine == "realesrgan-ncnn-vulkan") selected = RealESRGAN_NCNN_Vulkan_MultiGPU();

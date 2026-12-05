@@ -674,11 +674,16 @@ int MainWindow::Waifu2xMainThread()
                 const QString animationModel = animationSettings.value("model").toString();
                 if (animationEngine.isEmpty() || !backendClient->hasCapability(QStringLiteral("process_apng"))
                     || !backendClient->runtimeAvailable(animationEngine)
-                    || (animationEngine != "realcugan-ncnn-vulkan"
+                    || (animationEngine != "realcugan-ncnn-vulkan" && animationEngine != "waifu2x-converter"
+                        && animationEngine != "anime4k" && animationEngine != "waifu2x-caffe" && animationEngine != "srmd-cuda"
                         && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(animationModel))))
                 {
                     emit Send_TextBrowser_NewMessage(tr("The selected APNG backend, runtime or model is unavailable: %1 / %2")
                         .arg(animationEngine, animationModel));
+                    if (!backendClient->runtimeAvailable(animationEngine)) {
+                        const QString guidance = EngineRuntimeGuidance(animationEngine);
+                        if (!guidance.isEmpty()) emit Send_TextBrowser_NewMessage(guidance);
+                    }
                     bool proceed = false;
                     if (!preflight(0, currentRowNumber, "failed", QString(), &proceed))
                     { abortQueue(); return 0; }
@@ -1204,7 +1209,7 @@ int MainWindow::Waifu2xMainThread()
                 continue;
             }
 #ifdef PLATFORM_LINUX
-            const bool waifuSrmdVideo = VideoEngine == 0 || VideoEngine == 3;
+            const bool waifuSrmdVideo = VideoEngine == 0 || VideoEngine == 1 || VideoEngine == 2 || VideoEngine == 3 || VideoEngine == 4 || VideoEngine == 6;
             const bool realVideo = VideoEngine == 5 || VideoEngine == 7 || VideoEngine == 8;
             if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
             {

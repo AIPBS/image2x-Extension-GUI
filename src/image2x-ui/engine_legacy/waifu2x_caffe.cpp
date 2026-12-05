@@ -26,6 +26,9 @@
 
 int MainWindow::Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
+#ifdef PLATFORM_LINUX
+    return SRMD_Linux_Image(rowNum, ReProcess_MissingAlphaChannel, QStringLiteral("waifu2x-caffe"));
+#else
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
@@ -312,6 +315,7 @@ QImage QImage_source(SourceFile_fullPath_Original);
     ThreadNumRunning--;
     mutex_ThreadNumRunning.unlock();//线程数量统计-1
     return 0;
+ #endif
 }
 
 

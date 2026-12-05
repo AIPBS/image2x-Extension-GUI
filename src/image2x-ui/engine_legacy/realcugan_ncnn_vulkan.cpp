@@ -613,7 +613,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         return 0;
     }
     const bool custom = customResolution.status == ResolutionLookup::Status::Found;
-    const QJsonObject settings = GifEngineSettings::read(ui);
+    QJsonObject settings = GifEngineSettings::read(ui);
     const QString engine = settings.value("engine").toString();
     const bool realcugan = engine == QStringLiteral("realcugan-ncnn-vulkan");
     const int denoise = realcugan ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
@@ -632,6 +632,33 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     QStringList options;
     if (realcugan) options = QProcess::splitCommand(
         RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value()));
+    if (engine == QStringLiteral("waifu2x-converter") && settings.value("gpu_on_demand").toBool()) {
+        QJsonArray devices;
+        {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+            for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter) {
+                if (device.value("isEnabled") != "true") continue;
+                bool validId = false, validTile = false;
+                const uint id = device.value("ID").toUInt(&validId);
+                const uint tile = device.value("TileSize").toUInt(&validTile);
+                if (!validId || !validTile) {
+                    emit Send_TextBrowser_NewMessage(tr("Invalid Converter processor settings."));
+                    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+                    emit Send_progressbar_Add();
+                    return 0;
+                }
+                devices.append(QJsonObject{{"id", QString::number(id)}, {"tile", double(tile)}});
+            }
+        }
+        if (devices.isEmpty()) {
+            emit Send_TextBrowser_NewMessage(tr("No Converter processor is enabled."));
+            emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+            emit Send_progressbar_Add();
+            return 0;
+        }
+        settings.insert("devices", devices);
+        settings.insert("gpu_on_demand", false);
+    }
     const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
     const int modelIndex = options.indexOf(QStringLiteral("-m"));
     if (modelIndex >= 0 && modelIndex + 1 < options.size())
@@ -697,6 +724,14 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
             if (!allocations.contains(key)) {
                 QMap<QString, QString> selected;
                 if (engine == "waifu2x-ncnn-vulkan") selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+                else if (engine == "waifu2x-converter") selected = Waifu2xConverter_MultiGPU();
+                else if (engine == "anime4k") {
+                    const QStringList parts = QProcess::splitCommand(Anime4k_GetGPUInfo());
+                    if (parts.size() == 4 && parts.at(0) == "-h" && parts.at(2) == "-d") {
+                        selected["ID"] = parts.at(1);
+                        selected["TileSize"] = parts.at(3);
+                    }
+                }
                 else if (engine == "srmd-ncnn-vulkan") selected = SrmdNcnnVulkan_MultiGPU();
                 else if (engine == "realsr-ncnn-vulkan") selected = RealsrNcnnVulkan_MultiGPU();
                 else if (engine == "realesrgan-ncnn-vulkan") selected = RealESRGAN_NCNN_Vulkan_MultiGPU();

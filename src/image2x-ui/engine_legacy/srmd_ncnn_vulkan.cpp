@@ -23,6 +23,7 @@
 #endif
 #ifdef PLATFORM_LINUX
 #include "image_request.h"
+#include "caffe_settings.h"
 #endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
@@ -32,6 +33,13 @@
 
 int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
+#ifdef PLATFORM_LINUX
+    return SRMD_Linux_Image(rowNum, ReProcess_MissingAlphaChannel, QStringLiteral("srmd-ncnn-vulkan"));
+}
+
+int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine)
+{
+#endif
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
 #ifndef PLATFORM_LINUX
@@ -62,13 +70,33 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
 #ifdef PLATFORM_LINUX
+    const bool cuda = engine == QStringLiteral("srmd-cuda");
+    const bool caffe = engine == QStringLiteral("waifu2x-caffe");
+    const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
+    if (caffe && caffeSettings.isEmpty()) {
+        Image_ProcessingFailed(rowNum, tr("Invalid Caffe GPU settings."));
+        return 0;
+    }
+    const QStringList caffe2d{"anime_style_art", "anime_style_art_rgb", "cunet", "photo",
+        "upconv_7_anime_style_art_rgb", "upconv_7_photo", "upresnet10"};
+    const QStringList caffe3d{"upconv_7_photo", "photo"};
+    const QStringList &caffeModels = ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0 ? caffe2d : caffe3d;
+    const int caffeModelIndex = ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0
+        ? ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex() : ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex();
+    const QStringList caffeModes{"cpu", "gpu", "cudnn"};
+    const int caffeModeIndex = ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex();
+    if (caffe && (caffeModelIndex < 0 || caffeModelIndex >= caffeModels.size()
+        || caffeModeIndex < 0 || caffeModeIndex >= caffeModes.size())) {
+        Image_ProcessingFailed(rowNum, tr("Invalid Caffe model or processor."));
+        return 0;
+    }
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
     const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
         : QJsonValue(QJsonValue::Null);
-    const bool multiGpu = ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
+    const bool multiGpu = !cuda && !caffe && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID_srmd->currentText();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     QJsonValue sourceAlpha(QJsonValue::Null);
@@ -79,14 +107,22 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "srmd_image"}, {"id", requestId},
+        {"engine", engine},
+        {"caffe_model", caffe ? caffeModels.value(caffeModelIndex) : QString()},
+        {"caffe_process", caffe ? caffeModes.value(caffeModeIndex) : QString()},
+        {"caffe_gpu", ui->spinBox_GPUID_Waifu2xCaffe->value()},
+        {"caffe_batch", ui->spinBox_BatchSize_Waifu2xCaffe->value()},
+        {"caffe_crop", ui->spinBox_SplitSize_Waifu2xCaffe->value()},
+        {"caffe_devices", caffeSettings.value("devices").toArray()},
         {"original", SourceFile_fullPath_Original},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
-        {"denoise", DenoiseLevel}, {"tta", ui->checkBox_TTA_srmd->isChecked()},
+        {"denoise", DenoiseLevel}, {"tta", caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
+            : (!cuda && ui->checkBox_TTA_srmd->isChecked())},
         {"multi_gpu", multiGpu},
-        {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
-        {"tile", ui->spinBox_TileSize_srmd->value()}, {"timeout_ms", 120000},
+        {"gpu", cuda || caffe || gpu.isEmpty() || gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"tile", cuda || caffe ? 0 : ui->spinBox_TileSize_srmd->value()}, {"timeout_ms", 120000},
         {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},

@@ -7,15 +7,18 @@
 
 //! Queue orchestration: eligibility, order, worker slots, stop points and events.
 //!
-//! The driver owns the work-list order and the worker leases. The Qt owner
-//! renders the emitted events and still executes every single row.
+//! The driver owns the work-list order, the per-row preparation and the worker
+//! leases. The Qt owner renders the emitted events and executes the worker the
+//! preparation names.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::queue;
+use super::queue::prepare::{self, Decision, Notice, Preparation, Temporary};
 use super::queue::progress::{self, PreflightOutcome, ProgressRequest};
 use super::queue::slots::{self, PlannedRow, SlotRequest};
 
@@ -29,6 +32,8 @@ pub enum DriverRequest {
         reprocess_finished: bool,
         phase_counts: Vec<usize>,
         paths: Vec<Vec<String>>,
+        #[serde(default)]
+        preparation: Preparation,
     },
     Poll {
         #[serde(default)]
@@ -37,7 +42,6 @@ pub enum DriverRequest {
     Run {
         phase: usize,
         row: usize,
-        exclusive: bool,
         #[serde(default)]
         stop: bool,
     },
@@ -74,6 +78,13 @@ enum Mode {
     Finished,
 }
 
+/// A row decision that survives the wait for a free worker slot.
+struct PreparedRow {
+    phase: usize,
+    row: usize,
+    decision: Decision,
+}
+
 #[derive(Default)]
 struct Driver {
     mode: Mode,
@@ -84,6 +95,10 @@ struct Driver {
     lease: Option<(usize, usize)>,
     stopped: bool,
     events: Vec<Value>,
+    preparation: Preparation,
+    application: PathBuf,
+    prepared: Option<PreparedRow>,
+    temporary: Option<Temporary>,
 }
 
 static DRIVER: OnceLock<Mutex<Driver>> = OnceLock::new();
@@ -137,6 +152,33 @@ fn push_preflight(
     Ok(())
 }
 
+fn push_notice(events: &mut Vec<Value>, notice: Notice) -> Result<(), String> {
+    let mut event = serde_json::to_value(&notice).map_err(|error| error.to_string())?;
+    event["kind"] = json!("notice");
+    events.push(event);
+    Ok(())
+}
+
+fn push_notices(events: &mut Vec<Value>, notices: Vec<Notice>) -> Result<(), String> {
+    for notice in notices {
+        push_notice(events, notice)?;
+    }
+    Ok(())
+}
+
+/// Drop a temporary record whose row never reached cleanup.
+fn release_temporary(driver: &mut Driver) -> Result<(), String> {
+    if let Some(temporary) = driver.temporary.take() {
+        if let Err(detail) = prepare::remove_temporary(&temporary) {
+            push_notice(
+                &mut driver.events,
+                Notice::TemporaryResolutionRemoveFailed { detail },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn with_driver<T>(operation: impl FnOnce(&mut Driver) -> Result<T, String>) -> Result<T, String> {
     let mutex = DRIVER.get_or_init(|| Mutex::new(Driver::default()));
     let mut driver = mutex.lock().map_err(|_| "queue driver lock is poisoned")?;
@@ -173,6 +215,8 @@ fn start(
     reprocess_finished: bool,
     phase_counts: &[usize],
     paths: &[Vec<String>],
+    preparation: Preparation,
+    application: &Path,
 ) -> Result<Value, String> {
     if limit == 0 {
         return Err("queue worker limit must be positive".into());
@@ -192,9 +236,12 @@ fn start(
         return Err(message);
     }
     with_driver(|driver| {
+        release_temporary(driver)?;
         *driver = Driver {
             mode: Mode::Advance,
             paths: paths.to_vec(),
+            preparation,
+            application: application.to_path_buf(),
             ..Driver::default()
         };
         Ok(())
@@ -223,6 +270,7 @@ fn poll(stop: bool) -> Result<Value, String> {
                         wait = true;
                         break;
                     }
+                    release_temporary(driver)?;
                     driver.events.push(json!({"kind": "stop"}));
                     slots(SlotRequest::Reset)?;
                     driver.mode = Mode::Finished;
@@ -233,6 +281,7 @@ fn poll(stop: bool) -> Result<Value, String> {
                         wait = true;
                         break;
                     }
+                    release_temporary(driver)?;
                     driver.events.push(json!({"kind": "abort"}));
                     slots(SlotRequest::Reset)?;
                     driver.mode = Mode::Finished;
@@ -327,43 +376,120 @@ fn poll(stop: bool) -> Result<Value, String> {
     })
 }
 
-fn run(phase: usize, row: usize, exclusive: bool, stop: bool) -> Result<Value, String> {
+fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
     with_driver(|driver| {
         driver.stopped = driver.stopped || stop;
         if driver.mode != Mode::Awaiting || driver.pending != Some(row) || driver.phase != phase {
             return Err("file queue is not awaiting this row".into());
         }
         if driver.stopped {
-            // The cancelled row is reported now; the stop event waits for the workers.
+            // The prepared row never reaches its worker; release its record.
+            release_temporary(driver)?;
+            driver.prepared = None;
             push_preflight(&mut driver.events, PreflightOutcome::Cancelled, phase, row)?;
             driver.pending = None;
             driver.mode = Mode::Stopping;
             return Ok(json!({"ready": false, "stopped": true}));
         }
-        if exclusive {
-            if !drained()? {
-                return Ok(json!({"ready": false, "stopped": false}));
+        let prepared = driver
+            .prepared
+            .as_ref()
+            .is_some_and(|prepared| prepared.phase == phase && prepared.row == row);
+        if !prepared {
+            let path = driver.paths[phase].get(row).cloned().unwrap_or_default();
+            let decision = prepare::prepare(phase, &path, &driver.preparation, &driver.application);
+            driver.prepared = Some(PreparedRow {
+                phase,
+                row,
+                decision,
+            });
+        }
+        let decision = driver
+            .prepared
+            .as_ref()
+            .map(|prepared| prepared.decision.clone())
+            .ok_or("queue preparation is missing")?;
+        match decision {
+            Decision::Skip => {
+                driver.prepared = None;
+                driver.pending = None;
+                driver.mode = Mode::Advance;
+                push_preflight(&mut driver.events, PreflightOutcome::Skipped, phase, row)?;
+                Ok(json!({"ready": true, "stopped": false, "work": false}))
             }
-            slots(SlotRequest::BeginExclusive { phase, row })?;
-            driver.lease = Some((phase, row));
-        } else {
-            let acquired = slots(SlotRequest::Acquire { row })?
-                .get("acquired")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if !acquired {
-                return Ok(json!({"ready": false, "stopped": false}));
+            Decision::Fail(notices) => {
+                driver.prepared = None;
+                driver.pending = None;
+                driver.mode = Mode::Advance;
+                push_notices(&mut driver.events, notices)?;
+                push_preflight(&mut driver.events, PreflightOutcome::Failed, phase, row)?;
+                Ok(json!({"ready": true, "stopped": false, "work": false}))
+            }
+            Decision::Fatal(notices) => {
+                driver.prepared = None;
+                driver.pending = None;
+                driver.mode = Mode::Aborting;
+                push_notices(&mut driver.events, notices)?;
+                Ok(json!({"ready": true, "stopped": false, "work": false}))
+            }
+            Decision::Work(work) => {
+                if work.exclusive {
+                    if !drained()? {
+                        return Ok(json!({"ready": false, "stopped": false}));
+                    }
+                    slots(SlotRequest::BeginExclusive { phase, row })?;
+                    driver.lease = Some((phase, row));
+                } else {
+                    let acquired = slots(SlotRequest::Acquire { row })?
+                        .get("acquired")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if !acquired {
+                        return Ok(json!({"ready": false, "stopped": false}));
+                    }
+                }
+                driver.pending = None;
+                driver.prepared = None;
+                driver.temporary = work.temporary.clone();
+                driver.mode = Mode::Advance;
+                Ok(json!({
+                    "ready": true,
+                    "stopped": false,
+                    "work": true,
+                    "worker": work.worker,
+                    "engine": work.engine,
+                }))
             }
         }
-        driver.pending = None;
-        driver.mode = Mode::Advance;
-        Ok(json!({"ready": true, "stopped": false}))
     })
 }
 
 fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<Value, String> {
     with_driver(|driver| {
         driver.stopped = driver.stopped || stop;
+        if driver.lease == Some((phase, row)) {
+            if let Some(temporary) = driver.temporary.take() {
+                if let Err(detail) = prepare::remove_temporary(&temporary) {
+                    push_notice(
+                        &mut driver.events,
+                        Notice::TemporaryResolutionRemoveFailed { detail },
+                    )?;
+                    if outcome == RowOutcome::Finished {
+                        slots(SlotRequest::EndExclusive { phase, row })?;
+                        driver.lease = None;
+                        push_preflight(
+                            &mut driver.events,
+                            PreflightOutcome::CleanupFailed,
+                            phase,
+                            row,
+                        )?;
+                        driver.pending = None;
+                        driver.mode = Mode::Aborting;
+                        return Ok(json!({}));
+                    }
+                }
+            }
+        }
         match outcome {
             RowOutcome::Finished => {
                 if driver.lease == Some((phase, row)) {
@@ -422,13 +548,18 @@ fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<V
 fn reset() -> Result<Value, String> {
     slots(SlotRequest::Reset)?;
     with_driver(|driver| {
+        let temporary = driver.temporary.take();
         *driver = Driver::default();
-        Ok(())
+        if let Some(temporary) = temporary {
+            prepare::remove_temporary(&temporary)
+                .map_err(|detail| format!("temporary resolution removal failed: {detail}"))?;
+        }
+        Ok(json!({}))
     })?;
     Ok(json!({}))
 }
 
-pub fn execute(request: DriverRequest) -> Result<Value, String> {
+pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<Value, String> {
     match request {
         DriverRequest::Start {
             limit,
@@ -436,14 +567,18 @@ pub fn execute(request: DriverRequest) -> Result<Value, String> {
             reprocess_finished,
             phase_counts,
             paths,
-        } => start(limit, &statuses, reprocess_finished, &phase_counts, &paths),
+            preparation,
+        } => start(
+            limit,
+            &statuses,
+            reprocess_finished,
+            &phase_counts,
+            &paths,
+            preparation,
+            application_directory,
+        ),
         DriverRequest::Poll { stop } => poll(stop),
-        DriverRequest::Run {
-            phase,
-            row,
-            exclusive,
-            stop,
-        } => run(phase, row, exclusive, stop),
+        DriverRequest::Run { phase, row, stop } => run(phase, row, stop),
         DriverRequest::Result {
             phase,
             row,
@@ -461,6 +596,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{execute, DriverRequest, RowOutcome};
+    use crate::state::queue::prepare::Preparation;
     use crate::state::queue::slots;
 
     // The slot table is a process singleton, so driver tests do not overlap.
@@ -474,7 +610,14 @@ mod tests {
     }
 
     fn source(directory: &std::path::Path, name: &str) -> String {
-        directory.join(name).to_string_lossy().into_owned()
+        let path = directory.join(name);
+        // A non-PNG payload keeps the row still while animation detection runs.
+        std::fs::write(&path, b"not an animated png").expect("queue test source");
+        path.to_string_lossy().into_owned()
+    }
+
+    fn preparation() -> Preparation {
+        Preparation::default()
     }
 
     fn start(
@@ -483,18 +626,22 @@ mod tests {
         counts: [usize; 3],
         paths: Vec<Vec<String>>,
     ) -> Value {
-        execute(DriverRequest::Start {
-            limit,
-            statuses: statuses.iter().map(|status| (*status).to_owned()).collect(),
-            reprocess_finished: false,
-            phase_counts: counts.to_vec(),
-            paths,
-        })
+        execute(
+            DriverRequest::Start {
+                limit,
+                statuses: statuses.iter().map(|status| (*status).to_owned()).collect(),
+                reprocess_finished: false,
+                phase_counts: counts.to_vec(),
+                paths,
+                preparation: preparation(),
+            },
+            &work_directory(),
+        )
         .expect("queue start")
     }
 
     fn poll(stop: bool) -> (Vec<Value>, bool) {
-        let data = execute(DriverRequest::Poll { stop }).expect("queue poll");
+        let data = execute(DriverRequest::Poll { stop }, &work_directory()).expect("queue poll");
         let events = data
             .get("events")
             .and_then(Value::as_array)
@@ -504,23 +651,20 @@ mod tests {
         (events, wait)
     }
 
-    fn run(phase: usize, row: usize, exclusive: bool, stop: bool) -> Value {
-        execute(DriverRequest::Run {
-            phase,
-            row,
-            exclusive,
-            stop,
-        })
-        .expect("queue run")
+    fn run(phase: usize, row: usize, stop: bool) -> Value {
+        execute(DriverRequest::Run { phase, row, stop }, &work_directory()).expect("queue run")
     }
 
     fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) {
-        execute(DriverRequest::Result {
-            phase,
-            row,
-            outcome,
-            stop,
-        })
+        execute(
+            DriverRequest::Result {
+                phase,
+                row,
+                outcome,
+                stop,
+            },
+            &work_directory(),
+        )
         .expect("queue result");
     }
 
@@ -549,7 +693,7 @@ mod tests {
     }
 
     fn reset() {
-        execute(DriverRequest::Reset).expect("queue reset");
+        execute(DriverRequest::Reset, &work_directory()).expect("queue reset");
     }
 
     #[test]
@@ -572,9 +716,9 @@ mod tests {
         for _ in 0..16 {
             let (events, _) = poll(false);
             if let Some((phase, row)) = dispatch_of(&events) {
-                assert!(run(phase, row, phase != 0, false)["ready"]
-                    .as_bool()
-                    .unwrap_or(false));
+                let claimed = run(phase, row, false);
+                assert!(claimed["ready"].as_bool().unwrap_or(false));
+                assert!(claimed["work"].as_bool().unwrap_or(false));
                 report(phase, row, RowOutcome::Finished, false);
                 order.push((phase, row));
             }
@@ -588,6 +732,97 @@ mod tests {
         }
         assert!(completed);
         assert_eq!(order, vec![(0, 0), (0, 1), (1, 0), (2, 0)]);
+    }
+
+    #[test]
+    fn rows_name_the_worker_the_owner_must_run() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let directory = work_directory();
+        start(
+            1,
+            &["Waiting", "Waiting", "Waiting"],
+            [1, 1, 1],
+            vec![
+                vec![source(&directory, "one.png")],
+                vec![source(&directory, "two.gif")],
+                vec![source(&directory, "three.mp4")],
+            ],
+        );
+        let mut workers = Vec::new();
+        for _ in 0..8 {
+            let (events, _) = poll(false);
+            if let Some((phase, row)) = dispatch_of(&events) {
+                let claimed = run(phase, row, false);
+                assert!(claimed["work"].as_bool().unwrap_or(false));
+                workers.push(claimed["worker"].as_str().unwrap_or_default().to_owned());
+                report(phase, row, RowOutcome::Finished, false);
+            }
+        }
+        assert_eq!(
+            workers,
+            vec![
+                "waifu2x-ncnn-vulkan-image",
+                "realcugan-ncnn-vulkan-gif",
+                "video-waifu-srmd-whole"
+            ]
+        );
+    }
+
+    #[test]
+    fn unreadable_image_fails_without_running_a_worker() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let directory = work_directory();
+        let missing = directory.join("missing.png").to_string_lossy().into_owned();
+        start(
+            2,
+            &["Waiting", "Waiting"],
+            [2, 0, 0],
+            vec![
+                vec![missing, source(&directory, "present.png")],
+                Vec::new(),
+                Vec::new(),
+            ],
+        );
+        let (events, _) = poll(false);
+        assert_eq!(dispatch_of(&events), Some((0, 0)));
+        let claimed = run(0, 0, false);
+        assert!(claimed["ready"].as_bool().unwrap_or(false));
+        assert_eq!(claimed["work"], json!(false));
+        let (events, _) = poll(false);
+        assert_eq!(kinds(&events), vec!["notice", "status", "dispatch"]);
+        assert_eq!(events[0]["code"], json!("apng_inspect"));
+        assert_eq!(events[1]["status"], json!("Failed"));
+        assert_eq!(dispatch_of(&events), Some((0, 1)));
+    }
+
+    #[test]
+    fn animation_without_a_runtime_fails_its_row() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let directory = work_directory();
+        start(
+            1,
+            &["Waiting"],
+            [0, 1, 0],
+            vec![
+                Vec::new(),
+                vec![directory.join("loop.apng").to_string_lossy().into_owned()],
+                Vec::new(),
+            ],
+        );
+        let (events, _) = poll(false);
+        assert_eq!(dispatch_of(&events), Some((1, 0)));
+        let claimed = run(1, 0, false);
+        assert_eq!(claimed["work"], json!(false));
+        let (events, _) = poll(false);
+        assert_eq!(events[0]["kind"], json!("notice"));
+        assert_eq!(events[0]["code"], json!("apng_unavailable"));
+        assert_eq!(events[1]["kind"], json!("status"));
+        assert_eq!(events[1]["status"], json!("Failed"));
+        // The row never reaches an animation worker.
+        assert!(dispatch_of(&events).is_none());
     }
 
     #[test]
@@ -618,7 +853,7 @@ mod tests {
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
         // The scheduler reports skipped rows as progress-only rows.
-        assert_eq!(run(0, 0, false, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["ready"], json!(true));
         report(0, 0, RowOutcome::Finished, false);
         let (events, _) = poll(false);
         // Rows 1 and 2 are finished/deleted: progress only, then row 3.
@@ -648,7 +883,7 @@ mod tests {
         );
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
-        assert_eq!(run(0, 0, false, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["ready"], json!(true));
         report(0, 0, RowOutcome::Finished, false);
         let (events, _) = poll(true);
         // The pending row is cancelled, then the queue stops before rows 2 and 3.
@@ -682,13 +917,13 @@ mod tests {
         );
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
-        assert_eq!(run(0, 0, false, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["ready"], json!(true));
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 1)));
         // The only slot is held by row 0.
-        assert_eq!(run(0, 1, false, false)["ready"], json!(false));
+        assert_eq!(run(0, 1, false)["ready"], json!(false));
         report(0, 0, RowOutcome::Finished, false);
-        assert_eq!(run(0, 1, false, false)["ready"], json!(true));
+        assert_eq!(run(0, 1, false)["ready"], json!(true));
         report(0, 1, RowOutcome::Finished, false);
         let (events, _) = poll(false);
         assert_eq!(
@@ -730,13 +965,10 @@ mod tests {
         );
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
-        assert_eq!(run(0, 0, false, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["ready"], json!(true));
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 1)));
-        assert_eq!(
-            run(0, 1, false, true),
-            json!({"ready": false, "stopped": true})
-        );
+        assert_eq!(run(0, 1, true), json!({"ready": false, "stopped": true}));
         // The cancelled row is reported at once; the stop waits for the worker.
         let (events, wait) = poll(true);
         assert_eq!(kinds(&events), vec!["status"]);

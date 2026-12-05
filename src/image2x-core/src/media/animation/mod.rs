@@ -63,6 +63,11 @@ fn text(path: &Path) -> Result<String, String> {
         .map(str::to_owned)
         .ok_or_else(|| "path is not UTF-8".into())
 }
+/// Read the PNG chunk stream to decide whether the file is animated.
+pub(crate) fn detect(path: &Path) -> Result<bool, String> {
+    animated_png(path)
+}
+
 fn animated_png(path: &Path) -> Result<bool, String> {
     let mut f = File::open(path).map_err(|e| format!("PNG open: {e}"))?;
     let mut header = [0; 8];

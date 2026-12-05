@@ -23,6 +23,7 @@
 #include <QUuid>
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
+#include <functional>
 #include <memory>
 
 static QJsonObject queueDriverRequest(BackendClient *backend, QJsonObject request, int timeoutMs = 3000)
@@ -30,6 +31,110 @@ static QJsonObject queueDriverRequest(BackendClient *backend, QJsonObject reques
     request.insert(QStringLiteral("type"), QStringLiteral("queue_driver"));
     request.insert(QStringLiteral("id"), QStringLiteral("queue-driver"));
     return backend->runRequestBlocking(request, timeoutMs);
+}
+
+namespace {
+
+// The queue reports these codes; the text stays here so translations keep working.
+using RuntimeGuidance = std::function<QString(const QString &engine)>;
+
+QStringList apngUnavailableNotice(const QJsonObject &event, const RuntimeGuidance &guidance)
+{
+    const QString engine = event.value(QStringLiteral("engine")).toString();
+    QStringList messages{MainWindow::tr(
+        "The selected APNG backend, runtime or model is unavailable: %1 / %2")
+        .arg(engine, event.value(QStringLiteral("model")).toString())};
+    if (event.value(QStringLiteral("runtime_unavailable")).toBool())
+    {
+        const QString text = guidance(engine);
+        if (!text.isEmpty()) messages.append(text);
+    }
+    return messages;
+}
+
+QStringList apngInspectNotice(const QJsonObject &, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("Unable to inspect APNG format.")};
+}
+
+QStringList customResolutionNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("Unable to inspect custom resolution: ")
+        + event.value(QStringLiteral("detail")).toString()};
+}
+
+QStringList imageResolutionNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("ERROR! Unable to read the resolution of the image. [")
+        + event.value(QStringLiteral("path")).toString() + QStringLiteral("]")};
+}
+
+QStringList videoResolutionNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {QStringLiteral("Warning! Unable to read the resolution of [")
+        + event.value(QStringLiteral("path")).toString()
+        + QStringLiteral("]. This file will only be scaled to ")
+        + QString::number(event.value(QStringLiteral("ratio")).toInt(), 10)
+        + QStringLiteral("X.")};
+}
+
+QStringList sourceDimensionsNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("Unable to read source dimensions: ")
+        + event.value(QStringLiteral("path")).toString()};
+}
+
+QStringList temporarySetNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("Unable to set temporary resolution: ")
+        + event.value(QStringLiteral("detail")).toString()};
+}
+
+QStringList temporaryRemoveNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("Unable to remove temporary resolution: ")
+        + event.value(QStringLiteral("detail")).toString()};
+}
+
+QStringList unknownImageEngineNotice(const QJsonObject &, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("Unknown image engine.")};
+}
+
+QStringList videoEngineNotice(const QJsonObject &, const RuntimeGuidance &)
+{
+    return {MainWindow::tr("The selected Linux video engine is unavailable.")};
+}
+
+QStringList videoProbeNotice(const QJsonObject &event, const RuntimeGuidance &)
+{
+    return {event.value(QStringLiteral("detail")).toString()};
+}
+
+struct NoticeRenderer
+{
+    const char *code;
+    QStringList (*render)(const QJsonObject &event, const RuntimeGuidance &guidance);
+};
+
+const QList<NoticeRenderer> &noticeRenderers()
+{
+    static const QList<NoticeRenderer> renderers{
+        {"apng_unavailable", apngUnavailableNotice},
+        {"apng_inspect", apngInspectNotice},
+        {"custom_resolution_inspect", customResolutionNotice},
+        {"image_resolution_unreadable", imageResolutionNotice},
+        {"video_resolution_unreadable", videoResolutionNotice},
+        {"source_dimensions_unreadable", sourceDimensionsNotice},
+        {"temporary_resolution_set_failed", temporarySetNotice},
+        {"temporary_resolution_remove_failed", temporaryRemoveNotice},
+        {"unknown_image_engine", unknownImageEngineNotice},
+        {"video_engine_unavailable", videoEngineNotice},
+        {"video_probe_failed", videoProbeNotice},
+    };
+    return renderers;
+}
+
 }
 /*
 开始处理文件的按钮
@@ -113,13 +218,26 @@ void MainWindow::on_pushButton_Start_clicked()
             paths[phase].append(model->index(row, 2).data().toString());
         }
     }
+    const int animationEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
+    const QJsonObject animationSettings = GifEngineSettings::read(ui, animationEngineIndex,
+        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), animationEngineIndex));
     const QJsonObject planResponse = queueDriverRequest(backendClient, {
         {QStringLiteral("action"), QStringLiteral("start")},
         {QStringLiteral("limit"), qMax(1, ui->spinBox_ThreadNum_image->value())},
         {QStringLiteral("statuses"), statuses},
         {QStringLiteral("reprocess_finished"), ui->checkBox_ReProcFinFiles->isChecked()},
         {QStringLiteral("phase_counts"), phaseCounts},
-        {QStringLiteral("paths"), QJsonArray{paths[0], paths[1], paths[2]}}
+        {QStringLiteral("paths"), QJsonArray{paths[0], paths[1], paths[2]}},
+        {QStringLiteral("preparation"), QJsonObject{
+            {QStringLiteral("auto_skip"), ui->checkBox_AutoSkip_CustomRes->isChecked()},
+            {QStringLiteral("video_only"), ui->checkBox_FrameInterpolationOnly_Video->isChecked()},
+            {QStringLiteral("video_ratio"), ui->doubleSpinBox_ScaleRatio_video->value()},
+            {QStringLiteral("video_segment"), ui->checkBox_ProcessVideoBySegment->isChecked()},
+            {QStringLiteral("image_engine"), ui->comboBox_Engine_Image->currentIndex()},
+            {QStringLiteral("video_engine"), ui->comboBox_Engine_Video->currentIndex()},
+            {QStringLiteral("animation_engine"), animationSettings.value(QStringLiteral("engine"))},
+            {QStringLiteral("animation_model"), animationSettings.value(QStringLiteral("model"))}
+        }}
     }, 30000);
     const QJsonObject plan = planResponse.value(QStringLiteral("data")).toObject();
     const QJsonArray phases = plan.value(QStringLiteral("phases")).toArray();
@@ -260,8 +378,39 @@ int MainWindow::Waifu2xMainThread()
     //=======================
     Progressbar_MaxVal = queueProgressMax;
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-    QList<QFuture<void>> imageWorkers;
+    QList<QFuture<void>> imageFutures;
     const auto driverFailure = std::make_shared<std::atomic_bool>(false);
+    // Single-row workers keep their signatures; the queue names the one to run.
+    struct ImageWorkerEntry
+    {
+        const char *worker;
+        int (MainWindow::*run)(int, bool);
+    };
+    struct ExclusiveWorkerEntry
+    {
+        const char *worker;
+        std::function<void(int, int)> run;
+    };
+    static const ImageWorkerEntry imageWorkerTable[] = {
+        {"waifu2x-ncnn-vulkan-image", &MainWindow::Waifu2x_NCNN_Vulkan_Image},
+        {"waifu2x-converter-image", &MainWindow::Waifu2x_Converter_Image},
+        {"srmd-ncnn-vulkan-image", &MainWindow::SRMD_NCNN_Vulkan_Image},
+        {"anime4k-image", &MainWindow::Anime4k_Image},
+        {"waifu2x-caffe-image", &MainWindow::Waifu2x_Caffe_Image},
+        {"realsr-ncnn-vulkan-image", &MainWindow::Realsr_NCNN_Vulkan_Image},
+        {"srmd-cuda-image", &MainWindow::SRMD_CUDA_Image},
+        {"realesrgan-ncnn-vulkan-image", &MainWindow::RealESRGAN_NCNN_Vulkan_Image},
+        {"realcugan-ncnn-vulkan-image", &MainWindow::RealCUGAN_NCNN_Vulkan_Image},
+    };
+    const ExclusiveWorkerEntry exclusiveWorkerTable[] = {
+        {"apng-image", [this](int row, int) { APNG_Main(row, true); }},
+        {"apng-animation", [this](int row, int) { APNG_Main(row, false); }},
+        {"realcugan-ncnn-vulkan-gif", [this](int row, int) { RealCUGAN_NCNN_Vulkan_GIF(row); }},
+        {"video-interpolation", [this](int row, int) { Video_Interpolation(row); }},
+        {"video-waifu-srmd-segmented", [this](int row, int engine) { Video_WaifuSrmd_Segmented(row, engine); }},
+        {"video-waifu-srmd-whole", [this](int row, int engine) { Video_WaifuSrmd_Whole(row, engine); }},
+        {"video-real-ncnn", [this](int row, int) { Video_RealNCNN(row); }},
+    };
     auto reportRow = [this, driverFailure](int phase, int row, const QString &outcome) {
         const QJsonObject response = queueDriverRequest(backendClient, {
             {QStringLiteral("action"), QStringLiteral("result")},
@@ -287,9 +436,9 @@ int MainWindow::Waifu2xMainThread()
     };
     auto abortQueue = [&]() {
         // Workers retain their slot until the model call has returned.
-        for (QFuture<void> &worker : imageWorkers)
+        for (QFuture<void> &worker : imageFutures)
             worker.waitForFinished();
-        imageWorkers.clear();
+        imageFutures.clear();
         resetQueue();
         QMetaObject::invokeMethod(this, [this] { Waifu2x_Finished_manual(); }, Qt::QueuedConnection);
     };
@@ -314,17 +463,30 @@ int MainWindow::Waifu2xMainThread()
         }
         if (event.value(QStringLiteral("progress")).toBool()) emit Send_progressbar_Add();
     };
-    auto claimRow = [this](int phase, int row, bool exclusive) {
-        // 1 = claimed, 0 = queue stopped, -1 = driver failure
+    auto applyNotice = [this](const QJsonObject &event) {
+        const RuntimeGuidance guidance = [this](const QString &engine) {
+            return EngineRuntimeGuidance(engine);
+        };
+        const QString code = event.value(QStringLiteral("code")).toString();
+        for (const NoticeRenderer &renderer : noticeRenderers())
+        {
+            if (code != QLatin1String(renderer.code)) continue;
+            for (const QString &message : renderer.render(event, guidance))
+                emit Send_TextBrowser_NewMessage(message);
+            return true;
+        }
+        return false;
+    };
+    auto claimRow = [&](int phase, int row, QJsonObject *claimed) {
+        // 1 = run this worker, 0 = nothing to run, -1 = driver failure
         while (true)
         {
             const QJsonObject response = queueDriverRequest(backendClient, {
                 {QStringLiteral("action"), QStringLiteral("run")},
                 {QStringLiteral("phase"), phase},
                 {QStringLiteral("row"), row},
-                {QStringLiteral("exclusive"), exclusive},
                 {QStringLiteral("stop"), waifu2x_STOP.load()}
-            });
+            }, 3605000);
             const QJsonObject data = response.value(QStringLiteral("data")).toObject();
             if (!response.value(QStringLiteral("ok")).toBool())
             {
@@ -332,264 +494,41 @@ int MainWindow::Waifu2xMainThread()
                     + data.value(QStringLiteral("message")).toString());
                 return -1;
             }
-            if (data.value(QStringLiteral("ready")).toBool()) return 1;
+            if (data.value(QStringLiteral("ready")).toBool())
+            {
+                if (!data.value(QStringLiteral("work")).toBool()) return 0;
+                *claimed = data;
+                return 1;
+            }
             if (data.value(QStringLiteral("stopped")).toBool()) return 0;
             Delay_msec_sleep(250);
         }
     };
-    auto autoSkip = [&](QStandardItemModel *model, int row, bool video, bool *skip) {
-        *skip = false;
-        if (!ui->checkBox_AutoSkip_CustomRes->isChecked()
-            || (video && ui->checkBox_FrameInterpolationOnly_Video->isChecked()))
-            return true;
-        const QString path = model->index(row, 2).data().toString();
-        const auto resolution = CustRes_lookup(path);
-        if (resolution.status == ResolutionLookup::Status::Error) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
-            return false;
-        }
-        if (resolution.status == ResolutionLookup::Status::Absent) return true;
-        const QMap<QString, QString> target = resolution.record;
-        QMap<QString, int> source;
-        if (video)
-            source = video_get_Resolution(path);
-        else {
-            const auto dimensions = Image_Gif_Read_Resolution(path);
-            if (!dimensions) return false;
-            source = *dimensions;
-        }
-        if (source.value(QStringLiteral("width")) <= 0 || source.value(QStringLiteral("height")) <= 0)
+    auto dispatchRow = [&](int phase, int row, const QJsonObject &claimed) {
+        const QString worker = claimed.value(QStringLiteral("worker")).toString();
+        for (const ImageWorkerEntry &entry : imageWorkerTable)
         {
-            emit Send_TextBrowser_NewMessage(tr("Unable to read source dimensions: ") + path);
-            return false;
-        }
-        const QJsonObject response = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("queue_progress")},
-            {QStringLiteral("id"), QStringLiteral("auto-skip")},
-            {QStringLiteral("action"), QStringLiteral("auto_skip")},
-            {QStringLiteral("source_width"), source.value(QStringLiteral("width"))},
-            {QStringLiteral("source_height"), source.value(QStringLiteral("height"))},
-            {QStringLiteral("target_width"), target.value(QStringLiteral("width")).toInt()},
-            {QStringLiteral("target_height"), target.value(QStringLiteral("height")).toInt()}
-        }, 3000);
-        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-        if (!response.value(QStringLiteral("ok")).toBool()
-            || !data.value(QStringLiteral("skip")).isBool())
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to evaluate file queue: ")
-                + data.value(QStringLiteral("message")).toString());
-            return false;
-        }
-        *skip = data.value(QStringLiteral("skip")).toBool();
-        return true;
-    };
-    auto prepareImage = [&](int row) {
-        bool skipImage = false;
-        if (!autoSkip(Table_model_image, row, false, &skipImage))
-            return false;
-        if (skipImage)
-        {
-            reportRow(0, row, QStringLiteral("skipped"));
+            if (worker != QLatin1String(entry.worker)) continue;
+            // The engine finishes this job and releases its slot.
+            mutex_ThreadNumRunning.lock();
+            ++ThreadNumRunning;
+            mutex_ThreadNumRunning.unlock();
+            const auto step = entry.run;
+            imageFutures.append(QtConcurrent::run([this, step, row, reportRow] {
+                (this->*step)(row, false);
+                reportRow(0, row, QStringLiteral("finished"));
+            }));
             return true;
         }
-        //=========== 判断是不是apng ==========
-        const auto animated = APNG_isAnimatedPNG(row);
-        if (!animated)
+        const int engine = claimed.value(QStringLiteral("engine")).toInt(-1);
+        for (const ExclusiveWorkerEntry &entry : exclusiveWorkerTable)
         {
-            reportRow(0, row, QStringLiteral("failed"));
+            if (worker != QLatin1String(entry.worker)) continue;
+            entry.run(row, engine);
+            reportRow(phase, row, QStringLiteral("finished"));
             return true;
         }
-        if(*animated)
-        {
-            const int animationEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
-            const QJsonObject animationSettings = GifEngineSettings::read(ui,
-                animationEngineIndex,
-                EngineIdentity::resolve(backendClient, QStringLiteral("gif"),
-                                        animationEngineIndex));
-            const QString animationEngine = animationSettings.value("engine").toString();
-            const QString animationModel = animationSettings.value("model").toString();
-            if (animationEngine.isEmpty() || !backendClient->hasCapability(QStringLiteral("process_apng"))
-                || !backendClient->runtimeAvailable(animationEngine)
-                || (animationEngine != "realcugan-ncnn-vulkan" && animationEngine != "waifu2x-converter"
-                    && animationEngine != "anime4k" && animationEngine != "waifu2x-caffe" && animationEngine != "srmd-cuda"
-                    && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(animationModel))))
-            {
-                emit Send_TextBrowser_NewMessage(tr("The selected APNG backend, runtime or model is unavailable: %1 / %2")
-                    .arg(animationEngine, animationModel));
-                if (!backendClient->runtimeAvailable(animationEngine)) {
-                    const QString guidance = EngineRuntimeGuidance(animationEngine);
-                    if (!guidance.isEmpty()) emit Send_TextBrowser_NewMessage(guidance);
-                }
-                reportRow(0, row, QStringLiteral("failed"));
-                return true;
-            }
-            const int claim = claimRow(0, row, true);
-            if (claim < 0) return false;
-            if (claim == 0) return true;
-            APNG_Main(row,true);
-            reportRow(0, row, QStringLiteral("finished"));
-            return true;
-        }
-        //=========
-        const int ImageEngine = ui->comboBox_Engine_Image->currentIndex();
-        using ImageWorker = int (MainWindow::*)(int, bool);
-        const ImageWorker workers[] = {
-            &MainWindow::Waifu2x_NCNN_Vulkan_Image, &MainWindow::Waifu2x_Converter_Image,
-            &MainWindow::SRMD_NCNN_Vulkan_Image, &MainWindow::Anime4k_Image,
-            &MainWindow::Waifu2x_Caffe_Image, &MainWindow::Realsr_NCNN_Vulkan_Image,
-            &MainWindow::SRMD_CUDA_Image, &MainWindow::RealESRGAN_NCNN_Vulkan_Image,
-            &MainWindow::RealCUGAN_NCNN_Vulkan_Image
-        };
-        if (ImageEngine < 0 || ImageEngine >= int(sizeof(workers) / sizeof(workers[0])))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unknown image engine."));
-            return false;
-        }
-        const int claim = claimRow(0, row, false);
-        if (claim < 0) return false;
-        if (claim == 0) return true;
-        // The engine finishes this job and releases its slot.
-        mutex_ThreadNumRunning.lock();
-        ++ThreadNumRunning;
-        mutex_ThreadNumRunning.unlock();
-        const ImageWorker worker = workers[ImageEngine];
-        imageWorkers.append(QtConcurrent::run([this, worker, row, reportRow] {
-            (this->*worker)(row, false);
-            reportRow(0, row, QStringLiteral("finished"));
-        }));
-        return true;
-    };
-    auto prepareGif = [&](int row) {
-        bool skipGif = false;
-        if (!autoSkip(Table_model_gif, row, false, &skipGif))
-            return false;
-        if(skipGif)
-        {
-            reportRow(1, row, QStringLiteral("skipped"));
-            return true;
-        }
-        //======================= 判断是不是apng =====================
-        const QString sourceFileFullPath = Table_model_gif->item(row, 2)->text();
-        if (QFileInfo(sourceFileFullPath).suffix().toLower() == "apng")
-        {
-            const int animationEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
-            const QJsonObject animationSettings = GifEngineSettings::read(ui,
-                animationEngineIndex,
-                EngineIdentity::resolve(backendClient, QStringLiteral("gif"),
-                                        animationEngineIndex));
-            const QString animationEngine = animationSettings.value("engine").toString();
-            const QString animationModel = animationSettings.value("model").toString();
-            if (animationEngine.isEmpty() || !backendClient->hasCapability(QStringLiteral("process_apng"))
-                || !backendClient->runtimeAvailable(animationEngine)
-                || (animationEngine != "realcugan-ncnn-vulkan" && animationEngine != "waifu2x-converter"
-                    && animationEngine != "anime4k" && animationEngine != "waifu2x-caffe" && animationEngine != "srmd-cuda"
-                    && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(animationModel))))
-            {
-                emit Send_TextBrowser_NewMessage(tr("The selected APNG backend, runtime or model is unavailable: %1 / %2")
-                    .arg(animationEngine, animationModel));
-                if (!backendClient->runtimeAvailable(animationEngine)) {
-                    const QString guidance = EngineRuntimeGuidance(animationEngine);
-                    if (!guidance.isEmpty()) emit Send_TextBrowser_NewMessage(guidance);
-                }
-                reportRow(1, row, QStringLiteral("failed"));
-                return true;
-            }
-            const int claim = claimRow(1, row, true);
-            if (claim < 0) return false;
-            if (claim == 0) return true;
-            APNG_Main(row,false);
-            reportRow(1, row, QStringLiteral("finished"));
-            return true;
-        }
-        //=============== 判断是否需要加入自定义分辨率列表中 ============
-        bool isNeedRemoveFromCustResList = false;
-        const int claim = claimRow(1, row, true);
-        if (claim <= 0)
-        {
-            if (isNeedRemoveFromCustResList) Gif_RemoveFromCustResList(row);
-            return claim == 0;
-        }
-        //=========
-        //是GIF
-        RealCUGAN_NCNN_Vulkan_GIF(row);
-        //========
-        const bool temporaryRemoved = !isNeedRemoveFromCustResList || Gif_RemoveFromCustResList(row);
-        if (!temporaryRemoved)
-        {
-            reportRow(1, row, QStringLiteral("cleanup_failed"));
-            return true;
-        }
-        reportRow(1, row, QStringLiteral("finished"));
-        return true;
-    };
-    auto prepareVideo = [&](int row) {
-        bool skipVideo = false;
-        if (!autoSkip(Table_model_video, row, true, &skipVideo))
-            return false;
-        if (skipVideo)
-        {
-            reportRow(2, row, QStringLiteral("skipped"));
-            return true;
-        }
-        const double ScaleRatio_video = ui->doubleSpinBox_ScaleRatio_video->value();
-        const bool isDoubleVideoScaleRatio = (ScaleRatio_video != (int)ScaleRatio_video);
-        //=======
-        const int VideoEngine = ui->checkBox_FrameInterpolationOnly_Video->isChecked()==true
-            ? 99 : ui->comboBox_Engine_Video->currentIndex();
-        //=======
-        const bool waifuSrmdVideo = VideoEngine == 0 || VideoEngine == 1 || VideoEngine == 2 || VideoEngine == 3 || VideoEngine == 4 || VideoEngine == 6;
-        const bool realVideo = VideoEngine == 5 || VideoEngine == 7 || VideoEngine == 8;
-        if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
-        {
-            emit Send_TextBrowser_NewMessage(tr("The selected Linux video engine is unavailable."));
-            reportRow(2, row, QStringLiteral("failed"));
-            return true;
-        }
-        //=============== 判断是否需要加入自定义分辨率列表中 ============
-        bool isNeedRemoveFromCustResList = false;
-        if(isDoubleVideoScaleRatio
-            && VideoEngine != 99 && !waifuSrmdVideo && !realVideo
-            )
-        {
-            const auto prepared = video_DoubleScaleRatioPrep(row);
-            if (!prepared)
-            {
-                reportRow(2, row, QStringLiteral("failed"));
-                return true;
-            }
-            isNeedRemoveFromCustResList = *prepared;
-        }
-        //============= 获取时长, 判断是否需要分段处理 =================
-        const int claim = claimRow(2, row, true);
-        if (claim <= 0)
-        {
-            if (isNeedRemoveFromCustResList) video_RemoveFromCustResList(row);
-            return claim == 0;
-        }
-        if (VideoEngine == 99)
-        {
-            Video_Interpolation(row);
-        }
-        else if (waifuSrmdVideo)
-        {
-            if (ui->checkBox_ProcessVideoBySegment->isChecked())
-                Video_WaifuSrmd_Segmented(row, VideoEngine);
-            else
-                Video_WaifuSrmd_Whole(row, VideoEngine);
-        }
-        else if (realVideo)
-        {
-            Video_RealNCNN(row);
-        }
-        //=======
-        const bool temporaryRemoved = !isNeedRemoveFromCustResList || video_RemoveFromCustResList(row);
-        if (!temporaryRemoved)
-        {
-            reportRow(2, row, QStringLiteral("cleanup_failed"));
-            return true;
-        }
-        reportRow(2, row, QStringLiteral("finished"));
-        return true;
+        return false;
     };
     while (true)
     {
@@ -627,14 +566,30 @@ int MainWindow::Waifu2xMainThread()
             {
                 if (event.value(QStringLiteral("phase")).toInt() >= 1) isForceRetryEnabled = false;
             }
+            else if (kind == QStringLiteral("notice"))
+            {
+                if (!applyNotice(event))
+                {
+                    emit Send_TextBrowser_NewMessage(tr("File queue returned an invalid response."));
+                    abortQueue();
+                    return 0;
+                }
+            }
             else if (kind == QStringLiteral("dispatch"))
             {
                 const int phase = event.value(QStringLiteral("phase")).toInt();
                 const int row = event.value(QStringLiteral("row")).toInt();
-                const bool prepared = phase == 0 ? prepareImage(row)
-                    : phase == 1 ? prepareGif(row) : prepareVideo(row);
-                if (!prepared)
+                QJsonObject claimed;
+                const int claim = claimRow(phase, row, &claimed);
+                if (claim < 0)
                 {
+                    driverFailure->store(true);
+                    continue;
+                }
+                if (claim == 0) continue;
+                if (!dispatchRow(phase, row, claimed))
+                {
+                    emit Send_TextBrowser_NewMessage(tr("File queue returned an invalid response."));
                     abortQueue();
                     return 0;
                 }

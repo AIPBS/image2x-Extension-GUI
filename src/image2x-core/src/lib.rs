@@ -22,7 +22,7 @@ pub use ipc::protocol;
 pub use runtime::{manifest, paths as runtime_paths, process};
 pub use state::{
     finish::{action as finish_action, gate as finish_gate, guard as finish_guard},
-    queue::{progress as queue_progress, slots as queue_slots},
+    queue::{prepare::Preparation, progress as queue_progress, slots as queue_slots},
     queue_driver, resolution as resolution_state,
     settings::policy as settings_policy,
 };
@@ -471,10 +471,12 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "queue_slots", data),
             Err(message) => Response::error(id, message),
         },
-        Request::QueueDriver { id, operation } => match queue_driver::execute(operation) {
-            Ok(data) => Response::ok(id, "queue_driver", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::QueueDriver { id, operation } => {
+            match queue_driver::execute(operation, application_directory) {
+                Ok(data) => Response::ok(id, "queue_driver", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::QueueProgress { id, operation } => match queue_progress::execute(operation) {
             Ok(data) => Response::ok(id, "queue_progress", data),
             Err(message) => Response::error(id, message),

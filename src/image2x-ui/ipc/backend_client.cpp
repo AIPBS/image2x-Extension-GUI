@@ -770,6 +770,12 @@ bool BackendClient::hasCapability(const QString &capability) const
     return capabilities.contains(capability);
 }
 
+QStringList BackendClient::capabilityList() const
+{
+    QMutexLocker locker(&runtimeMutex);
+    return capabilities.values();
+}
+
 void BackendClient::requestPromotion(bool firstStart)
 {
     pendingPromotions.enqueue(firstStart);

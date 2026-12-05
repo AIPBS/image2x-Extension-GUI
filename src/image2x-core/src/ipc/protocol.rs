@@ -291,6 +291,21 @@ pub enum Request {
         #[serde(default)]
         engine: Option<String>,
     },
+    RuntimePreflight {
+        id: String,
+        #[serde(flatten)]
+        preflight: crate::runtime::preflight::PreflightRequest,
+    },
+    RuntimeGuidance {
+        id: String,
+        engine: String,
+        #[serde(default)]
+        snapshot_ready: bool,
+    },
+    ImageForceRetry {
+        id: String,
+        engine_index: i64,
+    },
     CurrentProgress {
         id: String,
         #[serde(flatten)]

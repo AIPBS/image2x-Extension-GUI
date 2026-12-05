@@ -60,7 +60,7 @@ pub(crate) fn start(line: &str, observer: Observer) -> io::Result<Option<Watch>>
         return Ok(None);
     }
     let legacy = match value["operation"].as_str() {
-        Some("transaction_countdown" | "transaction_complete") => false,
+        Some("transaction_countdown" | "transaction_complete" | "transaction_advance") => false,
         Some("countdown" | "execute") => true,
         _ => return Ok(None),
     };

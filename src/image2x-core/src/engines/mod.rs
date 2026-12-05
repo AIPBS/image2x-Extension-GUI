@@ -7,5 +7,6 @@
 
 //! Per-engine still-image jobs and frame engine workflows.
 
+pub(crate) mod force_retry;
 pub(crate) mod frame;
 pub(crate) mod still;

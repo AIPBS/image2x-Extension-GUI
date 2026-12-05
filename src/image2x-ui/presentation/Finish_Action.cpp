@@ -56,52 +56,31 @@ int MainWindow::SystemShutDown_Countdown(int action)
         if (CancelFinishAction(requestId)) clearPending();
         return 1;
     }
-    // The backend retains the cancellation token across countdown and snapshot handoff.
+    // The core owns the countdown, the snapshot decision and the power action.
     const QJsonObject response = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("finish_action")},
         {QStringLiteral("id"), requestId},
-        {QStringLiteral("operation"), QStringLiteral("transaction_countdown")},
+        {QStringLiteral("operation"), QStringLiteral("transaction_advance")},
         {QStringLiteral("job_id"), requestId},
         {QStringLiteral("action"), action}
-    }, 100000, &finishStopRequested);
+    }, 160000, &finishStopRequested);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     if (finishStopRequested || !response.value(QStringLiteral("ok")).toBool()
         || response.value(QStringLiteral("event")).toString() != QStringLiteral("finish_action")
-        || !data.value(QStringLiteral("snapshot_required")).isBool()
-        || data.value(QStringLiteral("snapshot_required")).toBool() != (action == 1 || action == 4)
-        || !data.value(QStringLiteral("commit_token")).isString()
-        || data.value(QStringLiteral("commit_token")).toString().isEmpty())
+        || !data.value(QStringLiteral("snapshot_required")).isBool())
     {
         if (!finishStopRequested)
-            emit Send_TextBrowser_NewMessage(tr("Unable to schedule finish action: ")
-                + data.value(QStringLiteral("message")).toString());
+        {
+            const QString message = data.value(QStringLiteral("message")).toString();
+            if (!message.isEmpty())
+                emit Send_TextBrowser_NewMessage(message);
+        }
         if (CancelFinishAction(requestId)) clearPending();
         return 1;
     }
-    const QString commitToken = data.value(QStringLiteral("commit_token")).toString();
     if (data.value(QStringLiteral("snapshot_required")).toBool()) {
-        emit Send_SystemShutDown(action, commitToken);
+        emit Send_SystemShutDown(action, data.value(QStringLiteral("commit_token")).toString());
     } else {
-        if (finishStopRequested) {
-            if (CancelFinishAction(requestId)) clearPending();
-            return 1;
-        }
-        const QJsonObject completed = backendClient->runRequestBlocking({
-            {QStringLiteral("type"), QStringLiteral("finish_action")},
-            {QStringLiteral("id"), requestId},
-            {QStringLiteral("operation"), QStringLiteral("transaction_complete")},
-            {QStringLiteral("job_id"), requestId},
-            {QStringLiteral("commit_token"), commitToken},
-            {QStringLiteral("queue"), QJsonValue(QJsonValue::Null)}
-        }, 60000, &finishStopRequested);
-        if (!completed.value(QStringLiteral("ok")).toBool()
-            || completed.value(QStringLiteral("event")).toString() != QStringLiteral("finish_action")) {
-            if (!finishStopRequested)
-                emit Send_TextBrowser_NewMessage(tr("Unable to perform finish action: ")
-                    + completed.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-            if (CancelFinishAction(requestId)) clearPending();
-            return 1;
-        }
         clearPending();
     }
     return 0;

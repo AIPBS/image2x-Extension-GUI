@@ -176,6 +176,32 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "engine_identity", data),
             Err(message) => Response::error(id, message),
         },
+        Request::RuntimePreflight { id, preflight } => Response::ok(
+            id,
+            "runtime_preflight",
+            runtime::preflight::run(application_directory, preflight),
+        ),
+        Request::RuntimeGuidance {
+            id,
+            engine,
+            snapshot_ready,
+        } => Response::ok(
+            id,
+            "runtime_guidance",
+            serde_json::json!({
+                "guidance": runtime::preflight::guidance(application_directory, &engine, snapshot_ready)
+            }),
+        ),
+        Request::ImageForceRetry { id, engine_index } => {
+            match engines::force_retry::image(engine_index) {
+                Ok((family, jobs)) => Response::ok(
+                    id,
+                    "image_force_retry",
+                    serde_json::json!({"family": family, "jobs": jobs}),
+                ),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::DownloadFile {
             id,
             url,
@@ -266,6 +292,9 @@ pub fn handle_line_with_disconnect(
                 capabilities.push(serde_json::json!("interpolation_runtime"));
                 capabilities.push(serde_json::json!("detect_engine_gpus"));
                 capabilities.push(serde_json::json!("engine_identity"));
+                capabilities.push(serde_json::json!("runtime_preflight"));
+                capabilities.push(serde_json::json!("runtime_guidance"));
+                capabilities.push(serde_json::json!("image_force_retry"));
             }
             hello
         }),

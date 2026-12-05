@@ -52,6 +52,10 @@ pub enum DriverRequest {
         #[serde(default)]
         stop: bool,
     },
+    Watch {
+        confirmed: bool,
+        running: i64,
+    },
     Reset,
 }
 
@@ -585,6 +589,9 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
             outcome,
             stop,
         } => report(phase, row, outcome, stop),
+        DriverRequest::Watch { confirmed, running } => {
+            Ok(json!({"stopped": confirmed || running == 0}))
+        }
         DriverRequest::Reset => reset(),
     }
 }
@@ -694,6 +701,20 @@ mod tests {
 
     fn reset() {
         execute(DriverRequest::Reset, &work_directory()).expect("queue reset");
+    }
+
+    #[test]
+    fn stop_watch_waits_for_confirmation_or_zero_workers() {
+        let stopped = |confirmed, running| {
+            execute(DriverRequest::Watch { confirmed, running })
+                .expect("stop watch")
+                .get("stopped")
+                .and_then(Value::as_bool)
+                .expect("stopped flag")
+        };
+        assert!(stopped(true, 3));
+        assert!(stopped(false, 0));
+        assert!(!stopped(false, 2));
     }
 
     #[test]

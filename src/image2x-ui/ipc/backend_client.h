@@ -77,6 +77,7 @@ public:
     QJsonObject componentInventory() const;
     bool runtimeSnapshotReady() const;
     bool hasCapability(const QString &capability) const;
+    QStringList capabilityList() const;
     void requestPromotion(bool firstStart);
     void queueUiProgress(QJsonObject request);
     void requestUiEstimate(quint64 elapsed);

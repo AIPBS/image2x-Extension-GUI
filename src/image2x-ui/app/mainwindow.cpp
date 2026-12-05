@@ -584,7 +584,18 @@ void MainWindow::Wait_waifu2x_stop()
 {
     while(true)
     {
-        if(waifu2x_STOP_confirm||ThreadNumRunning==0)
+        const QJsonObject response = backendClient->runRequestBlocking({
+            {QStringLiteral("type"), QStringLiteral("queue_driver")},
+            {QStringLiteral("id"), QStringLiteral("stop-watch")},
+            {QStringLiteral("action"), QStringLiteral("watch")},
+            {QStringLiteral("confirmed"), waifu2x_STOP_confirm.load()},
+            {QStringLiteral("running"), ThreadNumRunning.load()}
+        }, 3000);
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (response.value(QStringLiteral("ok")).toBool()
+            && response.value(QStringLiteral("event")).toString() == QStringLiteral("queue_driver")
+            && data.value(QStringLiteral("stopped")).isBool()
+            && data.value(QStringLiteral("stopped")).toBool())
         {
             waifu2x_STOP_confirm = false;
             Waifu2xMain.waitForFinished();
@@ -1625,87 +1636,53 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     ui->pushButton_ForceRetry->setEnabled(0);
     //========
     ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
-    if (ui->comboBox_Engine_Image->currentIndex() == 2
-        || ui->comboBox_Engine_Image->currentIndex() == 4
-        || ui->comboBox_Engine_Image->currentIndex() == 6) {
-        const QString requestId = QStringLiteral("srmd-retry-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const QJsonObject result = backendClient->runRequestBlocking({
-            {"type", "srmd_force_retry"}, {"id", requestId}}, 3000);
-        ui->pushButton_ForceRetry->setEnabled(1);
-        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
-            || result.value("event").toString() != QStringLiteral("srmd_force_retry")
-            || !result.value("data").toObject().value("jobs").isDouble()) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the SRMD force retry: ")
-                + result.value("data").toObject().value("message").toString());
+    const QString requestId = QStringLiteral("image-retry-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject result = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("image_force_retry")},
+        {QStringLiteral("id"), requestId},
+        {QStringLiteral("engine_index"), ui->comboBox_Engine_Image->currentIndex()}
+    }, 3000);
+    const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+    const QString family = data.value(QStringLiteral("family")).toString();
+    const bool confirmed = result.value(QStringLiteral("id")).toString() == requestId
+        && result.value(QStringLiteral("ok")).toBool()
+        && result.value(QStringLiteral("event")).toString() == QStringLiteral("image_force_retry")
+        && data.value(QStringLiteral("jobs")).isDouble()
+        && !family.isEmpty();
+    if (family == QStringLiteral("deferred"))
+    {
+        if (!confirmed)
+        {
+            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the force retry: ")
+                + data.value(QStringLiteral("message")).toString());
             return;
         }
-        emit Send_TextBrowser_NewMessage(tr("Force retry."));
-        return;
+        QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);
     }
-    if (ui->comboBox_Engine_Image->currentIndex() == 0) {
-        const QString requestId = QStringLiteral("waifu-retry-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const QJsonObject result = backendClient->runRequestBlocking({
-            {"type", "waifu_force_retry"}, {"id", requestId}}, 3000);
+    else
+    {
         ui->pushButton_ForceRetry->setEnabled(1);
-        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
-            || result.value("event").toString() != QStringLiteral("waifu_force_retry")
-            || !result.value("data").toObject().value("jobs").isDouble()) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the Waifu force retry: ")
-                + result.value("data").toObject().value("message").toString());
+        if (!confirmed)
+        {
+            QString prefix = tr("Unable to confirm the force retry: ");
+            if (family == QStringLiteral("srmd"))
+                prefix = tr("Unable to confirm the SRMD force retry: ");
+            else if (family == QStringLiteral("waifu"))
+                prefix = tr("Unable to confirm the Waifu force retry: ");
+            else if (family == QStringLiteral("real"))
+                prefix = tr("Unable to confirm the image force retry: ");
+            else if (family == QStringLiteral("realesrgan"))
+                prefix = tr("Unable to confirm the Real-ESRGAN force retry: ");
+            emit Send_TextBrowser_NewMessage(prefix
+                + data.value(QStringLiteral("message")).toString());
             return;
         }
-        emit Send_TextBrowser_NewMessage(tr("Force retry."));
-        return;
+        if (family == QStringLiteral("client"))
+            backendClient->forceRetryAnime4k();
     }
-    if (ui->comboBox_Engine_Image->currentIndex() == 5
-        || ui->comboBox_Engine_Image->currentIndex() == 8) {
-        const QString engine = ui->comboBox_Engine_Image->currentIndex() == 5
-            ? QStringLiteral("realsr-ncnn-vulkan") : QStringLiteral("realcugan-ncnn-vulkan");
-        const QString requestId = QStringLiteral("real-retry-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const QJsonObject result = backendClient->runRequestBlocking({
-            {"type", "real_image_force_retry"}, {"id", requestId}, {"engine", engine}}, 3000);
-        ui->pushButton_ForceRetry->setEnabled(1);
-        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
-            || result.value("event").toString() != QStringLiteral("real_image_force_retry")
-            || !result.value("data").toObject().value("jobs").isDouble()) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the image force retry: ")
-                + result.value("data").toObject().value("message").toString());
-            return;
-        }
-        emit Send_TextBrowser_NewMessage(tr("Force retry."));
-        return;
-    }
-    if (ui->comboBox_Engine_Image->currentIndex() == 7) {
-        const QString requestId = QStringLiteral("realesrgan-retry-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const QJsonObject result = backendClient->runRequestBlocking({
-            {"type", "realesrgan_force_retry"}, {"id", requestId}}, 3000);
-        ui->pushButton_ForceRetry->setEnabled(1);
-        if (result.value("id").toString() != requestId || !result.value("ok").toBool()
-            || result.value("event").toString() != QStringLiteral("realesrgan_force_retry")
-            || !result.value("data").toObject().value("jobs").isDouble()) {
-            emit Send_TextBrowser_NewMessage(tr("Unable to confirm the Real-ESRGAN force retry: ")
-                + result.value("data").toObject().value("message").toString());
-            return;
-        }
-        emit Send_TextBrowser_NewMessage(tr("Force retry."));
-        return;
-    }
-    if (ui->comboBox_Engine_Image->currentIndex() == 1 || ui->comboBox_Engine_Image->currentIndex() == 3) {
-        backendClient->forceRetryAnime4k();
-        ui->pushButton_ForceRetry->setEnabled(1);
-        emit Send_TextBrowser_NewMessage(tr("Force retry."));
-        return;
-    }
-    QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);
-    //========
     emit Send_TextBrowser_NewMessage(tr("Force retry."));
-    return;
 }
-//激活强制重试按钮
 void MainWindow::SetEnable_pushButton_ForceRetry_self()
 {
     ui->pushButton_ForceRetry->setEnabled(1);
@@ -1961,36 +1938,31 @@ QString MainWindow::SrmdCudaRuntimeGuidance() const
         ? backendClient->runtimeDirectory(QStringLiteral("srmd-cuda")) : QString();
     if (directory.isEmpty())
         return tr("SRMD-CUDA runtime discovery is unavailable. Refresh engine availability and try again.");
-    const QDir root(directory);
-    return tr("Place your independently obtained Linux executable at:\n%1\n\n"
-              "Place the model files in:\n%2\n\n"
-              "Use sr_x2.acc, sr_x3.acc or sr_x4.acc for denoising, and "
-              "srnf_x2.acc, srnf_x3.acc or srnf_x4.acc when denoising is disabled, "
-              "as needed for the selected scale. Make the executable executable. "
-              "Compatible CUDA, cuDNN and any shared libraries used by your executable are required. "
-              "Then select Refresh engine availability and choose [BETA] srmd-cuda.")
-        .arg(root.filePath(QStringLiteral("sr-cuda")), root.filePath(QStringLiteral("model")));
+    return EngineRuntimeGuidance(QStringLiteral("srmd-cuda"));
 }
 
 QString MainWindow::EngineRuntimeGuidance(const QString &engine) const
 {
-    if (engine == "srmd-cuda") return SrmdCudaRuntimeGuidance();
-    if (engine == "waifu2x-caffe")
-        return tr("Use Install optional Caffe runtime on the Compatibility tab. Compatible CUDA and cuDNN libraries are required; a source build also needs the Caffe build dependencies.");
-    if (engine == "anime4k" || engine == "waifu2x-converter")
-        return tr("Use Install or update distributable components on the Compatibility tab.");
-    return {};
+    if (!backendClient) return {};
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("runtime_guidance")},
+        {QStringLiteral("id"), QStringLiteral("runtime-guidance")},
+        {QStringLiteral("engine"), engine},
+        {QStringLiteral("snapshot_ready"), backendClient->runtimeSnapshotReady()}
+    }, 30000);
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_guidance"))
+        return {};
+    return response.value(QStringLiteral("data")).toObject()
+        .value(QStringLiteral("guidance")).toString();
 }
 
 bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
-    const int gifEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
-    const QJsonObject gifSettings = GifEngineSettings::read(ui, gifEngineIndex,
-        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), gifEngineIndex));
-    bool unsupportedGif = false;
     bool scheduledGif = false;
     bool hasGif = false;
     bool hasApng = false;
+    bool unsupportedGif = false;
     for (int row = 0; row < Table_model_gif->rowCount(); ++row)
     {
         if (validateVideo && !queuePhases[1].at(row).toObject().value(QStringLiteral("run")).toBool())
@@ -2005,307 +1977,112 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         else
             unsupportedGif = true;
     }
-    unsupportedGif = unsupportedGif || (scheduledGif && gifSettings.isEmpty());
-    if (unsupportedGif)
-    {
-        const QString message = tr("The selected animation engine is unavailable on Linux.");
-        emit Send_TextBrowser_NewMessage(message);
-        QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
-        return false;
-    }
+    const int gifEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
+    const QJsonObject gifSettings = GifEngineSettings::read(ui, gifEngineIndex,
+        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), gifEngineIndex));
 
-    if (!backendClient->hasRuntimeRecords())
-    {
-        const QString message = tr(
-            "The Rust runtime discovery service is not ready. Wait for runtime discovery to finish and try again.");
-        emit Send_TextBrowser_NewMessage(message);
-        QMessageBox::warning(this, tr("Runtime discovery unavailable"), message);
-        return false;
-    }
+    // Every selector whose value feeds a model record name travels as a raw fact.
+    const auto selection = [this](int engineIndex) {
+        return QJsonObject{
+            {QStringLiteral("engine_index"), engineIndex},
+            {QStringLiteral("waifu2x_variant"), ui->comboBox_model_vulkan->currentIndex()},
+            {QStringLiteral("waifu2x_style"), ui->comboBox_ImageStyle->currentIndex()},
+            {QStringLiteral("realsr_model"), ui->comboBox_Model_RealsrNCNNVulkan->currentIndex()},
+            {QStringLiteral("realesrgan_style"), ui->comboBox_ImageStyle_RealESRGAN->currentIndex()},
+            {QStringLiteral("realesrgan_2d"), ui->comboBox_Model_2D_RealESRGAN->currentIndex()},
+            {QStringLiteral("realesrgan_3d"), ui->comboBox_Model_3D_RealESRGAN->currentIndex()},
+            {QStringLiteral("realesrgan_2d_text"), ui->comboBox_Model_2D_RealESRGAN->currentText()},
+            {QStringLiteral("realesrgan_3d_text"), ui->comboBox_Model_3D_RealESRGAN->currentText()},
+            {QStringLiteral("realcugan_variant"), ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
+            {QStringLiteral("realcugan_variant_text"), ui->comboBox_ModelVariant_RealCUGAN->currentText()},
+            {QStringLiteral("realcugan_scale"), qRound(ui->doubleSpinBox_ScaleRatio_image->value())},
+            {QStringLiteral("realcugan_denoise"), ui->comboBox_Denoise_RealCUGAN->currentText()}
+        };
+    };
+    const QJsonObject interpolation = Video_InterpolationSettings();
 
-    if (scheduledGif)
-    {
-        const QString engine = gifSettings.value("engine").toString();
-        const QString model = gifSettings.value("model").toString();
-        if ((hasGif && !backendClient->hasCapability(QStringLiteral("process_gif")))
-            || (hasApng && !backendClient->hasCapability(QStringLiteral("process_apng")))
-            || !backendClient->runtimeAvailable(engine)
-            || (engine != "realcugan-ncnn-vulkan" && engine != "waifu2x-converter" && engine != "anime4k" && engine != "waifu2x-caffe" && engine != "srmd-cuda"
-                && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(model))))
-        {
-            QString message = tr("The Rust animation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
-            if (!backendClient->runtimeAvailable(engine)) {
-                const QString guidance = EngineRuntimeGuidance(engine);
-                if (!guidance.isEmpty()) message += "\n\n" + guidance;
-            }
-            emit Send_TextBrowser_NewMessage(message);
-            QMessageBox::warning(this, tr("Linux runtime missing"), message);
-            return false;
-        }
-    }
-    if (validateVideo)
-    {
-        const bool interpolationOnly = ui->checkBox_FrameInterpolationOnly_Video->isChecked();
-        if (ui->groupBox_FrameInterpolation->isChecked() || interpolationOnly)
-        {
-            const QJsonObject settings = Video_InterpolationSettings();
-            const QString engine = settings.value("engine").toString();
-            const QString model = settings.value("model").toString();
-            const QString requestId = QStringLiteral("interpolation-runtime-preflight");
-            const QJsonObject runtime = backendClient->runRequestBlocking({
-                {"type", "interpolation_runtime"}, {"id", requestId},
-                {"engine", engine}, {"model", model}
-            }, 3000);
-            if (!backendClient->hasCapability("process_video_interpolation")
-                || runtime.value("id").toString() != requestId
-                || !runtime.value("ok").toBool()
-                || runtime.value("event").toString() != "interpolation_runtime")
-            {
-                QString message = tr("The Rust interpolation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
-                const QString diagnostic = runtime.value("data").toObject().value("message").toString();
-                if (!diagnostic.isEmpty()) message += "\n" + diagnostic;
-                emit Send_TextBrowser_NewMessage(message);
-                QMessageBox::warning(this, tr("Linux runtime missing"), message);
-                return false;
-            }
-        }
-        if (!interpolationOnly) {
-        const int selected = ui->comboBox_Engine_Video->currentIndex();
-        const QString engine =
-            EngineIdentity::resolve(backendClient, QStringLiteral("video"), selected).engine;
-        QString model;
-        switch (selected)
-        {
-        case 0:
-            model = ui->comboBox_model_vulkan->currentIndex() == 1
-                ? QStringLiteral("waifu2x-cunet")
-                : ui->comboBox_ImageStyle->currentIndex() == 0
-                    ? QStringLiteral("waifu2x-upconv-anime")
-                    : QStringLiteral("waifu2x-upconv-photo");
-            break;
-        case 1:
-            model = QStringLiteral("models_rgb");
-            break;
-        case 2:
-            model = QStringLiteral("anime4k");
-            break;
-        case 3:
-            model = QStringLiteral("srmd");
-            break;
-         case 4:
-             model = QStringLiteral("caffe");
-             break;
-         case 5:
-            model = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
-                ? QStringLiteral("realsr-df2k-jpeg") : QStringLiteral("realsr-df2k");
-             break;
-         case 6:
-             model = QStringLiteral("srmd-cuda");
-             break;
-        case 7:
-            model = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0
-                ? ui->comboBox_Model_2D_RealESRGAN->currentText()
-                : ui->comboBox_Model_3D_RealESRGAN->currentText();
-            break;
-        case 8:
-            if (ui->comboBox_ModelVariant_RealCUGAN->currentIndex() >= 0
-                && ui->comboBox_ModelVariant_RealCUGAN->currentIndex() <= 2)
-                model = ui->comboBox_ModelVariant_RealCUGAN->currentText();
-            break;
-        default:
-            break;
-        }
-        if (engine.isEmpty() || model.isEmpty())
-        {
-            const QString message = tr("The selected video engine or model is unavailable on Linux.");
-            emit Send_TextBrowser_NewMessage(message);
-            QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
-            return false;
-        }
-        const QString capability = selected == 0 || selected == 1 || selected == 2 || selected == 3 || selected == 4 || selected == 6
-            ? QStringLiteral("video_upscale") : QStringLiteral("process_video_real");
-        if (!backendClient->hasCapability(capability)
-            || !backendClient->runtimeAvailable(engine)
-            || (selected != 8 && selected != 1 && selected != 2 && selected != 4 && selected != 6 && (!backendClient->hasModelRecords()
-                                  || !backendClient->modelAvailable(model))))
-        {
-            QString message = tr("The Rust video backend, selected runtime or model is unavailable: %1 / %2")
-                .arg(engine, model);
-            if (!backendClient->runtimeAvailable(engine)) {
-                const QString guidance = EngineRuntimeGuidance(engine);
-                if (!guidance.isEmpty()) message += "\n\n" + guidance;
-            }
-            emit Send_TextBrowser_NewMessage(message);
-            QMessageBox::warning(this, tr("Linux runtime missing"), message);
-            return false;
-        }
-        }
-    }
+    QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("runtime_preflight")},
+        {QStringLiteral("id"), QStringLiteral("runtime-preflight")},
+        {QStringLiteral("capabilities"), QJsonArray::fromStringList(backendClient->capabilityList())},
+        {QStringLiteral("has_runtime_records"), backendClient->hasRuntimeRecords()},
+        {QStringLiteral("has_model_records"), backendClient->hasModelRecords()},
+        {QStringLiteral("snapshot_ready"), backendClient->runtimeSnapshotReady()},
+        {QStringLiteral("gif"), QJsonObject{
+            {QStringLiteral("scheduled"), scheduledGif},
+            {QStringLiteral("has_gif"), hasGif},
+            {QStringLiteral("has_apng"), hasApng},
+            {QStringLiteral("unsupported"), unsupportedGif},
+            {QStringLiteral("settings_resolved"), !gifSettings.isEmpty()},
+            {QStringLiteral("engine"), gifSettings.value(QStringLiteral("engine")).toString()},
+            {QStringLiteral("model"), gifSettings.value(QStringLiteral("model")).toString()}}},
+        {QStringLiteral("video"), QJsonObject{
+            {QStringLiteral("enabled"), validateVideo},
+            {QStringLiteral("interpolation_enabled"), ui->groupBox_FrameInterpolation->isChecked()},
+            {QStringLiteral("interpolation_only"), ui->checkBox_FrameInterpolationOnly_Video->isChecked()},
+            {QStringLiteral("interpolation_engine"), interpolation.value(QStringLiteral("engine")).toString()},
+            {QStringLiteral("interpolation_model"), interpolation.value(QStringLiteral("model")).toString()},
+            {QStringLiteral("selection"), selection(ui->comboBox_Engine_Video->currentIndex())}}}
+    };
+    const auto addImageFacts = [&request, &selection, this](bool hasStill) {
+        request.insert(QStringLiteral("image"), QJsonObject{
+            {QStringLiteral("has_still"), hasStill},
+            {QStringLiteral("selection"), selection(ui->comboBox_Engine_Image->currentIndex())}});
+    };
     if (Table_model_image->rowCount() == 0)
+        addImageFacts(false);
+
+    // The core returns the exact title and message to show for every failure.
+    const auto evaluate = [this](const QJsonObject &response, bool *imageRequired) {
+        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (!response.value(QStringLiteral("ok")).toBool()
+            || response.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_preflight")
+            || !data.value(QStringLiteral("allowed")).isBool())
+        {
+            QString message = data.value(QStringLiteral("message")).toString();
+            if (message.isEmpty())
+                message = tr("The runtime preflight could not be completed.");
+            emit Send_TextBrowser_NewMessage(message);
+            QMessageBox::warning(this, tr("Linux runtime missing"), message);
+            return false;
+        }
+        if (!data.value(QStringLiteral("allowed")).toBool())
+        {
+            const QString message = data.value(QStringLiteral("message")).toString();
+            emit Send_TextBrowser_NewMessage(message);
+            QMessageBox::warning(this, data.value(QStringLiteral("title")).toString(), message);
+            return false;
+        }
+        *imageRequired = data.value(QStringLiteral("image_required")).toBool();
+        return true;
+    };
+
+    bool imageRequired = false;
+    if (!evaluate(backendClient->runRequestBlocking(request, 30000), &imageRequired))
+        return false;
+    if (!imageRequired)
         return true;
 
     bool hasStillImage = false;
-    for (int row = 0; row < Table_model_image->rowCount(); ++row) {
+    for (int row = 0; row < Table_model_image->rowCount(); ++row)
+    {
         if (validateVideo && !queuePhases[0].at(row).toObject().value(QStringLiteral("run")).toBool())
             continue;
         const QStandardItem *item = Table_model_image->item(row, 2);
-        if (!item) {
+        if (!item)
+        {
             hasStillImage = true;
             break;
         }
         const auto animated = APNG_isAnimatedPNG(row);
-        if (!animated || !*animated) {
+        if (!animated || !*animated)
+        {
             hasStillImage = true;
             break;
         }
     }
-    if (!hasStillImage)
-        return true;
-
-    const int imageEngine = ui->comboBox_Engine_Image->currentIndex();
-    if (imageEngine == 1 || imageEngine == 3) {
-        const QString engine = imageEngine == 1
-            ? QStringLiteral("waifu2x-converter") : QStringLiteral("anime4k");
-        if (backendClient->hasCapability(QStringLiteral("anime4k_still"))
-            && backendClient->runtimeAvailable(engine))
-            return true;
-        QString message = tr("The selected Linux image runtime or backend is unavailable: %1").arg(engine);
-        if (!backendClient->runtimeAvailable(engine))
-            message += "\n\n" + EngineRuntimeGuidance(engine);
-        emit Send_TextBrowser_NewMessage(message);
-        QMessageBox::warning(this, tr("Linux runtime missing"), message);
-        return false;
-    }
-    RuntimeEngine runtimeEngine = RuntimeEngine::Waifu2xNcnnVulkan;
-    QString engineName;
-    QString backendEngineName;
-    QString modelRecordName;
-    switch (imageEngine)
-    {
-        case 0:
-            {
-                runtimeEngine = RuntimeEngine::Waifu2xNcnnVulkan;
-                backendEngineName = QStringLiteral("waifu2x-ncnn-vulkan");
-                if (ui->comboBox_model_vulkan->currentIndex() == 1)
-                {
-                    modelRecordName = QStringLiteral("waifu2x-cunet");
-                }
-                else if (ui->comboBox_ImageStyle->currentIndex() == 0)
-                {
-                    modelRecordName = QStringLiteral("waifu2x-upconv-anime");
-                }
-                else
-                {
-                    modelRecordName = QStringLiteral("waifu2x-upconv-photo");
-                }
-                break;
-            }
-        case 2:
-            runtimeEngine = RuntimeEngine::SrmdNcnnVulkan;
-            backendEngineName = QStringLiteral("srmd-ncnn-vulkan");
-            modelRecordName = QStringLiteral("srmd");
-            engineName = QStringLiteral("srmd-ncnn-vulkan");
-            break;
-        case 4:
-            backendEngineName = QStringLiteral("waifu2x-caffe");
-            engineName = backendEngineName;
-            break;
-        case 5:
-            runtimeEngine = RuntimeEngine::RealSrNcnnVulkan;
-            backendEngineName = QStringLiteral("realsr-ncnn-vulkan");
-            modelRecordName = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
-                ? QStringLiteral("realsr-df2k-jpeg")
-                : QStringLiteral("realsr-df2k");
-            engineName = QStringLiteral("realsr-ncnn-vulkan");
-            break;
-        case 6:
-            backendEngineName = QStringLiteral("srmd-cuda");
-            engineName = backendEngineName;
-            break;
-        case 7:
-            {
-                runtimeEngine = RuntimeEngine::RealESRGANNcnnVulkan;
-                backendEngineName = QStringLiteral("realesrgan-ncnn-vulkan");
-                engineName = QStringLiteral("realesrgan-ncnn-vulkan");
-                const QStringList animeModels = {
-                    QStringLiteral("realesr-animevideov3-x2"),
-                    QStringLiteral("realesr-animevideov3-x3"),
-                    QStringLiteral("realesr-animevideov3-x4"),
-                    QStringLiteral("realesrgan-x4plus-anime"),
-                    QStringLiteral("RealESRGANv2-animevideo-xsx2"),
-                    QStringLiteral("RealESRGANv2-animevideo-xsx4")};
-                const QStringList photoModels = {
-                    QStringLiteral("realesrgan-x4plus"),
-                    QStringLiteral("realesr-general-x4v3"),
-                    QStringLiteral("realesr-general-wdn-x4v3")};
-                const bool anime = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
-                const QStringList models = anime ? animeModels : photoModels;
-                const int modelIndex = anime
-                    ? ui->comboBox_Model_2D_RealESRGAN->currentIndex()
-                    : ui->comboBox_Model_3D_RealESRGAN->currentIndex();
-                if (modelIndex >= 0 && modelIndex < models.size())
-                {
-                    modelRecordName = models.at(modelIndex);
-                }
-                break;
-            }
-        case 8:
-            runtimeEngine = RuntimeEngine::RealCUGANNcnnVulkan;
-            backendEngineName = QStringLiteral("realcugan-ncnn-vulkan");
-            engineName = QStringLiteral("realcugan-ncnn-vulkan");
-            modelRecordName = QStringLiteral("realcugan-%1-up%2x-%3")
-                .arg(ui->comboBox_ModelVariant_RealCUGAN->currentText().mid(7))
-                .arg(qRound(ui->doubleSpinBox_ScaleRatio_image->value()))
-                .arg(ui->comboBox_Denoise_RealCUGAN->currentText());
-            break;
-        default:
-            {
-                const QString message = tr(
-                    "The selected image engine is not packaged for Linux yet.");
-                emit Send_TextBrowser_NewMessage(message);
-                QMessageBox::warning(this, tr("Unavailable Linux engine"), message);
-                return false;
-            }
-    }
-
-    QString message;
-    const bool localEngine = imageEngine == 4 || imageEngine == 6;
-    if (!localEngine && !backendClient->hasModelRecords())
-    {
-        message = tr("Rust model discovery is not ready. Wait for discovery to finish and try again.");
-    }
-    else if (!backendClient->runtimeAvailable(backendEngineName))
-    {
-        const QStringList missing = backendClient->runtimeMissing(backendEngineName);
-        if (backendEngineName == QStringLiteral("waifu2x-ncnn-vulkan"))
-        {
-            const RuntimeDependencies dependencies(Current_Path, backendClient);
-            message = tr(
-                "The Linux waifu2x runtime is not installed. Run:\n%1\n\nMissing:\n%2")
-                .arg(dependencies.installCommand(runtimeEngine),
-                     missing.join(QStringLiteral("\n")));
-        }
-        else
-        {
-            message = tr("The Linux %1 runtime is missing:\n%2")
-                .arg(engineName, missing.join(QStringLiteral("\n")));
-            const QString guidance = EngineRuntimeGuidance(backendEngineName);
-            if (!guidance.isEmpty()) message += "\n\n" + guidance;
-        }
-    }
-    else if (!localEngine && !backendClient->modelAvailable(modelRecordName))
-    {
-        message = tr("The selected Linux model is unavailable: %1").arg(modelRecordName);
-    }
-
-    if (!message.isEmpty())
-    {
-        emit Send_TextBrowser_NewMessage(message);
-        QMessageBox::warning(this, tr("Linux runtime missing"), message);
-        return false;
-    }
-
-    return true;
+    addImageFacts(hasStillImage);
+    return evaluate(backendClient->runRequestBlocking(request, 30000), &imageRequired);
 }
 void MainWindow::LogEngineProgress(const QString &engineName, QProcess *process,
                                    const QString &outputPath, QElapsedTimer *timer)

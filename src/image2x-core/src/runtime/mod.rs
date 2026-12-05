@@ -9,6 +9,7 @@ pub(crate) mod engine_identity;
 pub(crate) mod gpu;
 pub mod manifest;
 pub mod paths;
+pub mod preflight;
 pub mod process;
 
 use std::path::{Path, PathBuf};

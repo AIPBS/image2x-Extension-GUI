@@ -31,6 +31,10 @@ pub enum FinishAction {
         commit_token: String,
         queue: Option<FinishQueue>,
     },
+    TransactionAdvance {
+        action: u8,
+        job_id: String,
+    },
     TransactionCancel {
         job_id: String,
     },
@@ -111,6 +115,21 @@ pub(crate) fn execute_with_connection(
         }
         FinishAction::TransactionCancel { job_id } => {
             return crate::state::finish::transaction::cancel(&job_id);
+        }
+        FinishAction::TransactionAdvance { action, job_id } => {
+            return crate::state::finish::transaction::advance(
+                &job_id,
+                action,
+                application_directory,
+            )
+            .map_err(|error| match error {
+                crate::state::finish::transaction::AdvanceError::Countdown(message) => {
+                    format!("Unable to schedule finish action: {message}")
+                }
+                crate::state::finish::transaction::AdvanceError::Perform(message) => {
+                    format!("Unable to perform finish action: {message}")
+                }
+            });
         }
         FinishAction::Reserve { target_id } => {
             if target_id.is_empty() || target_id.len() > 128 {

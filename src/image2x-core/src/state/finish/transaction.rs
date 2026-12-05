@@ -111,6 +111,29 @@ impl Drop for JobGuard {
 }
 
 pub(crate) fn countdown(id: &str, action: u8, _application: &Path) -> Result<Value, String> {
+    let token = begin(id, action)?;
+    Ok(json!({"snapshot_required":matches!(action, 1 | 4), "commit_token":token}))
+}
+
+/// Failure of one advance request, split by the phase the owner must report.
+pub(crate) enum AdvanceError {
+    Countdown(String),
+    Perform(String),
+}
+
+/// Run the countdown and then either hand the snapshot back or perform the power
+/// action. The owner never decides which of the two the action needs.
+pub(crate) fn advance(id: &str, action: u8, application: &Path) -> Result<Value, AdvanceError> {
+    let token = begin(id, action).map_err(AdvanceError::Countdown)?;
+    if matches!(action, 1 | 4) {
+        return Ok(json!({"snapshot_required": true, "commit_token": token}));
+    }
+    complete(id, &token, None, application).map_err(AdvanceError::Perform)?;
+    Ok(json!({"snapshot_required": false}))
+}
+
+/// Register one cancellable countdown and return its commit token.
+fn begin(id: &str, action: u8) -> Result<String, String> {
     validate(id)?;
     if !(1..=4).contains(&action) {
         return Err("unknown finish action".into());
@@ -199,7 +222,7 @@ pub(crate) fn countdown(id: &str, action: u8, _application: &Path) -> Result<Val
             *phase = Phase::AwaitingCommit;
             *changed = Instant::now();
             guard.armed = false;
-            Ok(json!({"snapshot_required":matches!(action, 1 | 4), "commit_token":token}))
+            Ok(token)
         }
         _ => Err("finish action cancelled".into()),
     }

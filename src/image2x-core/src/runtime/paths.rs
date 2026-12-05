@@ -11,11 +11,11 @@ pub struct Layout {
     runtime_directory: PathBuf,
     model_directory: PathBuf,
     installed_model_directory: Option<PathBuf>,
-    directory: PathBuf,
+    pub(crate) directory: PathBuf,
     executable: PathBuf,
     missing: Vec<PathBuf>,
     available: bool,
-    install_instruction: String,
+    pub(crate) install_instruction: String,
 }
 
 #[derive(Serialize)]

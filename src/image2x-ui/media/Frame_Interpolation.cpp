@@ -28,10 +28,11 @@
 
 void MainWindow::on_pushButton_DetectGPU_VFI_clicked()
 {
-    const QStringList engines{QStringLiteral("rife-ncnn-vulkan"), QStringLiteral("cain-ncnn-vulkan"),
-                              QStringLiteral("dain-ncnn-vulkan"), QStringLiteral("ifrnet-ncnn-vulkan")};
-    const int selected = ui->comboBox_Engine_VFI->currentIndex();
-    frameGpuDetectionEngine = selected >= 0 && selected < engines.size() ? engines.at(selected) : QString();
+    // The cached core policy names the engine behind each selector index.
+    LoadWidgetPolicy();
+    frameGpuDetectionEngine = widgetPolicyTable.value(QStringLiteral("vfi_engines")).toObject()
+        .value(QString::number(ui->comboBox_Engine_VFI->currentIndex())).toObject()
+        .value(QStringLiteral("engine")).toString();
     ui->comboBox_Engine_VFI->setEnabled(false);
     //====
     ui->pushButton_DetectGPU_VFI->setText(tr("Detecting, please wait..."));
@@ -161,55 +162,37 @@ void MainWindow::on_checkBox_isCompatible_DainNcnnVulkan_clicked()
 
 void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
 {
-    const bool ifrnet = ui->comboBox_Engine_VFI->currentIndex() == 3;
-    ui->comboBox_Model_VFI->setVisible(!ifrnet);
-    ui->comboBox_Model_IFRNet->setVisible(ifrnet);
-    if(Old_FrameInterpolation_Engine_Index!=ui->comboBox_Engine_VFI->currentIndex())
+    LoadWidgetPolicy();
+    const int engineIndex = ui->comboBox_Engine_VFI->currentIndex();
+    if(Old_FrameInterpolation_Engine_Index!=engineIndex)
     {
         Available_GPUID_FrameInterpolation.clear();
         FrameInterpolation_DetectGPU_finished();
         ui->lineEdit_MultiGPU_IDs_VFI->setText("");
     }
-    int MultipleOfFPS = ui->spinBox_MultipleOfFPS_VFI->value();
-    if(ui->comboBox_Engine_VFI->currentIndex()==0)//rife
+    // The core names the model selector and the controls each engine honours.
+    const QJsonObject row = widgetPolicyTable.value(QStringLiteral("vfi_engines")).toObject()
+        .value(QString::number(engineIndex)).toObject();
+    if(!row.isEmpty())
     {
-        ui->checkBox_TTA_VFI->setEnabled(1);
-        ui->checkBox_UHD_VFI->setEnabled(1);
-        ui->comboBox_Model_VFI->setEnabled(1);
-        ui->spinBox_TileSize_VFI->setEnabled(0);
-        if((MultipleOfFPS&(MultipleOfFPS-1))!=0)
-        {
-            ui->spinBox_MultipleOfFPS_VFI->setValue(2);
-        }
+        const QString modelWidget = row.value(QStringLiteral("model_widget")).toString();
+        ui->comboBox_Model_VFI->setVisible(modelWidget == QStringLiteral("comboBox_Model_VFI"));
+        ui->comboBox_Model_IFRNet->setVisible(modelWidget == QStringLiteral("comboBox_Model_IFRNet"));
+        if(QComboBox *model = findChild<QComboBox *>(modelWidget))
+            model->setEnabled(row.value(QStringLiteral("model_enabled")).toBool());
+        ui->checkBox_TTA_VFI->setEnabled(row.value(QStringLiteral("tta")).toBool());
+        ui->checkBox_UHD_VFI->setEnabled(row.value(QStringLiteral("uhd")).toBool());
+        ui->spinBox_TileSize_VFI->setEnabled(row.value(QStringLiteral("tile")).toBool());
+        // The core declares which engines only accept a power-of-two multiple.
+        const QJsonObject steps = widgetPolicyTable.value(QStringLiteral("spin_steps")).toObject()
+            .value(QStringLiteral("spinBox_MultipleOfFPS_VFI")).toObject();
+        const int multiple = ui->spinBox_MultipleOfFPS_VFI->value();
+        if (steps.value(QStringLiteral("per_engine")).toObject()
+                .value(QString::number(engineIndex)).toString() == QStringLiteral("power_of_two")
+            && (multiple & (multiple - 1)) != 0)
+            ui->spinBox_MultipleOfFPS_VFI->setValue(steps.value(QStringLiteral("minimum")).toInt());
     }
-    if(ui->comboBox_Engine_VFI->currentIndex()==1)//cain
-    {
-        ui->checkBox_TTA_VFI->setEnabled(0);
-        ui->checkBox_UHD_VFI->setEnabled(0);
-        ui->comboBox_Model_VFI->setEnabled(0);
-        ui->spinBox_TileSize_VFI->setEnabled(0);
-        if((MultipleOfFPS&(MultipleOfFPS-1))!=0)
-        {
-            ui->spinBox_MultipleOfFPS_VFI->setValue(2);
-        }
-    }
-    if(ui->comboBox_Engine_VFI->currentIndex()==2)//dain
-    {
-        ui->checkBox_TTA_VFI->setEnabled(0);
-        ui->checkBox_UHD_VFI->setEnabled(0);
-        ui->comboBox_Model_VFI->setEnabled(0);
-        ui->spinBox_TileSize_VFI->setEnabled(1);
-    }
-    if (ifrnet)
-    {
-        ui->checkBox_TTA_VFI->setEnabled(1);
-        ui->checkBox_UHD_VFI->setEnabled(1);
-        ui->comboBox_Model_IFRNet->setEnabled(1);
-        ui->spinBox_TileSize_VFI->setEnabled(0);
-        if ((MultipleOfFPS & (MultipleOfFPS - 1)) != 0)
-            ui->spinBox_MultipleOfFPS_VFI->setValue(2);
-    }
-    Old_FrameInterpolation_Engine_Index = ui->comboBox_Engine_VFI->currentIndex();
+    Old_FrameInterpolation_Engine_Index = engineIndex;
 }
 
 void MainWindow::on_pushButton_Verify_MultiGPU_VFI_clicked()

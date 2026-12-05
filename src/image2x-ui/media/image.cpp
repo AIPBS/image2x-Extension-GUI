@@ -34,13 +34,13 @@ void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
 */
 void MainWindow::on_comboBox_ImageSaveFormat_currentIndexChanged(int)
 {
-    if(ui->comboBox_ImageSaveFormat->currentIndex()>2)
-    {
-        ui->spinBox_ImageQualityLevel->setEnabled(0);
-        ui->spinBox_ImageQualityLevel->setValue(100);
-    }
-    else
-    {
-        ui->spinBox_ImageQualityLevel->setEnabled(1);
-    }
+    // The core names the formats that take a quality level.
+    LoadWidgetPolicy();
+    const QJsonObject row = widgetPolicyTable.value(QStringLiteral("image_save_format")).toObject();
+    if (row.isEmpty()) return;
+    const bool quality = row.value(QStringLiteral("quality_formats")).toArray()
+        .contains(ui->comboBox_ImageSaveFormat->currentText());
+    ui->spinBox_ImageQualityLevel->setEnabled(quality);
+    if (!quality)
+        ui->spinBox_ImageQualityLevel->setValue(row.value(QStringLiteral("locked_quality")).toInt());
 }

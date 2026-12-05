@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::runtime::engine_identity::Workload;
-use crate::runtime::DAIN_NCNN_VULKAN;
+use crate::runtime::{CAIN_NCNN_VULKAN, DAIN_NCNN_VULKAN, IFRNET_NCNN_VULKAN, RIFE_NCNN_VULKAN};
 
 const NO_REDUCTION: &str = "range_no_reduction";
 const RANGE: &str = "range";
@@ -350,6 +350,40 @@ fn video_defaults() -> Value {
     })
 }
 
+/// The model selector and the controls each frame-interpolation engine honours.
+///
+/// RIFE and IFRNet take the model the user picks; CAIN and DAIN fix theirs.
+/// The Qt owner applies a row as data, so its engine selector keeps no switch.
+fn vfi_engines() -> BTreeMap<i64, Value> {
+    let mut rows = BTreeMap::new();
+    for (index, selector) in Workload::FrameInterpolation.selectors().iter().enumerate() {
+        let (model_widget, model_enabled, tta, uhd, tile) = match selector.engine {
+            RIFE_NCNN_VULKAN => ("comboBox_Model_VFI", true, true, true, false),
+            CAIN_NCNN_VULKAN => ("comboBox_Model_VFI", false, false, false, false),
+            DAIN_NCNN_VULKAN => ("comboBox_Model_VFI", false, false, false, true),
+            IFRNET_NCNN_VULKAN => ("comboBox_Model_IFRNet", true, true, true, false),
+            _ => continue,
+        };
+        rows.insert(
+            index as i64,
+            json!({
+                "engine": selector.engine,
+                "model_widget": model_widget,
+                "model_enabled": model_enabled,
+                "tta": tta,
+                "uhd": uhd,
+                "tile": tile,
+            }),
+        );
+    }
+    rows
+}
+
+/// The save formats that take a quality level; the others lock the widget.
+fn image_save_format() -> Value {
+    json!({"quality_formats": ["png", "jpg", "webp"], "locked_quality": 100})
+}
+
 /// How the frame multiplier steps for each interpolation engine.
 ///
 /// DAIN accepts any integer multiple; the other engines halve and double.
@@ -427,6 +461,9 @@ pub fn table() -> Value {
         },
         // The animation settings row per still selector index.
         "gif_engines": gif_engines(),
+        // The frame-interpolation row per VFI selector index.
+        "vfi_engines": vfi_engines(),
+        "image_save_format": image_save_format(),
         "video_defaults": video_defaults(),
         "spin_steps": spin_steps(),
         // The Anime4K model whose OpenCL controls follow the GPU mode.
@@ -692,6 +729,46 @@ mod tests {
                 "video_copy": false,
                 "audio_copy": false,
             })
+        );
+    }
+
+    #[test]
+    fn frame_engines_name_their_model_and_controls() {
+        let rows = &table()["vfi_engines"];
+        let engines: Vec<&str> = (0..4)
+            .map(|index| rows[&index.to_string()]["engine"].as_str().expect("engine"))
+            .collect();
+        assert_eq!(
+            engines,
+            [
+                "rife-ncnn-vulkan",
+                "cain-ncnn-vulkan",
+                "dain-ncnn-vulkan",
+                "ifrnet-ncnn-vulkan"
+            ]
+        );
+        // RIFE and IFRNet pick the model; CAIN and DAIN lock the widget.
+        for (index, enabled) in [(0, true), (1, false), (2, false), (3, true)] {
+            let row = &rows[&index.to_string()];
+            assert_eq!(row["model_enabled"], json!(enabled), "{index}");
+            assert_eq!(row["tta"], json!(enabled), "{index}");
+            assert_eq!(row["uhd"], json!(enabled), "{index}");
+        }
+        // Only DAIN honours the tile size; only IFRNet owns the second model list.
+        for index in [0, 1, 3] {
+            assert_eq!(rows[&index.to_string()]["tile"], json!(false), "{index}");
+        }
+        assert_eq!(rows["2"]["tile"], json!(true));
+        assert_eq!(rows["0"]["model_widget"], json!("comboBox_Model_VFI"));
+        assert_eq!(rows["3"]["model_widget"], json!("comboBox_Model_IFRNet"));
+        assert!(rows.get("4").is_none());
+    }
+
+    #[test]
+    fn only_the_quality_formats_unlock_the_quality_widget() {
+        assert_eq!(
+            table()["image_save_format"],
+            json!({"quality_formats": ["png", "jpg", "webp"], "locked_quality": 100})
         );
     }
 

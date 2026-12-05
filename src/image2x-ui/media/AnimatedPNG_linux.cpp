@@ -73,10 +73,6 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const double requested = ui->doubleSpinBox_ScaleRatio_gif->value();
     const int originalWidth = sourceSize->value("width");
     const int originalHeight = sourceSize->value("height");
-    if (originalWidth <= 0 || originalHeight <= 0) {
-        fail(tr("Invalid APNG dimensions: ") + source);
-        return;
-    }
     QString geometryDiagnostic;
     const QJsonObject geometry = MediaPlanning::apngGeometry(backendClient, originalWidth,
         originalHeight, requested,

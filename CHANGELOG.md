@@ -9,6 +9,9 @@
   answers from the core's own slot table.
 
 ### Changed
+- Move the frame-interpolation engine rows and the image save-format quality
+  rule into the cached core widget policy, so the selector handlers apply core
+  data instead of switching on the engine or the format index.
 - Scan the preflight's image rows for animated PNGs in one core request instead
   of one request per row, and drop the unused per-row detection helper.
 - Apply classic compatibility results as declared checked/passed values, take

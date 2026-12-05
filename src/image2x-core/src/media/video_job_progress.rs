@@ -35,6 +35,13 @@ static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 /// The coordinator owns this lease until the entire job and all children finish.
 pub(crate) struct Lease(String);
 
+/// Per-pass position reported by the shared engine callbacks.
+struct Pass {
+    index: usize,
+    count: usize,
+    attempt: Option<u64>,
+}
+
 impl Lease {
     pub(crate) fn register(id: &str) -> Result<Self, String> {
         Self::register_with_notice(id, Arc::new(AtomicBool::new(false)))
@@ -156,9 +163,11 @@ impl Lease {
     ) -> Result<(), String> {
         self.frame_pass(
             "scaling",
-            pass,
-            passes,
-            Some(attempt),
+            Pass {
+                index: pass,
+                count: passes,
+                attempt: Some(attempt),
+            },
             directory,
             total,
             completed,
@@ -176,9 +185,11 @@ impl Lease {
     ) -> Result<(), String> {
         self.frame_pass(
             "interpolating",
-            pass,
-            passes,
-            None,
+            Pass {
+                index: pass,
+                count: passes,
+                attempt: None,
+            },
             directory,
             total,
             completed,
@@ -188,22 +199,23 @@ impl Lease {
     fn frame_pass(
         &self,
         stage: &str,
-        pass: usize,
-        passes: usize,
-        attempt: Option<u64>,
+        pass: Pass,
         directory: &Path,
         total: u64,
         completed: bool,
     ) -> Result<(), String> {
         self.change(|state| {
-            if state.stage != stage || state.pass != Some(pass) || state.attempt != attempt {
+            if state.stage != stage
+                || state.pass != Some(pass.index)
+                || state.attempt != pass.attempt
+            {
                 state.started = Instant::now();
             }
             state.stage = stage.into();
             state.units = "frames";
-            state.pass = Some(pass);
-            state.passes = Some(passes);
-            state.attempt = attempt;
+            state.pass = Some(pass.index);
+            state.passes = Some(pass.count);
+            state.attempt = pass.attempt;
             state.total = total;
             state.completed = if completed { total } else { 0 };
             state.directory = if completed {

@@ -310,29 +310,29 @@ pub(crate) fn run(
         final_options.extend(job.output_options.iter().cloned());
         options.extend(job.output_options.iter().cloned());
         let input = if let Some(segment_length) = job.segment_duration {
-            let clips = segment::run(
+            let clips = segment::run(segment::Context {
                 application,
                 job,
-                first_segment
+                first: first_segment
                     .as_ref()
                     .ok_or("video segment preparation unavailable")?
                     .as_ref()
                     .map_err(Clone::clone)?,
-                &cache,
-                &work.path,
-                &source,
-                &snapshot,
-                &identity,
-                digest.is_some(),
-                segment_length,
+                cache: &cache,
+                work: &work.path,
+                source: &source,
+                snapshot: &snapshot,
+                identity: &identity,
+                reuse: digest.is_some(),
+                length: segment_length,
                 first_duration,
-                &output_fps,
-                &options,
+                fps: &output_fps,
+                options: &options,
                 deadline,
-                &cancel,
-                &progress,
-                &interpolation_state,
-            )?;
+                cancel: &cancel,
+                progress: &progress,
+                interpolation_state: &interpolation_state,
+            })?;
             crate::media::video_assembly::Input::Clips { clips }
         } else {
             let frames = Path::new(

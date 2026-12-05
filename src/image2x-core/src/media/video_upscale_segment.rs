@@ -447,27 +447,51 @@ impl Stages for Adapter<'_> {
     }
 }
 
+/// Borrowed job inputs for one owned segmented run. Everything is owned by the
+/// caller's job and workspace and must outlive the run.
+pub(crate) struct Context<'a> {
+    pub application: &'a Path,
+    pub id: &'a str,
+    pub job: &'a Request,
+    pub preparation: &'a Value,
+    pub cache: &'a Path,
+    pub work: &'a Path,
+    pub width: u32,
+    pub height: u32,
+    pub requested: u32,
+    pub custom: Option<(u32, u32)>,
+    pub deadline: Instant,
+    pub cancel: &'a Cancellation,
+    pub progress: &'a crate::media::video_job_progress::Lease,
+    pub source_digest: Option<&'a str>,
+    pub source_identity: &'a str,
+    pub media_source: &'a str,
+    pub snapshot: &'a Path,
+    pub interpolation_state: &'a std::sync::atomic::AtomicBool,
+}
+
 /// Coordinate segment checkpoints, private staging and final durable output.
-pub(crate) fn run(
-    application: &Path,
-    id: &str,
-    job: &Request,
-    preparation: &Value,
-    cache: &Path,
-    work: &Path,
-    width: u32,
-    height: u32,
-    requested: u32,
-    custom: Option<(u32, u32)>,
-    deadline: Instant,
-    cancel: &Cancellation,
-    progress: &crate::media::video_job_progress::Lease,
-    source_digest: Option<&str>,
-    source_identity: &str,
-    media_source: &str,
-    snapshot: &Path,
-    interpolation_state: &std::sync::atomic::AtomicBool,
-) -> Result<Value, String> {
+pub(crate) fn run(context: Context<'_>) -> Result<Value, String> {
+    let Context {
+        application,
+        id,
+        job,
+        preparation,
+        cache,
+        work,
+        width,
+        height,
+        requested,
+        custom,
+        deadline,
+        cancel,
+        progress,
+        source_digest,
+        source_identity,
+        media_source,
+        snapshot,
+        interpolation_state,
+    } = context;
     let root = cache.join("segments");
     let identity = crate::media::video_upscale_job::cache_settings(job)?.to_string();
     match fs::create_dir(&root) {

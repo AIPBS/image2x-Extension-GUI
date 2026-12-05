@@ -153,7 +153,12 @@ pub(crate) fn restore_16bit(scaled: &Path, mask: &Path, output: &Path) -> Result
         return Err("APNG opacity mask is not 16-bit or has incorrect dimensions".into());
     }
     let mask_pixels = rgba(&alpha_bytes, &alpha_info, alpha_info.line_size)?;
-    for (pixel, mask) in pixels.chunks_exact_mut(4).zip(mask_pixels.chunks_exact(4)) {
+    for (pixel, mask) in pixels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(mask_pixels.as_chunks::<4>().0)
+    {
         pixel[3] = mask[0];
     }
     let file = File::create(output).map_err(|e| format!("APNG restored frame: {e}"))?;

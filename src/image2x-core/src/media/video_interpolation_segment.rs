@@ -31,25 +31,48 @@ fn container_duration(value: &Value) -> Result<Option<u32>, String> {
     Ok(Some(rounded as u32))
 }
 
-pub(super) fn run(
-    application: &Path,
-    job: &Request,
-    first: &crate::media::video_prepare::SegmentPreparation,
-    cache: &Path,
-    work: &Path,
-    source: &Path,
-    snapshot: &Path,
-    identity: &str,
-    reuse: bool,
-    length: u32,
-    first_duration: u32,
-    fps: &str,
-    options: &[String],
-    deadline: Instant,
-    cancel: &Cancellation,
-    progress: &crate::media::video_job_progress::Lease,
-    interpolation_state: &AtomicBool,
-) -> Result<Vec<String>, String> {
+/// Borrowed inputs for one interpolation-only segment run. The parent job owns
+/// the cache lease and every referenced path for the whole run.
+pub(super) struct Context<'a> {
+    pub application: &'a Path,
+    pub job: &'a Request,
+    pub first: &'a crate::media::video_prepare::SegmentPreparation,
+    pub cache: &'a Path,
+    pub work: &'a Path,
+    pub source: &'a Path,
+    pub snapshot: &'a Path,
+    pub identity: &'a str,
+    pub reuse: bool,
+    pub length: u32,
+    pub first_duration: u32,
+    pub fps: &'a str,
+    pub options: &'a [String],
+    pub deadline: Instant,
+    pub cancel: &'a Cancellation,
+    pub progress: &'a crate::media::video_job_progress::Lease,
+    pub interpolation_state: &'a AtomicBool,
+}
+
+pub(super) fn run(context: Context<'_>) -> Result<Vec<String>, String> {
+    let Context {
+        application,
+        job,
+        first,
+        cache,
+        work,
+        source,
+        snapshot,
+        identity,
+        reuse,
+        length,
+        first_duration,
+        fps,
+        options,
+        deadline,
+        cancel,
+        progress,
+        interpolation_state,
+    } = context;
     let settings = job
         .interpolation
         .as_ref()

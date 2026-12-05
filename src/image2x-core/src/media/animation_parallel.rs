@@ -11,7 +11,7 @@ pub(crate) fn run(
     request: &EngineRequest,
     deadline: Instant,
     cancel: &Cancellation,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: &mut animation_engine::Progress<'_>,
 ) -> Result<EngineResult, String> {
     let engine = match request.engine.as_str() {
         "anime4k" => "anime4k",

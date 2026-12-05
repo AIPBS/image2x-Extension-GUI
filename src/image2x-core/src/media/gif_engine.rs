@@ -7,19 +7,29 @@ use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::GifRequest;
 use crate::media::animation_engine::{self, Device, EngineRequest};
 
+/// Frame directory with the frame count and scale its engine pass must reach.
+pub(crate) struct Frames {
+    pub path: PathBuf,
+    pub count: usize,
+    pub scale: u32,
+}
+
 /// The GPU exchange lease remains registered through every pass and retry;
 /// its lock is not held while an engine child is running.
 pub(crate) fn scale(
     application: &Path,
     id: &str,
     request: &GifRequest,
-    input: &Path,
-    count: usize,
-    scale: u32,
+    frames: Frames,
     deadline: Instant,
     cancellation: &Cancellation,
     lease: Option<&crate::engines::srmd_gpu::Lease>,
 ) -> Result<(PathBuf, u32), String> {
+    let Frames {
+        path: input,
+        count,
+        scale,
+    } = frames;
     let (gpu, tile, mut threads, tta, model, always_use_2x) =
         if let Some(settings) = &request.engine_settings {
             (

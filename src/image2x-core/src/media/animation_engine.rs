@@ -102,6 +102,10 @@ pub(crate) struct EngineResult {
     pub scale: u32,
 }
 
+/// Pass progress callback; observed paths belong to the caller's workspace.
+pub(crate) type Progress<'a> =
+    dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String> + 'a;
+
 enum Retry {
     Srmd(crate::engines::srmd_retry::Lease),
     Other(crate::engines::waifu2x_retry::Lease),
@@ -221,7 +225,7 @@ pub(crate) fn run_with_progress(
     deadline: Instant,
     cancellation: &Cancellation,
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: &mut Progress<'_>,
 ) -> Result<EngineResult, String> {
     if matches!(request.engine.as_str(), "waifu2x-converter" | "anime4k")
         && !request.converter_devices.is_empty()
@@ -252,7 +256,7 @@ pub(crate) fn run_video(
     deadline: Instant,
     cancellation: &Cancellation,
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: &mut Progress<'_>,
 ) -> Result<EngineResult, String> {
     if !matches!(
         request.engine.as_str(),
@@ -285,7 +289,7 @@ pub(crate) fn run_with_retry_policy(
     deadline: Instant,
     cancellation: &Cancellation,
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: &mut Progress<'_>,
     video: bool,
 ) -> Result<EngineResult, String> {
     let setup::Setup {

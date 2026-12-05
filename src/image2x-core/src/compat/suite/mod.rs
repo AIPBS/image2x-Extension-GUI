@@ -1,4 +1,7 @@
 //! Background Linux compatibility suite and incremental snapshots.
+mod classic;
+mod localized;
+mod result;
 use crate::ipc::frame_cancel::Cancellation;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -163,9 +166,8 @@ fn run(application: &str, parent: &str, cancel: &Cancellation) -> Result<(), Str
     }
 }
 fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<(), String> {
-    crate::compat::compatibility_plan::prepare(directory)
-        .map_err(|e| format!("cannot prepare fixtures: {e}"))?;
-    let probes = crate::compat::compatibility_plan::plan(Path::new(application), directory);
+    crate::compat::plan::prepare(directory).map_err(|e| format!("cannot prepare fixtures: {e}"))?;
+    let probes = crate::compat::plan::plan(Path::new(application), directory);
     {
         let mut state = lock()?;
         state.total = probes.len() + 8;
@@ -215,11 +217,9 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
         }
         publish(json!({"kind":"engine", "name":probe.name, "key":probe.key,
                        "proprietary":probe.proprietary,
-                       "result":crate::compat::compatibility_policy::engine(&result)}))?;
+                       "result":crate::compat::policy::engine(&result)}))?;
     }
-    for event in
-        crate::compat::compatibility_classic::run(Path::new(application), directory, cancel)?
-    {
+    for event in crate::compat::suite::classic::run(Path::new(application), directory, cancel)? {
         publish(event)?;
     }
     let input = directory.join("Compatibility_Test.png");
@@ -259,7 +259,7 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
                        "guidance_policy":crate::compat::utility_probe::guidance_policy(utility)}),
         )?;
     }
-    let mut options = crate::compat::compatibility_policy::unsupported();
+    let mut options = crate::compat::policy::unsupported();
     for option in &mut options {
         let key = option["key"].as_str().unwrap_or("");
         let (engine, program, args) = match key {
@@ -374,10 +374,10 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
         return Err("Compatibility suite not found.".into());
     }
     state.last_poll = Some(Instant::now());
-    let (summary, details) = crate::compat::compatibility_policy::lines(&state.results);
+    let (summary, details) = crate::compat::policy::lines(&state.results);
     let (localized_summary, localized_details) =
-        crate::compat::compatibility_localized::lines(&state.results);
-    let pair_policy = crate::compat::compatibility_policy::pair_policy(&state.results);
+        crate::compat::suite::localized::lines(&state.results);
+    let pair_policy = crate::compat::policy::pair_policy(&state.results);
     let auto_waifu = state.results.iter().any(|event| {
         event["kind"] == "engine"
             && event["key"] == "waifu"
@@ -387,7 +387,7 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
     let final_result = if state.running {
         None
     } else {
-        Some(crate::compat::compatibility_result::snapshot(
+        Some(crate::compat::suite::result::snapshot(
             &state.results,
             state.done,
             state.total,

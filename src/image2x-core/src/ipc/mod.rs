@@ -7,6 +7,7 @@
 
 //! Request and response types, the wire protocol and cancellation plumbing.
 
-pub(crate) mod discovery_cancel;
-pub(crate) mod frame_cancel;
+pub(crate) mod cancel;
 pub mod protocol;
+
+pub(crate) use cancel::frames as frame_cancel;

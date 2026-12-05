@@ -44,7 +44,7 @@ pub(crate) fn publish(input: &Path, output: &Path, cancel: &Cancellation) -> Res
         // The registry lock orders cancellation against the publication point.
         // The source stays intact until the no-clobber destination exists.
         let publish = || {
-            crate::image::image_rename::no_replace(&temp, output)
+            crate::image::publication::rename::no_replace(&temp, output)
                 .map_err(|error| format!("image publication: {error}"))
         };
         cancel.commit(publish)

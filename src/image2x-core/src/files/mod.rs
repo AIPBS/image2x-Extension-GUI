@@ -7,11 +7,15 @@
 
 //! File discovery, deletion, movement, replacement and naming.
 
-pub(crate) mod directory_swap;
-pub(crate) mod file_delete;
-pub(crate) mod file_discovery;
-pub(crate) mod file_movement;
-pub(crate) mod file_naming;
-pub(crate) mod file_outcome;
-pub(crate) mod file_replace;
-pub(crate) mod file_service;
+pub(crate) mod discovery;
+pub(crate) mod naming;
+pub(crate) mod operation;
+pub(crate) mod outcome;
+pub(crate) mod service;
+
+pub(crate) use discovery as file_discovery;
+pub(crate) use naming as file_naming;
+pub(crate) use operation::replace as file_replace;
+pub(crate) use operation::{delete as file_delete, movement as file_movement};
+pub(crate) use outcome as file_outcome;
+pub(crate) use service as file_service;

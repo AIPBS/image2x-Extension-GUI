@@ -269,6 +269,6 @@ fn finish_staged(
     }
     let output = output_path(&safe_output(&text(&output)?, original, prepared)?)?;
     // Publication holds the cancellation registry lock through the final no-clobber commit.
-    crate::image::image_publish::publish(&result, &output, ctx.cancel)?;
+    crate::image::publication::publish::publish(&result, &output, ctx.cancel)?;
     Ok(json!({"output_path": text(&output)?, "retry_alpha": false}))
 }

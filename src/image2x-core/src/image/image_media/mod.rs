@@ -77,7 +77,7 @@ impl Context<'_> {
                 if output == input {
                     fs::rename(&temp, &output).map_err(|e| format!("image publication: {e}"))
                 } else {
-                    crate::image::image_rename::no_replace(&temp, &output)
+                    crate::image::publication::rename::no_replace(&temp, &output)
                         .map_err(|e| format!("image publication: {e}"))
                 }
             })
@@ -377,7 +377,7 @@ pub(crate) fn run_in_scope(
             {
                 return Err("output is the original image".into());
             }
-            crate::image::image_publish::publish(&input, &output, ctx.cancel)?;
+            crate::image::publication::publish::publish(&input, &output, ctx.cancel)?;
             json!({"output_path": text(&output)?})
         }
     };

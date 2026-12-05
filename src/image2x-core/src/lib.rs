@@ -17,7 +17,7 @@ pub mod runtime;
 mod state;
 
 pub use engines::{frame_job, frame_plan};
-pub use install::component_install;
+pub use install::component as component_install;
 pub use ipc::protocol;
 pub use runtime::{manifest, process, runtime_paths};
 pub use state::{
@@ -25,9 +25,7 @@ pub use state::{
     resolution_state, settings_policy,
 };
 
-use compat::{
-    compatibility_plan, compatibility_policy, compatibility_suite, engine_probe, utility_probe,
-};
+use compat::{engine_probe, plan, policy, suite, utility_probe};
 use engines::{
     anime4k_image, anime4k_still_job, real_image_job, realcugan_plan, realesrgan_plan,
     realesrgan_still_job, realsr_plan, srmd_gpu, srmd_job, srmd_plan, srmd_retry, waifu2x_gpu,
@@ -35,15 +33,15 @@ use engines::{
 };
 use files::{file_discovery, file_outcome};
 use image::{image_media, resolution};
-use install::network_service;
-use ipc::{discovery_cancel, frame_cancel};
+use install::network;
+use ipc::{cancel::discovery as discovery_cancel, frame_cancel};
 use media::{
     animation, apng_job, apng_progress, gif_job, gif_progress, video_assembly,
     video_interpolation_job, video_job_progress, video_media, video_orchestration, video_policy,
     video_prepare, video_progress, video_real_job, video_upscale_job, video_workflow,
 };
-use runtime::gpu_support;
-use runtime::{engine_gpu_detection, engine_identity};
+use runtime::engine_identity;
+use runtime::gpu::{detection as engine_gpu_detection, support as gpu_support};
 use state::{
     current_progress, finish_legacy, finish_transaction, progress_watch, queue, settings_store,
     ui_progress,
@@ -139,13 +137,13 @@ pub fn handle_line_with_disconnect(
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::PromotionDecision { id, first_start } => {
-            match network_service::promotion_decision(first_start) {
+            match network::promotion_decision(first_start) {
                 Ok(data) => Response::ok(id, "promotion_decision", data),
                 Err(error) => Response::error(id, error.to_string()),
             }
         }
         Request::CheckConnectivity { id } => {
-            match network_service::check_connectivity(application_directory) {
+            match network::check_connectivity(application_directory) {
                 Ok(()) => Response::ok(id, "connectivity_result", serde_json::json!({})),
                 Err(error) => Response::error(id, error.to_string()),
             }
@@ -194,16 +192,14 @@ pub fn handle_line_with_disconnect(
             id,
             url,
             destination,
-        } => {
-            match network_service::download(&url, Path::new(&destination), application_directory) {
-                Ok(()) => Response::ok(id, "download_file", serde_json::json!({})),
-                Err(error) => Response::error(id, error.to_string()),
-            }
-        }
+        } => match network::download(&url, Path::new(&destination), application_directory) {
+            Ok(()) => Response::ok(id, "download_file", serde_json::json!({})),
+            Err(error) => Response::error(id, error.to_string()),
+        },
         Request::CheckUpdate {
             id,
             current_version,
-        } => match network_service::check_update(&current_version, application_directory) {
+        } => match network::check_update(&current_version, application_directory) {
             Ok(result) => Response::ok(id, "update_result", serde_json::to_value(result)?),
             Err(error) => Response::error(id, error.to_string()),
         },
@@ -212,11 +208,8 @@ pub fn handle_line_with_disconnect(
             directory,
             allow_gitee,
         } => {
-            let result = network_service::donation_assets(
-                Path::new(&directory),
-                allow_gitee,
-                application_directory,
-            );
+            let result =
+                network::donation_assets(Path::new(&directory), allow_gitee, application_directory);
             Response::ok(id, "donation_assets", serde_json::to_value(result)?)
         }
         Request::CurrentProgress { id, operation } => match current_progress::execute(operation) {
@@ -227,7 +220,7 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "ui_progress", data),
             Err(message) => Response::error(id, message),
         },
-        Request::Supporters { id } => match network_service::supporters(application_directory) {
+        Request::Supporters { id } => match network::supporters(application_directory) {
             Ok(text) => Response::ok(id, "supporters", serde_json::json!({"text": text})),
             Err(error) => Response::error(id, error.to_string()),
         },
@@ -901,8 +894,7 @@ pub fn handle_line_with_disconnect(
         }
         Request::ListModels { id } => {
             let models: Vec<ModelRecord> = model_records(application_directory);
-            let proprietary =
-                compatibility_policy::proprietary(&models, &runtime_records(application_directory));
+            let proprietary = policy::proprietary(&models, &runtime_records(application_directory));
             Response::ok(
                 id,
                 "models",
@@ -911,8 +903,7 @@ pub fn handle_line_with_disconnect(
         }
         Request::ValidateRuntime { id } => {
             let runtimes: Vec<RuntimeRecord> = runtime_records(application_directory);
-            let proprietary =
-                compatibility_policy::proprietary(&model_records(application_directory), &runtimes);
+            let proprietary = policy::proprietary(&model_records(application_directory), &runtimes);
             Response::ok(
                 id,
                 "runtime",
@@ -1063,24 +1054,20 @@ pub fn handle_line_with_disconnect(
             suite_id,
             application_directory,
             test_directory,
-        } => match compatibility_suite::start(application_directory, test_directory, suite_id) {
+        } => match suite::start(application_directory, test_directory, suite_id) {
             Ok(()) => Response::ok(id, "compatibility_suite_started", serde_json::json!({})),
             Err(error) => Response::error(id, error),
         },
-        Request::CompatibilitySuiteCancel { id, suite_id } => {
-            match compatibility_suite::cancel(&suite_id) {
-                Ok(()) => Response::ok(id, "compatibility_suite_cancelled", serde_json::json!({})),
-                Err(error) => Response::error(id, error),
-            }
-        }
-        Request::CompatibilitySuitePoll { id, suite_id } => {
-            match compatibility_suite::poll(&suite_id) {
-                Ok(data) => Response::ok(id, "compatibility_suite_progress", data),
-                Err(error) => Response::error(id, error),
-            }
-        }
+        Request::CompatibilitySuiteCancel { id, suite_id } => match suite::cancel(&suite_id) {
+            Ok(()) => Response::ok(id, "compatibility_suite_cancelled", serde_json::json!({})),
+            Err(error) => Response::error(id, error),
+        },
+        Request::CompatibilitySuitePoll { id, suite_id } => match suite::poll(&suite_id) {
+            Ok(data) => Response::ok(id, "compatibility_suite_progress", data),
+            Err(error) => Response::error(id, error),
+        },
         Request::CompatibilityPrepare { id, test_directory } => {
-            match compatibility_plan::prepare(Path::new(&test_directory)) {
+            match plan::prepare(Path::new(&test_directory)) {
                 Ok(()) => Response::ok(id, "compatibility_prepared", serde_json::json!({})),
                 Err(error) => Response::error(id, error.to_string()),
             }
@@ -1092,7 +1079,7 @@ pub fn handle_line_with_disconnect(
         } => Response::ok(
             id,
             "compatibility_plan",
-            serde_json::to_value(compatibility_plan::plan(
+            serde_json::to_value(plan::plan(
                 Path::new(&application_directory),
                 Path::new(&test_directory),
             ))?,

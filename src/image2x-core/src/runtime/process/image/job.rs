@@ -1,6 +1,6 @@
-use super::{run_command_cancellable, ProcessResult};
 use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
+use crate::runtime::process::{run_command_cancellable, ProcessResult};
 use std::io;
 use std::path::Path;
 
@@ -108,7 +108,7 @@ fn run_image_job(request: ImageJobRequest<'_, '_>) -> ProcessResult {
                 })
         })
     {
-        return super::image_direct::run_staged(super::image_direct::StagedJob {
+        return super::direct::run_staged(super::direct::StagedJob {
             program,
             cwd,
             stages,

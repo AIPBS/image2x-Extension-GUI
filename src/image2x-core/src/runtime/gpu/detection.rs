@@ -147,8 +147,7 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
             engine,
             "rife-ncnn-vulkan" | "cain-ncnn-vulkan" | "dain-ncnn-vulkan" | "ifrnet-ncnn-vulkan"
         );
-        crate::compat::compatibility_plan::prepare(&directory)
-            .map_err(|e| format!("GPU probe fixture: {e}"))?;
+        crate::compat::plan::prepare(&directory).map_err(|e| format!("GPU probe fixture: {e}"))?;
         let runtime = crate::runtime::runtime_root(application).join(engine);
         let executable = runtime.join(engine);
         let program = text(&executable)?;
@@ -228,8 +227,7 @@ fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
     let directory = fixture()?;
     let mut retain = false;
     let outcome = (|| {
-        crate::compat::compatibility_plan::prepare(&directory)
-            .map_err(|e| format!("processor fixture: {e}"))?;
+        crate::compat::plan::prepare(&directory).map_err(|e| format!("processor fixture: {e}"))?;
         let deadline = Instant::now() + Duration::from_secs(60);
         let list = crate::engines::frame_process::run(
             &runtime.executable,

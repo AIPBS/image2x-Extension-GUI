@@ -10,5 +10,6 @@
 // `finish_disconnect` is declared by the binary, not by this crate module, so it
 // is pulled in there with `#[path]`.
 
-pub(crate) mod finish_seccomp;
-pub(crate) mod finish_unix;
+pub(crate) mod finish;
+
+pub(crate) use finish::{seccomp as finish_seccomp, unix as finish_unix};

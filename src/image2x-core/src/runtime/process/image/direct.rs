@@ -1,9 +1,9 @@
 //! Private staging for image commands with explicit output arguments.
 
-use super::image_job::StageAllocator;
-use super::{run_command_cancellable, ProcessResult};
+use super::job::StageAllocator;
 use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
+use crate::runtime::process::{run_command_cancellable, ProcessResult};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -159,7 +159,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
     let mut devices = vec![None; stages.len()];
     for _ in 0..=retry_count {
         if cancellation.is_cancelled() {
-            return super::image_job::cancelled(last);
+            return super::job::cancelled(last);
         }
         let prepared = match prepare(cwd, stages) {
             Ok(prepared) => prepared,
@@ -169,7 +169,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
         let mut terminal = false;
         for (index, stage) in prepared.iter().enumerate() {
             if cancellation.is_cancelled() {
-                last = super::image_job::cancelled(last);
+                last = super::job::cancelled(last);
                 completed = false;
                 break;
             }
@@ -245,7 +245,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
                 return last;
             }
             if cancellation.is_cancelled() {
-                last = super::image_job::cancelled(last);
+                last = super::job::cancelled(last);
                 completed = false;
                 break;
             }
@@ -263,7 +263,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
                             if !metadata.is_file() {
                                 return Err(io::Error::other("staged output is not a regular file"));
                             }
-                            crate::image::image_rename::no_replace(&stage.output, &stage.destination)
+                            crate::image::publication::rename::no_replace(&stage.output, &stage.destination)
                         })
                         .map_err(|error| format!("image publication failed at {}; already published outputs and staging retained: {error}", stage.destination.display()))?;
                 }

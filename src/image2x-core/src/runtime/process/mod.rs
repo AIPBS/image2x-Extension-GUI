@@ -137,11 +137,10 @@ fn run_command_inner(
     }
     (result, cleanup_confirmed)
 }
-mod image_direct;
-mod image_job;
-pub(crate) use image_job::run_image_job_cancellable;
-pub(crate) use image_job::run_image_job_in_scope;
-pub(crate) use image_job::run_image_job_in_scope_with_allocator;
+mod image;
+pub(crate) use image::job::run_image_job_cancellable;
+pub(crate) use image::job::run_image_job_in_scope;
+pub(crate) use image::job::run_image_job_in_scope_with_allocator;
 
 pub fn run_image_job(
     program: &str,

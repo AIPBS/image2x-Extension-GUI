@@ -68,7 +68,7 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
             source,
             destination,
         } => {
-            crate::files::directory_swap::replace(checked(&source)?, checked(&destination)?)?;
+            crate::files::operation::swap::replace(checked(&source)?, checked(&destination)?)?;
             Ok(json!({}))
         }
         Movement::Output {
@@ -228,7 +228,7 @@ fn move_file(source: &Path, target: &Path, overwrite: bool) -> io::Result<()> {
             Err(error) if error.kind() == ErrorKind::CrossesDevices => {}
             Err(error) => return Err(error),
         }
-        super::file_service::persist(target, source)?;
+        crate::files::service::persist(target, source)?;
         return fs::remove_file(source).map_err(|error| {
             io::Error::other(format!(
                 "output copied to {}; source retained at {}: {error}",

@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::install::installer_support::{capture, command, download, verify, Workspace};
+use crate::install::staging::{capture, command, download, verify, Workspace};
 
 pub fn install(models: &Path) -> io::Result<()> {
     fs::create_dir_all(models)?;

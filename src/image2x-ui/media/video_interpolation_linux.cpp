@@ -1,11 +1,8 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
-#include "engine_identity.h"
-#include "media_planning_request.h"
+#include "video_plan_request.h"
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QProcess>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -13,41 +10,23 @@
 
 QJsonObject MainWindow::Video_InterpolationSettings() const
 {
-    const int index = ui->comboBox_Engine_VFI->currentIndex();
-    const EngineIdentity::Record identity =
-        EngineIdentity::resolve(backendClient, QStringLiteral("frame_interpolation"), index);
-    const QString engine = identity.engine;
-    // RIFE and IFRNet take the model chosen by the user; CAIN and DAIN fix it.
-    const QString model = index == 3 ? ui->comboBox_Model_IFRNet->currentText().trimmed()
-        : index == 0 ? ui->comboBox_Model_VFI->currentText().trimmed()
-        : identity.model;
-    QStringList ids;
-    if (ui->checkBox_MultiGPU_VFI->isChecked()) {
-        QString text = ui->lineEdit_MultiGPU_IDs_VFI->text().trimmed();
-        text.replace("，", ",").remove(" ").remove("　");
-        ids = text.split(",", Qt::SkipEmptyParts);
-        ids.removeDuplicates();
-    }
-    const QString gpu = ui->comboBox_GPUID_VFI->currentText().trimmed();
-    const bool autoAdjust = ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked();
-    const bool multiThread = ui->checkBox_MultiThread_VFI->isChecked();
-    return QJsonObject{
-        {"engine", engine}, {"model", model},
+    // The core owns the engine, model, device and attempt mapping.
+    return VideoPlan::interpolation(backendClient, {
+        {"engine_index", ui->comboBox_Engine_VFI->currentIndex()},
+        {"model_ifrnet", ui->comboBox_Model_IFRNet->currentText()},
+        {"model_vfi", ui->comboBox_Model_VFI->currentText()},
+        {"multi_gpu", ui->checkBox_MultiGPU_VFI->isChecked()},
+        {"gpu_ids", ui->lineEdit_MultiGPU_IDs_VFI->text()},
+        {"gpu", ui->comboBox_GPUID_VFI->currentText()},
         {"fps_multiple", ui->spinBox_MultipleOfFPS_VFI->value()},
         {"after_scale", ui->checkBox_VfiAfterScale_VFI->isChecked()},
         {"tta", ui->checkBox_TTA_VFI->isChecked()},
         {"uhd", ui->checkBox_UHD_VFI->isChecked()},
-        {"gpu", ui->checkBox_MultiGPU_VFI->isChecked() || gpu.compare("auto", Qt::CaseInsensitive) == 0
-            ? QJsonValue() : QJsonValue(gpu)},
-        {"gpu_ids", QJsonArray::fromStringList(ids)},
-        {"multi_gpu", ui->checkBox_MultiGPU_VFI->isChecked()},
-        {"multi_thread", multiThread},
+        {"multi_thread", ui->checkBox_MultiThread_VFI->isChecked()},
         {"threads", ui->spinBox_NumOfThreads_VFI->value()},
-        {"auto_adjust_threads", autoAdjust},
+        {"auto_adjust_threads", ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()},
         {"tile", ui->spinBox_TileSize_VFI->value()},
-        // The core raises the attempt count for automatic multi-threaded passes.
-        {"attempts", ui->spinBox_retry->value()}
-    };
+        {"attempts", ui->spinBox_retry->value()}});
 }
 
 int MainWindow::Video_Interpolation(int row)
@@ -61,52 +40,23 @@ int MainWindow::Video_Interpolation(int row)
         if (!interrupted) emit Send_progressbar_Add();
     };
     if (!backendClient) { fail(tr("The video backend is unavailable."), false); return 0; }
-    const bool videoSettings = ui->groupBox_video_settings->isChecked();
-    const QJsonObject conversion{
-        {"enabled", videoSettings}, {"ignore_frame_rate_mode", ui->checkBox_IgnoreFrameRateMode->isChecked()},
-        {"video_copy", ui->checkBox_vcodec_copy_2mp4->isChecked()},
-        {"audio_copy", ui->checkBox_acodec_copy_2mp4->isChecked()},
-        {"video_bitrate_kbps", ui->spinBox_bitrate_vid_2mp4->value()},
-        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio_2mp4->value()},
-        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_ExCommand_2mp4->text().trimmed()))}
-    };
-    QString outputDiagnostic;
-    const QJsonArray outputOptions = MediaPlanning::videoOutputOptions(backendClient, {
-        {"enabled", videoSettings},
-        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_vid->text().trimmed()))},
-        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_audio->text().trimmed()))},
-        {"audio_present", false},
-        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
-        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_pixformat->text().trimmed()))},
-        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_ExCommand_output->text().trimmed()))}}, &outputDiagnostic);
-    if (outputOptions.isEmpty()) {
-        fail(tr("Invalid video output settings: ") + outputDiagnostic, false);
+    const VideoPlan::Outcome plan = VideoPlan::completion(backendClient,
+        VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()));
+    if (!plan.ok()) {
+        fail(tr("Invalid video output settings: "), false);
         return 0;
     }
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
-    const QJsonObject request{
-        {"type", "process_video_interpolation"}, {"id", id}, {"source", source}, {"queue_row", row},
-        {"interpolation", Video_InterpolationSettings()}, {"timeout_ms", timeout},
-        {"bitrate_kbps", videoSettings ? ui->spinBox_bitrate_vid->value() : 0},
-        {"conversion", conversion},
-        {"output_options", outputOptions},
-        {"audio_output_options", QJsonArray()},
-        {"denoise_level", ui->checkBox_AudioDenoise->isChecked()
-            ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
-        {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},
-        {"segment_duration", ui->checkBox_ProcessVideoBySegment->isChecked()
-            ? QJsonValue(ui->spinBox_SegmentDuration->value()) : QJsonValue()},
-        {"delete_original", ui->checkBox_DelOriginal->isChecked()},
-        {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
-        {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
-        {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
-        {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
-        {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
-        {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
-        {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}
-    };
+    QJsonObject request = plan.request;
+    request.insert("type", "process_video_interpolation");
+    request.insert("id", id);
+    request.insert("source", source);
+    request.insert("queue_row", row);
+    request.insert("timeout_ms", timeout);
+    request.insert("interpolation", Video_InterpolationSettings());
     bool accepted = false, showing = false, progressWarning = false, uhdReported = false;
     QString shownStage;
     int shownTotal = -1;

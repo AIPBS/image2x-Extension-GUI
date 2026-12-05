@@ -299,6 +299,12 @@ pub fn handle_line_with_disconnect(
                 capabilities.push(serde_json::json!("anime4k_devices"));
                 capabilities.push(serde_json::json!("gif_plan"));
                 capabilities.push(serde_json::json!("caffe_selection"));
+                capabilities.push(serde_json::json!("video_upscale_plan"));
+                capabilities.push(serde_json::json!("video_real_plan"));
+                capabilities.push(serde_json::json!("video_completion_plan"));
+                capabilities.push(serde_json::json!("video_interpolation_plan"));
+                capabilities.push(serde_json::json!("frame_config"));
+                capabilities.push(serde_json::json!("frame_rounds"));
             }
             hello
         }),
@@ -890,6 +896,50 @@ pub fn handle_line_with_disconnect(
             id,
             "video_output_options",
             serde_json::json!({"options": video::output::options::plan(&settings)}),
+        ),
+        Request::VideoUpscalePlan { id, plan } => match video::plan::upscale::plan(&plan) {
+            Ok(request) => Response::ok(
+                id,
+                "video_upscale_plan",
+                serde_json::json!({"request": request}),
+            ),
+            Err(rejection) => Response::ok(
+                id,
+                "video_upscale_plan",
+                serde_json::json!({"rejection": rejection}),
+            ),
+        },
+        Request::VideoRealPlan { id, plan } => match video::plan::real::plan(&plan) {
+            Ok(request) => Response::ok(
+                id,
+                "video_real_plan",
+                serde_json::json!({"request": request}),
+            ),
+            Err(rejection) => Response::ok(
+                id,
+                "video_real_plan",
+                serde_json::json!({"rejection": rejection}),
+            ),
+        },
+        Request::VideoCompletionPlan { id, plan } => Response::ok(
+            id,
+            "video_completion_plan",
+            serde_json::json!({"request": video::plan::completion::request(&plan)}),
+        ),
+        Request::VideoInterpolationPlan { id, plan } => Response::ok(
+            id,
+            "video_interpolation_plan",
+            serde_json::json!({"settings": video::plan::interpolation::plan(&plan)}),
+        ),
+        Request::FrameConfig { id, plan } => Response::ok(
+            id,
+            "frame_config",
+            crate::engines::frame::request::config(&plan),
+        ),
+        Request::FrameRounds { id, plan } => Response::ok(
+            id,
+            "frame_rounds",
+            crate::engines::frame::request::rounds(&plan),
         ),
         Request::MediaRetryCount {
             id,

@@ -75,6 +75,37 @@ inline QString newId()
     return QStringLiteral("frames-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
 }
 
+// The core owns the IFRNet argv and the automatic-UHD decision; the caller
+// supplies the inspected frame dimensions and the widget values.
+inline QJsonObject config(const BackendClient *client, QJsonObject values)
+{
+    if (!client) return {};
+    const QString id = QStringLiteral("frame-config-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    values.insert(QStringLiteral("type"), QStringLiteral("frame_config"));
+    values.insert(QStringLiteral("id"), id);
+    const QJsonObject response = client->runRequestBlocking(values, 3000);
+    if (response.value("id").toString() != id || !response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("frame_config"))
+        return {};
+    return response.value("data").toObject();
+}
+
+// One entry per doubling pass, with the exact source and output folders.
+inline QJsonArray rounds(const BackendClient *client, QJsonObject values)
+{
+    if (!client) return {};
+    const QString id = QStringLiteral("frame-rounds-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    values.insert(QStringLiteral("type"), QStringLiteral("frame_rounds"));
+    values.insert(QStringLiteral("id"), id);
+    const QJsonObject response = client->runRequestBlocking(values, 3000);
+    if (response.value("id").toString() != id || !response.value("ok").toBool()
+        || response.value("event").toString() != QStringLiteral("frame_rounds"))
+        return {};
+    return response.value("data").toObject().value("rounds").toArray();
+}
+
 inline QJsonObject cancel(const QString &id, const QString &targetId)
 {
     return QJsonObject{{QStringLiteral("type"), QStringLiteral("cancel_frames")},

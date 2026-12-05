@@ -84,29 +84,23 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + SourcePath);
         return std::nullopt;
     }
-    bool isUhdInput=false;
+    int original_width = 0, original_height = 0;
     if(ui->checkBox_UHD_VFI->isChecked()==false)
     {
-        QString ImgName_tmp;
-        QMap<QString,int> res_map;
-        int original_height;
-        int original_width;
         bool inspectedFrame = false;
         for(int i=0; i<SourceImagesNames.size(); i++)
         {
-            ImgName_tmp = SourceImagesNames.at(i);
+            const QString ImgName_tmp = SourceImagesNames.at(i);
             QFileInfo ImgName_tmp_info(ImgName_tmp);
             if(ImgName_tmp_info.suffix()=="png")
             {
                 const auto dimensions = Image_Gif_Read_Resolution(SourcePath+"/"+ImgName_tmp);
                 if (!dimensions) continue;
-                res_map = *dimensions;
-                original_height = res_map["height"];
-                original_width = res_map["width"];
+                original_height = dimensions->value("height");
+                original_width = dimensions->value("width");
                 if(original_height>0 && original_width>0)//判断是否读取失败
                 {
                     inspectedFrame = true;
-                    isUhdInput = ((original_height*original_width)>=8294400);
                     break;
                 }
             }
@@ -116,7 +110,24 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
             return false;
         }
     }
-    if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
+    // The core decides the automatic UHD mode from the inspected frame size.
+    const QJsonObject config = FrameRequest::config(backendClient, {
+        {"tta", ui->checkBox_TTA_VFI->isChecked()},
+        {"configured_uhd", ui->checkBox_UHD_VFI->isChecked()},
+        {"reduced_threads", isSuccessiveFailuresDetected_VFI},
+        {"multi_gpu", ui->checkBox_MultiGPU_VFI->isChecked()},
+        {"gpu", ui->comboBox_GPUID_VFI->currentText()},
+        {"gpu_ids", ui->lineEdit_MultiGPU_IDs_VFI->text()},
+        {"threads", ui->spinBox_NumOfThreads_VFI->value()},
+        {"model", ui->comboBox_Model_IFRNet->currentText()},
+        {"width", original_width}, {"height", original_height}});
+    if(config.isEmpty())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
+        return false;
+    }
+    const bool isUhdInput = config.value("uhd").toBool();
+    if(isUhdInput==true)emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================
     int FileNum_MAX = SourceImagesNames.size() * ui->spinBox_MultipleOfFPS_VFI->value();
     int FileNum_New = 0;
@@ -126,7 +137,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     int MultiFPS_MAX = ui->spinBox_MultipleOfFPS_VFI->value();
     const FrameRequest::JobSettings frameSettings{
         3, ui->comboBox_Model_IFRNet->currentText().trimmed(),
-        QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)),
+        QProcess::splitCommand(config.value("config").toString()),
         MultiFPS_MAX, retryCount, ui->checkBox_ShowInterPro->isChecked()};
     const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
         SourceImagesNames.size(), FileNum_MAX, isUhdInput);
@@ -143,27 +154,18 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         ReportCurrentFileStart(SourcePath.split("/").last(),FileNum_MAX);
     }
     //========
-    for(int MultiFPS_curr = MultiFPS_Init; MultiFPS_curr<=MultiFPS_MAX; MultiFPS_curr*=2)
+    // The core names every doubling round and flags the intermediate sources.
+    const QJsonArray rounds = FrameRequest::rounds(backendClient, {
+        {"initial", MultiFPS_Init}, {"maximum", MultiFPS_MAX},
+        {"source", SourcePath}, {"output", OutputPath}});
+    for(const QJsonValue &value : rounds)
     {
+        const QJsonObject round = value.toObject();
+        const QString SourcePath_Curr = round.value("source").toString();
+        const QString OutputPath_Curr = round.value("output").toString();
+        const bool isFinalRound = round.value("final").toBool();
+        const bool cleanupSource = round.value("cleanup_source").toBool();
         bool isThisRoundSucceed = false;
-        QString OutputPath_Curr = "";
-        QString SourcePath_Curr = "";
-        if(MultiFPS_curr == MultiFPS_Init)
-        {
-            SourcePath_Curr = SourcePath;
-        }
-        else
-        {
-            SourcePath_Curr = OutputPath+"_"+QString::number(MultiFPS_curr/2);
-        }
-        if(MultiFPS_curr == MultiFPS_MAX)
-        {
-            OutputPath_Curr = OutputPath;
-        }
-        else
-        {
-            OutputPath_Curr = OutputPath+"_"+QString::number(MultiFPS_curr);
-        }
         QStringList roundSourceFrames;
         if (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &roundSourceFrames))
         {
@@ -245,7 +247,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                 if (result.finished)
                 {
                     file_DelDir(OutputPath_Curr);
-                    if (stopRequested.load() && SourcePath_Curr != SourcePath)
+                    if (stopRequested.load() && cleanupSource)
                         file_DelDir(SourcePath_Curr);
                 }
             }
@@ -256,9 +258,9 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         }
         if(isThisRoundSucceed==true)
         {
-            if(MultiFPS_curr == MultiFPS_MAX)
+            if(isFinalRound)
             {
-                if(SourcePath_Curr != SourcePath)file_DelDir(SourcePath_Curr);
+                if(cleanupSource)file_DelDir(SourcePath_Curr);
                 emit Send_TextBrowser_NewMessage(tr("Finish interpolating frames (IFRNet) in:[")+SourcePath+"]");
                 if(is_progressBar_CurrentFile_available)
                 {
@@ -268,7 +270,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
             }
             else
             {
-                if(SourcePath_Curr != SourcePath)file_DelDir(SourcePath_Curr);
+                if(cleanupSource)file_DelDir(SourcePath_Curr);
             }
         }
         else
@@ -291,92 +293,6 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     }
     //=======
     return false;
-}
-
-QString MainWindow::IFRNet_ReadConfig(bool isUhdInput,int)
-{
-    QString VFI_Config = " ";
-    //TTA
-    if(ui->checkBox_TTA_VFI->isChecked())
-    {
-        VFI_Config.append("-x ");
-    }
-    //UHD
-    if(ui->checkBox_UHD_VFI->isChecked() || isUhdInput)
-    {
-        VFI_Config.append("-u ");
-    }
-    //GPU & 多线程
-    int NumOfThreads_VFI = 1;
-    if(isSuccessiveFailuresDetected_VFI==false)
-    {
-        NumOfThreads_VFI = ui->spinBox_NumOfThreads_VFI->value();
-    }
-    if(ui->checkBox_MultiGPU_VFI->isChecked()==false)
-    {
-        //单显卡
-        if(ui->comboBox_GPUID_VFI->currentText().trimmed().toLower()!="auto")
-        {
-            VFI_Config.append("-g "+ui->comboBox_GPUID_VFI->currentText().trimmed()+" ");
-        }
-        QString jobs_num_str = QString("%1").arg(NumOfThreads_VFI);
-        VFI_Config.append(QString("-j "+jobs_num_str+":"+jobs_num_str+":"+jobs_num_str+" "));
-    }
-    else
-    {
-        //多显卡
-        QString GPU_IDs_str = ui->lineEdit_MultiGPU_IDs_VFI->text().trimmed().trimmed().replace("，",",").remove(" ").remove("　");
-        if(GPU_IDs_str.right(1)==",")
-        {
-            GPU_IDs_str = GPU_IDs_str.left(GPU_IDs_str.length() - 1);
-        }
-        QStringList GPU_IDs_StrList = GPU_IDs_str.split(",");
-        GPU_IDs_StrList.removeAll("");
-        GPU_IDs_StrList.removeDuplicates();
-        if(GPU_IDs_StrList.isEmpty())
-        {
-            QString jobs_num_str = QString("%1").arg(NumOfThreads_VFI);
-            VFI_Config.append(QString("-j "+jobs_num_str+":"+jobs_num_str+":"+jobs_num_str+" "));
-        }
-        else
-        {
-            GPU_IDs_str = "";
-            for(int i=0; i<GPU_IDs_StrList.size(); i++)
-            {
-                if(i==0)
-                {
-                    GPU_IDs_str.append(GPU_IDs_StrList.at(i));
-                }
-                else
-                {
-                    GPU_IDs_str.append(","+GPU_IDs_StrList.at(i));
-                }
-            }
-            VFI_Config.append("-g "+GPU_IDs_str+" ");
-            int NumOfThreads_AVG = NumOfThreads_VFI / GPU_IDs_StrList.size();
-            if(NumOfThreads_AVG<1)NumOfThreads_AVG=1;
-            int NumOfThreads_Total = NumOfThreads_AVG * GPU_IDs_StrList.size();
-            QString NumOfThreads_AVG_str = QString("%1").arg(NumOfThreads_AVG);
-            QString NumOfThreads_Total_str = QString("%1").arg(NumOfThreads_Total);
-            QString Jobs_Str = "";
-            for(int i=0; i<GPU_IDs_StrList.size(); i++)
-            {
-                if(i==0)
-                {
-                    Jobs_Str.append(NumOfThreads_AVG_str);
-                }
-                else
-                {
-                    Jobs_Str.append(","+NumOfThreads_AVG_str);
-                }
-            }
-            VFI_Config.append(QString("-j "+NumOfThreads_Total_str+":"+Jobs_Str+":"+NumOfThreads_Total_str+" "));
-        }
-    }
-    //Model
-    VFI_Config.append("-m \""+ui->comboBox_Model_IFRNet->currentText().trimmed()+"\" ");
-    //========================
-    return VFI_Config;
 }
 
 /*

@@ -1,11 +1,11 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
-#include "engine_identity.h"
-#include "media_planning_request.h"
+#include "gpu_selection_request.h"
+#include "video_plan_request.h"
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QProcess>
+#include <QMutexLocker>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -26,122 +26,52 @@ int MainWindow::Video_RealNCNN(int row)
         fail(tr("Unable to inspect video resolution settings: ") + resolution.error);
         return 0;
     }
+    QJsonArray devicesRealsr, devicesRealEsrgan;
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+        devicesRealsr = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+        devicesRealEsrgan = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
+    }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
-    const int selected = ui->comboBox_Engine_Video->currentIndex();
-    const EngineIdentity::Record identity =
-        EngineIdentity::resolve(backendClient, QStringLiteral("video"), selected);
-    if (!identity.isValid()) {
-        fail(tr("The selected video engine is unavailable."));
+    const VideoPlan::Outcome plan = VideoPlan::real(backendClient, {
+        {"engine_index", ui->comboBox_Engine_Video->currentIndex()},
+        {"scale", ui->doubleSpinBox_ScaleRatio_video->value()},
+        {"threads", ui->spinBox_ThreadNum_video_internal->value()},
+        {"custom", custom},
+        {"custom_width", resolution.record.value("width").toInt()},
+        {"custom_height", resolution.record.value("height").toInt()},
+        {"aspect_mode", int(CustRes_AspectRatioMode)},
+        {"denoise", ui->spinBox_DenoiseLevel_video->value()},
+        {"realsr_model", ui->comboBox_Model_RealsrNCNNVulkan->currentIndex()},
+        {"realsr_gpu", ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()},
+        {"realsr_tile", ui->spinBox_TileSize_RealsrNCNNVulkan->value()},
+        {"realsr_tta", ui->checkBox_TTA_RealsrNCNNVulkan->isChecked()},
+        {"realsr_multi", ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked()},
+        {"realesrgan_style_2d", ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0},
+        {"realesrgan_model_2d", ui->comboBox_Model_2D_RealESRGAN->currentText()},
+        {"realesrgan_model_3d", ui->comboBox_Model_3D_RealESRGAN->currentText()},
+        {"realesrgan_gpu", ui->comboBox_GPUID_RealESRGAN->currentText()},
+        {"realesrgan_tile", ui->spinBox_TileSize_RealESRGAN->value()},
+        {"realesrgan_tta", ui->checkBox_TTA_RealESRGAN->isChecked()},
+        {"devices_realsr", devicesRealsr},
+        {"devices_realesrgan", devicesRealEsrgan},
+        {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())}});
+    if (!plan.ok()) {
+        fail(VideoPlan::rejection(plan));
         return 0;
     }
-    const QString engine = identity.engine;
-    QString model, gpu;
-    int tile = 0, denoise = ui->spinBox_DenoiseLevel_video->value();
-    bool multi = false, tta = false, always2 = false;
-    if (selected == 5) {
-        denoise = 0;
-        model = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0 ? "realsr-df2k-jpeg" : "realsr-df2k";
-        gpu = ui->comboBox_GPUID_RealsrNCNNVulkan->currentText();
-        tile = ui->spinBox_TileSize_RealsrNCNNVulkan->value();
-        tta = ui->checkBox_TTA_RealsrNCNNVulkan->isChecked();
-        multi = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
-    } else if (selected == 7) {
-        model = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0
-            ? ui->comboBox_Model_2D_RealESRGAN->currentText() : ui->comboBox_Model_3D_RealESRGAN->currentText();
-        gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
-        tile = ui->spinBox_TileSize_RealESRGAN->value();
-        tta = ui->checkBox_TTA_RealESRGAN->isChecked();
-        multi = tta;
-    } else if (selected == 8) {
-        const QStringList variants{"models-se", "models-pro", "models-nose"};
-        const int variant = ui->comboBox_ModelVariant_RealCUGAN->currentIndex();
-        if (variant < 0 || variant >= variants.size()) { fail(tr("Invalid Real-CUGAN model.")); return 0; }
-        model = variants.at(variant);
-        gpu = ui->comboBox_GPUID_RealCUGAN->currentText();
-        tile = ui->spinBox_TileSize_RealCUGAN->value();
-        tta = ui->checkBox_TTA_RealCUGAN->isChecked();
-        multi = ui->checkBox_OutPath_isEnabled->isChecked();
-        always2 = ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked();
-        denoise = ui->comboBox_Denoise_RealCUGAN->currentIndex();
-    } else {
-        fail(tr("The selected video engine is unavailable."));
-        return 0;
-    }
-    const int threads = ui->spinBox_ThreadNum_video_internal->value();
-    QJsonArray devices;
-    if (multi) {
-        QList<QMap<QString, QString>> selectedDevices;
-        if (selected == 5) {
-            QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
-            selectedDevices = GPUIDs_List_MultiGPU_RealsrNcnnVulkan;
-        } else if (selected == 7) {
-            QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
-            selectedDevices = GPUIDs_List_MultiGPU_RealESRGAN;
-        } else {
-            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-            selectedDevices = GPUIDs_List_MultiGPU_RealCUGAN;
-        }
-        for (const auto &device : selectedDevices) {
-            if (device.value("isEnabled") != "true") continue;
-            bool valid = false;
-            const uint tileSize = device.value("TileSize").toUInt(&valid);
-            if (!valid || device.value("ID").isEmpty()) {
-                fail(tr("Invalid video GPU settings."));
-                return 0;
-            }
-            devices.append(QJsonObject{{"id", device.value("ID")}, {"tile", double(tileSize)}});
-        }
-    }
-    const QJsonObject settings{{"model", model}, {"gpu", gpu == "auto" ? QJsonValue() : QJsonValue(gpu)},
-        {"tile", tile}, {"threads", QString("%1:%1:%1").arg(threads)}, {"tta", tta},
-        {"gpu_on_demand", multi}, {"always_use_2x", always2}};
-    const QJsonObject outputSettings{
-        {"enabled", ui->groupBox_video_settings->isChecked()},
-        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_vid->text().trimmed()))},
-        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_audio->text().trimmed()))},
-        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
-        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_pixformat->text().trimmed()))},
-        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_ExCommand_output->text().trimmed()))}
-    };
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
-    const bool videoSettings = ui->groupBox_video_settings->isChecked();
-    QString retryDiagnostic;
-    const QJsonObject retry = MediaPlanning::retryCount(backendClient, ui->spinBox_retry->value(),
-        ForceRetryCount, &retryDiagnostic);
-    if (retry.isEmpty()) {
-        fail(tr("Invalid video retry settings: ") + retryDiagnostic);
-        return 0;
-    }
-    QJsonObject request{
-        {"type", "process_video_real"}, {"id", id}, {"input_path", source}, {"engine", engine},
-        {"settings", settings}, {"requested_scale", ui->doubleSpinBox_ScaleRatio_video->value()},
-        {"gpu_devices", multi ? QJsonValue(devices) : QJsonValue()},
-        {"gpu_threads", multi ? QJsonValue(threads) : QJsonValue()},
-        {"custom_width", custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue()},
-        {"custom_height", custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue()},
-        {"aspect", CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? "ignore"
-            : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? "fit" : "expand"},
-        {"denoise", denoise}, {"retry_count", retry.value("retry_count")},
-        {"timeout_ms", timeout}, {"bitrate_kbps", videoSettings ? ui->spinBox_bitrate_vid->value() : 0},
-        {"segment_enabled", ui->checkBox_ProcessVideoBySegment->isChecked()},
-        {"segment_duration", ui->spinBox_SegmentDuration->value()},
-        {"options", QJsonArray()}, {"output_settings", outputSettings},
-        {"audio_denoise", ui->checkBox_AudioDenoise->isChecked() ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
-        {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},
-        {"conversion", QJsonObject{{"enabled", videoSettings}, {"ignore_frame_rate_mode", ui->checkBox_IgnoreFrameRateMode->isChecked()},
-            {"video_copy", ui->checkBox_vcodec_copy_2mp4->isChecked()}, {"audio_copy", ui->checkBox_acodec_copy_2mp4->isChecked()},
-            {"video_bitrate_kbps", ui->spinBox_bitrate_vid_2mp4->value()}, {"audio_bitrate_kbps", ui->spinBox_bitrate_audio_2mp4->value()},
-            {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_ExCommand_2mp4->text().trimmed()))}}},
-        {"finish", QJsonObject{{"delete_original", ui->checkBox_DelOriginal->isChecked()},
-            {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
-            {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
-            {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
-            {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
-            {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
-            {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}}}
-    };
+    QJsonObject request = plan.request;
+    request.insert("type", "process_video_real");
+    request.insert("id", id);
+    request.insert("input_path", source);
+    request.insert("timeout_ms", timeout);
     if (ui->groupBox_FrameInterpolation->isChecked()) {
         request.insert("interpolation", Video_InterpolationSettings());
         request.insert("queue_row", row);

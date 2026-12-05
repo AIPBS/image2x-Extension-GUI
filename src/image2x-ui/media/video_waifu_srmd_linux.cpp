@@ -2,13 +2,13 @@
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
 #include "caffe_settings.h"
-#include "engine_identity.h"
 #include "gif_engine_settings.h"
-#include "media_planning_request.h"
+#include "engine_identity.h"
+#include "gpu_selection_request.h"
+#include "video_plan_request.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QMutexLocker>
-#include <QProcess>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -24,186 +24,77 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, interrupted ? "Interrupted" : "Failed");
         if (!interrupted) emit Send_progressbar_Add();
     };
-    if (engineIndex != 0 && engineIndex != 1 && engineIndex != 2 && engineIndex != 3 && engineIndex != 4 && engineIndex != 6) {
-        fail(tr("The selected video engine is unavailable."), false);
-        return 0;
-    }
     const auto resolution = CustRes_lookup(source);
     if (!backendClient || resolution.status == ResolutionLookup::Status::Error) {
         fail(tr("Unable to inspect video settings: ") + source, false);
         return 0;
     }
+    QJsonArray devicesWaifu, devicesConverter, devicesSrmd;
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        devicesWaifu = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+        devicesConverter = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+        devicesSrmd = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+    }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
-    const bool waifu = engineIndex == 0;
-    const bool cuda = engineIndex == 6;
-    const bool caffe = engineIndex == 4;
-    const QStringList models2d{"anime_style_art", "anime_style_art_rgb", "cunet", "photo",
-        "upconv_7_anime_style_art_rgb", "upconv_7_photo", "upresnet10"};
-    const QStringList models3d{"upconv_7_photo", "photo"};
-    const bool is2d = ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0;
-    const QStringList &models = is2d ? models2d : models3d;
-    const int modelIndex = is2d ? ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()
-                                : ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex();
-    const QStringList modes{"cpu", "gpu", "cudnn"};
-    const int modeIndex = ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex();
-    const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
-    if (caffe && (caffeSettings.isEmpty() || modelIndex < 0
-        || modelIndex >= models.size() || modeIndex < 0 || modeIndex >= modes.size())) {
-        fail(tr("Invalid or unsupported Caffe video settings."), false);
-        return 0;
-    }
-    const bool converter = engineIndex == 1;
-    const bool anime = engineIndex == 2;
-    const QJsonObject animeSettings = anime
-        ? GifEngineSettings::read(ui, 3,
-              EngineIdentity::resolve(backendClient, QStringLiteral("gif"), 3))
-        : QJsonObject();
-    if (anime && animeSettings.isEmpty()) {
-        fail(tr("Invalid Anime4K device settings."), false);
-        return 0;
-    }
-    const EngineIdentity::Record identity =
-        EngineIdentity::resolve(backendClient, QStringLiteral("video"), engineIndex);
-    if (!identity.isValid()) {
-        fail(tr("The selected video engine is unavailable."), false);
-        return 0;
-    }
-    const QString engine = identity.engine;
-    const QString model = waifu
-        ? (ui->comboBox_model_vulkan->currentIndex() == 1 ? QStringLiteral("waifu2x-cunet")
-           : ui->comboBox_ImageStyle->currentIndex() == 0 ? QStringLiteral("waifu2x-upconv-anime")
-                                                          : QStringLiteral("waifu2x-upconv-photo"))
-        : caffe ? models.value(modelIndex) : identity.model;
-    const bool multi = waifu
-        ? ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked()
-            && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex() == 0
-        : converter ? ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()
-        : anime ? !animeSettings.value("devices").toArray().isEmpty()
-        : !cuda && !caffe && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
-    QJsonArray devices;
-    if (multi && anime) {
-        QString text = ui->lineEdit_GPUs_Anime4k->text().trimmed();
-        text.remove(" ").remove(QStringLiteral("　"));
-        QStringList entries = text.split(':', Qt::SkipEmptyParts);
-        entries.removeDuplicates();
-        for (const QString &entry : entries) {
-            const QStringList pair = entry.split(',');
-            bool platformOk = false, deviceOk = false;
-            if (pair.size() != 2) {
-                fail(tr("Invalid Anime4K device settings."), false);
-                return 0;
-            }
-            const uint platform = pair.at(0).toUInt(&platformOk);
-            const uint device = pair.at(1).toUInt(&deviceOk);
-            if (!platformOk || !deviceOk) {
-                fail(tr("Invalid Anime4K device settings."), false);
-                return 0;
-            }
-            devices.append(QJsonObject{{"id", QString::number(platform)}, {"tile", double(device)}});
-        }
-        if (devices.isEmpty()) {
-            fail(tr("No Anime4K device is configured."), false);
-            return 0;
-        }
-    } else if (multi) {
-        QMutex *mutex = waifu ? &MultiGPU_QMutex_Waifu2xNCNNVulkan
-            : converter ? &MultiGPU_QMutex_Waifu2xConverter : &MultiGPU_QMutex_SrmdNcnnVulkan;
-        QMutexLocker lock(mutex);
-        const auto &entries = waifu ? GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan
-            : converter ? GPUIDs_List_MultiGPU_Waifu2xConverter : GPUIDs_List_MultiGPU_SrmdNcnnVulkan;
-        for (const auto &entry : entries) {
-            if (entry.value("isEnabled") != "true") continue;
-            bool ok = false;
-            const uint tile = entry.value("TileSize").toUInt(&ok);
-            if (!ok || entry.value("ID").isEmpty()) {
-                fail(tr("Invalid video GPU settings."), false);
-                return 0;
-            }
-            devices.append(QJsonObject{{"id", entry.value("ID")}, {"tile", int(tile)}});
-        }
-        if (devices.isEmpty()) {
-            fail(tr("No video GPU is enabled."), false);
-            return 0;
-        }
-    }
-    const QString gpu = cuda || caffe ? QString() : waifu ? ui->comboBox_GPUID->currentText()
-        : converter ? ui->comboBox_TargetProcessor_converter->currentText()
-        : anime ? QStringLiteral("auto") : ui->comboBox_GPUID_srmd->currentText();
-    bool validProcessor = false;
-    const uint processor = gpu.toUInt(&validProcessor);
-    if (converter && gpu != QStringLiteral("auto") && !validProcessor) {
-        fail(tr("Invalid Converter processor."), false);
-        return 0;
-    }
-    const QString aspect = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("ignore")
-        : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit") : QStringLiteral("expand");
-    const QJsonObject conversion{
-        {"enabled", ui->groupBox_video_settings->isChecked()},
-        {"ignore_frame_rate_mode", ui->checkBox_IgnoreFrameRateMode->isChecked()},
-        {"video_copy", ui->checkBox_vcodec_copy_2mp4->isChecked()},
-        {"audio_copy", ui->checkBox_acodec_copy_2mp4->isChecked()},
-        {"video_bitrate_kbps", ui->spinBox_bitrate_vid_2mp4->value()},
-        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio_2mp4->value()},
-        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_ExCommand_2mp4->text().trimmed()))}};
-    QString outputDiagnostic;
-    const QJsonArray outputOptions = MediaPlanning::videoOutputOptions(backendClient, {
-        {"enabled", ui->groupBox_video_settings->isChecked()},
-        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_vid->text().trimmed()))},
-        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_encoder_audio->text().trimmed()))},
-        {"audio_present", false},
-        {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
-        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(ui->lineEdit_pixformat->text().trimmed()))},
-        {"extra_options", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_ExCommand_output->text().trimmed()))}}, &outputDiagnostic);
-    QString retryDiagnostic;
-    const QJsonObject retry = MediaPlanning::retryCount(backendClient, ui->spinBox_retry->value(),
-        ForceRetryCount, &retryDiagnostic);
-    if (outputOptions.isEmpty() || retry.isEmpty()) {
-        fail(tr("Invalid video output settings: ")
-            + (outputDiagnostic.isEmpty() ? retryDiagnostic : outputDiagnostic), false);
+    const VideoPlan::Outcome plan = VideoPlan::upscale(backendClient, {
+        {"engine_index", engineIndex},
+        {"scale", ui->doubleSpinBox_ScaleRatio_video->value()},
+        {"denoise", ui->spinBox_DenoiseLevel_video->value()},
+        {"threads", ui->spinBox_ThreadNum_video_internal->value()},
+        {"custom", custom},
+        {"custom_width", resolution.record.value("width").toInt()},
+        {"custom_height", resolution.record.value("height").toInt()},
+        {"aspect_mode", int(CustRes_AspectRatioMode)},
+        {"style_2d", ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0},
+        {"model_2d", ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()},
+        {"model_3d", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex()},
+        {"process_mode", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()},
+        {"caffe", CaffeSettings::read(ui)},
+        {"anime", GifEngineSettings::read(ui, 3,
+            EngineIdentity::resolve(backendClient, QStringLiteral("gif"), 3))},
+        {"anime_devices", ui->lineEdit_GPUs_Anime4k->text()},
+        {"waifu_variant", ui->comboBox_model_vulkan->currentIndex()},
+        {"waifu_style", ui->comboBox_ImageStyle->currentIndex()},
+        {"waifu_version", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()},
+        {"multi_waifu", ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked()},
+        {"multi_converter", ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()},
+        {"multi_srmd", ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked()},
+        {"gpu_waifu", ui->comboBox_GPUID->currentText()},
+        {"gpu_converter", ui->comboBox_TargetProcessor_converter->currentText()},
+        {"gpu_srmd", ui->comboBox_GPUID_srmd->currentText()},
+        {"tile_waifu", ui->spinBox_TileSize->value()},
+        {"tile_converter", ui->spinBox_BlockSize_converter->value()},
+        {"tile_srmd", ui->spinBox_TileSize_srmd->value()},
+        {"tta_caffe", ui->checkBox_TTA_Waifu2xCaffe->isChecked()},
+        {"tta_waifu", ui->checkBox_TTA_vulkan->isChecked()},
+        {"tta_converter", ui->checkBox_TTA_converter->isChecked()},
+        {"tta_srmd", ui->checkBox_TTA_srmd->isChecked()},
+        {"converter_disable_gpu", ui->checkBox_DisableGPU_converter->isChecked()},
+        {"converter_force_opencl", ui->checkBox_ForceOpenCL_converter->isChecked()},
+        {"devices_waifu", devicesWaifu},
+        {"devices_converter", devicesConverter},
+        {"devices_srmd", devicesSrmd},
+        {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())}});
+    if (!plan.ok()) {
+        fail(VideoPlan::rejection(plan), false);
         return 0;
     }
     const QString id = QStringLiteral("video-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
-    QJsonObject request{
-        {"type", "video_upscale"}, {"id", id}, {"source", source}, {"engine", engine}, {"model", model},
-        {"scale", ui->doubleSpinBox_ScaleRatio_video->value()},
-        {"custom_width", custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue()},
-        {"custom_height", custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue()},
-        {"denoise", ui->spinBox_DenoiseLevel_video->value()},
-        {"tta", cuda ? false : caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
-            : waifu ? ui->checkBox_TTA_vulkan->isChecked() : converter ? ui->checkBox_TTA_converter->isChecked() : ui->checkBox_TTA_srmd->isChecked()},
-        {"gpu", gpu.isEmpty() || gpu == "auto" ? QJsonValue() : QJsonValue(gpu)},
-        {"tile", cuda || caffe ? 0 : waifu ? ui->spinBox_TileSize->value()
-            : converter ? ui->spinBox_BlockSize_converter->value() : ui->spinBox_TileSize_srmd->value()},
-        {"devices", devices}, {"threads", ui->spinBox_ThreadNum_video_internal->value()},
-        {"retry_count", retry.value("retry_count")}, {"timeout_ms", timeout},
-        {"bitrate_kbps", ui->groupBox_video_settings->isChecked() ? ui->spinBox_bitrate_vid->value() : 0},
-        {"aspect", aspect}, {"conversion", conversion},
-        {"output_options", outputOptions},
-        {"audio_output_options", QJsonArray()},
-        {"denoise_level", ui->checkBox_AudioDenoise->isChecked()
-            ? QJsonValue(ui->doubleSpinBox_AudioDenoiseLevel->value()) : QJsonValue()},
-        {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},
-        {"segment_duration", ui->checkBox_ProcessVideoBySegment->isChecked()
-            ? QJsonValue(ui->spinBox_SegmentDuration->value()) : QJsonValue()},
-        {"delete_original", ui->checkBox_DelOriginal->isChecked()},
-        {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
-        {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
-        {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
-        {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
-        {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
-        {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()}, {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}};
-    if (caffe) request.insert("caffe", caffeSettings);
-    if (converter) {
-        request.insert("converter", QJsonObject{
-            {"processor", gpu == QStringLiteral("auto") ? QJsonValue() : QJsonValue(double(processor))},
-            {"block_size", ui->spinBox_BlockSize_converter->value()},
-            {"disable_gpu", ui->checkBox_DisableGPU_converter->isChecked()},
-            {"force_opencl", ui->checkBox_ForceOpenCL_converter->isChecked()},
-            {"tta", ui->checkBox_TTA_converter->isChecked()}});
-    }
-    if (anime) request.insert("anime", animeSettings.value("anime"));
+    QJsonObject request = plan.request;
+    request.insert("type", "video_upscale");
+    request.insert("id", id);
+    request.insert("source", source);
+    request.insert("timeout_ms", timeout);
     if (ui->groupBox_FrameInterpolation->isChecked()) {
         request.insert("interpolation", Video_InterpolationSettings());
         request.insert("queue_row", rowNum);

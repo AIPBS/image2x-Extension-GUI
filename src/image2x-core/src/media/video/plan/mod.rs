@@ -1,0 +1,21 @@
+// Copyright (C) 2026 AIPEAC
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published
+// by the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+
+//! Request planning for the video paths.
+//!
+//! The UI sends the raw widget values. Every mapping decision lives here:
+//! engine kind, model and device selection, retries, audio flags, bitrate,
+//! resolution and segment handling. A refusal is a code the UI turns back into
+//! its own translated message.
+
+pub(crate) mod completion;
+pub(crate) mod interpolation;
+pub(crate) mod real;
+pub(crate) mod upscale;
+
+/// A refused selection. The UI owns the translated text for each code.
+pub(crate) type Rejection = &'static str;

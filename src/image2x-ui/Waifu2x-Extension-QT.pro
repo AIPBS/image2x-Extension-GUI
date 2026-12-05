@@ -109,6 +109,7 @@ HEADERS += \
     ipc/media_planning_request.h \
     ipc/processing_names.h \
     ipc/frame_request.h \
+    app/video_plan_request.h \
     presentation/compatibility_presentation.h \
     presentation/ui_routing.h \
     widgets/topsupporterslist.h \

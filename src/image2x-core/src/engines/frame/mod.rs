@@ -10,4 +10,5 @@
 pub mod job;
 pub(crate) mod pass;
 pub mod plan;
+pub(crate) mod request;
 pub(crate) mod workflow;

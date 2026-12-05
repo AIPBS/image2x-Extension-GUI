@@ -725,6 +725,36 @@ pub enum Request {
         #[serde(flatten)]
         settings: crate::media::video::output::options::Settings,
     },
+    VideoUpscalePlan {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::media::video::plan::upscale::UpscalePlan,
+    },
+    VideoRealPlan {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::media::video::plan::real::RealPlan,
+    },
+    VideoCompletionPlan {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::media::video::plan::completion::Completion,
+    },
+    VideoInterpolationPlan {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::media::video::plan::interpolation::InterpolationPlan,
+    },
+    FrameConfig {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::engines::frame::request::Config,
+    },
+    FrameRounds {
+        id: String,
+        #[serde(flatten)]
+        plan: crate::engines::frame::request::Rounds,
+    },
     MediaRetryCount {
         id: String,
         requested: i64,

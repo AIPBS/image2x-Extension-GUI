@@ -13,6 +13,7 @@ pub(crate) mod job_progress;
 pub(crate) mod media;
 pub(crate) mod orchestration;
 pub(crate) mod output;
+pub(crate) mod plan;
 pub(crate) mod policy;
 pub(crate) mod prepare;
 pub(crate) mod real;

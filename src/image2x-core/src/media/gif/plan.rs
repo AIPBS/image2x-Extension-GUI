@@ -31,12 +31,29 @@ pub struct Plan {
     pub denoise: i32,
     pub aspect: String,
     pub realcugan: bool,
+    /// Which device list supplies this engine's per-pass assignments.
+    pub device_source: &'static str,
     /// Whether the job assigns devices per pass.
     pub gpu_on_demand: bool,
     /// Converter jobs need their device rows converted to numeric IDs first.
     pub converter_devices_required: bool,
     /// The engine settings carry every field the engine needs.
     pub include_engine_settings: bool,
+}
+
+/// The device list each engine draws its per-pass devices from. The Qt owner
+/// only says which of its own widgets holds the list with that name.
+fn device_source(engine: &str) -> &'static str {
+    match engine {
+        "waifu2x-ncnn-vulkan" => "waifu2x",
+        "waifu2x-converter" => "converter",
+        "anime4k" => "anime4k",
+        "srmd-ncnn-vulkan" => "srmd",
+        "realsr-ncnn-vulkan" => "realsr",
+        "realesrgan-ncnn-vulkan" => "realesrgan",
+        "realcugan-ncnn-vulkan" => "realcugan",
+        _ => "",
+    }
 }
 
 pub fn plan(request: &Request) -> Result<Plan, String> {
@@ -63,6 +80,7 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
         }
         .to_owned(),
         realcugan,
+        device_source: device_source(&request.engine),
         // A converter pass picks its device when the queue reaches it.
         gpu_on_demand: request.gpu_on_demand && !converter_devices_required,
         converter_devices_required,
@@ -127,5 +145,33 @@ mod tests {
         let mut empty = request("", false);
         empty.model.clear();
         assert!(plan(&empty).is_err());
+    }
+
+    #[test]
+    fn each_engine_names_its_own_device_list() {
+        for (engine, source) in [
+            ("waifu2x-ncnn-vulkan", "waifu2x"),
+            ("waifu2x-converter", "converter"),
+            ("anime4k", "anime4k"),
+            ("srmd-ncnn-vulkan", "srmd"),
+            ("realsr-ncnn-vulkan", "realsr"),
+            ("realesrgan-ncnn-vulkan", "realesrgan"),
+            ("realcugan-ncnn-vulkan", "realcugan"),
+        ] {
+            assert_eq!(
+                plan(&request(engine, true))
+                    .expect("valid plan")
+                    .device_source,
+                source,
+                "{engine}"
+            );
+        }
+        // An engine without device rows keeps an empty source.
+        assert_eq!(
+            plan(&request("waifu2x-caffe", true))
+                .expect("valid plan")
+                .device_source,
+            ""
+        );
     }
 }

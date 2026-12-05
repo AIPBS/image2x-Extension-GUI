@@ -12,6 +12,10 @@
 - Move the frame-interpolation engine rows and the image save-format quality
   rule into the cached core widget policy, so the selector handlers apply core
   data instead of switching on the engine or the format index.
+- Name the still-slot control widgets, the per-engine GIF device list, the
+  converter processor rules and the detected-device row defaults in the cached
+  core widget policy, so the Qt owner applies them instead of switching on an
+  engine.
 - Scan the preflight's image rows for animated PNGs in one core request instead
   of one request per row, and drop the unused per-row detection helper.
 - Apply classic compatibility results as declared checked/passed values, take

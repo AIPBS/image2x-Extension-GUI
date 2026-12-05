@@ -35,12 +35,12 @@ const WAIFU2X_CAFFE: &str = "waifu2x-caffe";
 /// three engines, so the Qt owner asks here instead of comparing engine names.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Capability {
-    /// The engine applies TTA at all.
-    tta: bool,
-    /// The engine honours the shared device/GPU selection.
-    device: bool,
-    /// The engine honours the shared tile size.
-    tile: bool,
+    /// The TTA checkbox the engine reads; absent when it applies no TTA.
+    tta: Option<&'static str>,
+    /// The GPU selector the engine reads; absent when it takes no device.
+    device: Option<&'static str>,
+    /// The tile size spin box the engine reads; absent when it takes no tile.
+    tile: Option<&'static str>,
     /// A job asks for a device per pass, so the owner polls for one.
     per_pass_devices: bool,
     /// The engine reads the waifu2x-caffe settings instead of the shared ones.
@@ -54,9 +54,9 @@ fn still_capabilities() -> BTreeMap<&'static str, Capability> {
         (
             SRMD_NCNN_VULKAN,
             Capability {
-                tta: true,
-                device: true,
-                tile: true,
+                tta: Some("checkBox_TTA_srmd"),
+                device: Some("comboBox_GPUID_srmd"),
+                tile: Some("spinBox_TileSize_srmd"),
                 per_pass_devices: true,
                 caffe_settings: false,
             },
@@ -64,9 +64,9 @@ fn still_capabilities() -> BTreeMap<&'static str, Capability> {
         (
             SRMD_CUDA,
             Capability {
-                tta: false,
-                device: false,
-                tile: false,
+                tta: None,
+                device: None,
+                tile: None,
                 per_pass_devices: false,
                 caffe_settings: false,
             },
@@ -74,14 +74,60 @@ fn still_capabilities() -> BTreeMap<&'static str, Capability> {
         (
             WAIFU2X_CAFFE,
             Capability {
-                tta: true,
-                device: false,
-                tile: false,
+                tta: Some("checkBox_TTA_Waifu2xCaffe"),
+                device: None,
+                tile: None,
                 per_pass_devices: false,
                 caffe_settings: true,
             },
         ),
     ])
+}
+
+/// The row a newly detected device adds. `disable_new_rows` marks the engines
+/// whose detected devices start disabled once the list already holds one row.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct DetectedRow {
+    tile: &'static str,
+    disable_new_rows: bool,
+}
+
+fn device_defaults() -> BTreeMap<&'static str, DetectedRow> {
+    BTreeMap::from([
+        (
+            "waifu2x-ncnn-vulkan",
+            DetectedRow {
+                tile: "100",
+                disable_new_rows: false,
+            },
+        ),
+        (
+            "srmd-ncnn-vulkan",
+            DetectedRow {
+                tile: "100",
+                disable_new_rows: false,
+            },
+        ),
+        (
+            "realsr-ncnn-vulkan",
+            DetectedRow {
+                tile: "100",
+                disable_new_rows: false,
+            },
+        ),
+        (
+            "waifu2x-converter",
+            DetectedRow {
+                tile: "300",
+                disable_new_rows: true,
+            },
+        ),
+    ])
+}
+
+/// Only the Caffe CPU mode refuses the per-device workers the toggle enables.
+fn caffe_process() -> BTreeMap<i64, bool> {
+    BTreeMap::from([(0, false), (1, true), (2, true)])
 }
 
 /// The model selector behind one animation engine row.
@@ -459,6 +505,10 @@ pub fn table() -> Value {
         "capabilities": {
             "image": still_capabilities(),
         },
+        // The row a newly detected device adds, per engine.
+        "device_defaults": device_defaults(),
+        // The Caffe process choices that keep the per-device worker toggles.
+        "caffe_process": caffe_process(),
         // The animation settings row per still selector index.
         "gif_engines": gif_engines(),
         // The frame-interpolation row per VFI selector index.
@@ -605,22 +655,53 @@ mod tests {
     }
 
     #[test]
-    fn still_slot_capabilities_describe_the_masked_controls() {
+    fn still_slot_capabilities_name_the_controls_each_engine_reads() {
         let capabilities = &table()["capabilities"]["image"];
         assert_eq!(
             capabilities["srmd-ncnn-vulkan"],
-            json!({"tta": true, "device": true, "tile": true,
+            json!({"tta": "checkBox_TTA_srmd", "device": "comboBox_GPUID_srmd",
+                   "tile": "spinBox_TileSize_srmd",
                    "per_pass_devices": true, "caffe_settings": false})
         );
         assert_eq!(
             capabilities["srmd-cuda"],
-            json!({"tta": false, "device": false, "tile": false,
+            json!({"tta": null, "device": null, "tile": null,
                    "per_pass_devices": false, "caffe_settings": false})
         );
         assert_eq!(
             capabilities["waifu2x-caffe"],
-            json!({"tta": true, "device": false, "tile": false,
+            json!({"tta": "checkBox_TTA_Waifu2xCaffe", "device": null, "tile": null,
                    "per_pass_devices": false, "caffe_settings": true})
+        );
+    }
+
+    #[test]
+    fn detected_devices_seed_their_engines_tile() {
+        let defaults = &table()["device_defaults"];
+        assert_eq!(
+            defaults["waifu2x-converter"],
+            json!({"tile": "300", "disable_new_rows": true})
+        );
+        for engine in [
+            "waifu2x-ncnn-vulkan",
+            "srmd-ncnn-vulkan",
+            "realsr-ncnn-vulkan",
+        ] {
+            assert_eq!(defaults[engine]["tile"], json!("100"), "{engine}");
+            assert_eq!(
+                defaults[engine]["disable_new_rows"],
+                json!(false),
+                "{engine}"
+            );
+        }
+        assert!(defaults.get("anime4k").is_none());
+    }
+
+    #[test]
+    fn only_the_caffe_cpu_mode_drops_the_device_toggle() {
+        assert_eq!(
+            table()["caffe_process"],
+            json!({"0": false, "1": true, "2": true})
         );
     }
 

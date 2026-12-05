@@ -61,6 +61,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                         Ok(id) if seen.insert(id) => id,
                         _ => {
                             return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
+                            "code": "distinct_gpu_ids",
                             "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."}))
                         }
                     };

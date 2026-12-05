@@ -26,7 +26,7 @@ pub(crate) fn same_bytes(
     left: &Path,
     right: &Path,
     deadline: std::time::Instant,
-    cancel: &crate::ipc::frame_cancel::Cancellation,
+    cancel: &crate::ipc::cancel::frames::Cancellation,
 ) -> Result<bool, String> {
     let mut left = std::fs::File::open(left).map_err(|e| format!("video recovery frame: {e}"))?;
     let mut right = std::fs::File::open(right).map_err(|e| format!("video source frame: {e}"))?;

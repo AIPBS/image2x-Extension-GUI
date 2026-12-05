@@ -62,7 +62,7 @@ fn fetch(name: &str, url: &str, digest: &str, cache_var: &str, output: &Path) ->
     if let (Some(dir), Some(path)) = (cache, cached) {
         if !path.exists() {
             fs::create_dir_all(dir)?;
-            crate::files::file_service::persist(&path, output)?;
+            crate::files::service::persist(&path, output)?;
         }
     }
     Ok(())

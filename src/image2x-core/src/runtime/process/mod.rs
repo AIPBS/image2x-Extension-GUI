@@ -48,7 +48,7 @@ pub fn run_command(
         cwd,
         timeout_ms,
         output_path,
-        &crate::ipc::frame_cancel::Cancellation::local(),
+        &crate::ipc::cancel::frames::Cancellation::local(),
         false,
     )
     .0
@@ -60,7 +60,7 @@ pub(crate) fn run_command_cancellable(
     cwd: &Path,
     timeout_ms: u64,
     output_path: Option<&Path>,
-    cancellation: &crate::ipc::frame_cancel::Cancellation,
+    cancellation: &crate::ipc::cancel::frames::Cancellation,
 ) -> (ProcessResult, bool) {
     run_command_inner(
         program,
@@ -79,16 +79,16 @@ fn run_command_inner(
     cwd: &Path,
     timeout_ms: u64,
     output_path: Option<&Path>,
-    cancellation: &crate::ipc::frame_cancel::Cancellation,
+    cancellation: &crate::ipc::cancel::frames::Cancellation,
     contain_tree: bool,
 ) -> (ProcessResult, bool) {
     let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout_ms)) else {
         return (
-            crate::engines::frame_process::failure("process deadline is out of range"),
+            crate::engines::frame::pass::process::failure("process deadline is out of range"),
             true,
         );
     };
-    let mut result = crate::engines::frame_process::run_generic(
+    let mut result = crate::engines::frame::pass::process::run_generic(
         Path::new(program),
         args,
         cwd,
@@ -102,7 +102,7 @@ fn run_command_inner(
         // execution. Without it descendants can escape the process group, so
         // the image owner must retain outputs on every unsuccessful path.
         let containment_error = result.diagnostic;
-        result = crate::engines::frame_process::run_generic(
+        result = crate::engines::frame::pass::process::run_generic(
             Path::new(program),
             args,
             cwd,
@@ -155,7 +155,7 @@ pub fn run_image_job(
         stages,
         timeout_ms,
         retry_count,
-        &crate::ipc::frame_cancel::Cancellation::local(),
+        &crate::ipc::cancel::frames::Cancellation::local(),
         None,
     )
 }

@@ -8,9 +8,9 @@ use std::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::state::qt_ini::{IniMap, IniValue};
-use crate::state::settings_document::{self, Values};
-use crate::state::settings_store::{self, StorageRequest};
+use crate::state::settings::document::{self, Values};
+use crate::state::settings::qt_ini::{IniMap, IniValue};
+use crate::state::settings::store::{self, StorageRequest};
 
 #[derive(Debug, Deserialize)]
 pub struct SettingsPolicy {
@@ -32,7 +32,7 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
         Some(path) => path,
         None => backup_path(&request.path)?,
     };
-    let metadata = settings_store::execute(&StorageRequest::LoadManagedSettings {
+    let metadata = store::execute(&StorageRequest::LoadManagedSettings {
         path: request.path,
         legacy_path: request.legacy_path,
         backup_path,
@@ -41,10 +41,8 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
     let first_run = metadata["exists"] == false;
     let upgrade = metadata["upgrade"] == true;
     let values = match metadata.get("values") {
-        Some(stored) => {
-            settings_document::decode(&serde_json::from_value::<IniMap>(stored.clone())?)
-        }
-        None => settings_document::decode(&IniMap::new()),
+        Some(stored) => document::decode(&serde_json::from_value::<IniMap>(stored.clone())?),
+        None => document::decode(&IniMap::new()),
     };
     set_phase(
         &mut state,
@@ -85,7 +83,7 @@ fn backup_path(path: &str) -> io::Result<String> {
 
 pub fn finalize(path: &str, had_backup: bool) -> io::Result<Value> {
     if had_backup {
-        settings_store::execute(&StorageRequest::RemoveBackup {
+        store::execute(&StorageRequest::RemoveBackup {
             path: backup_path(path)?,
         })?;
     }
@@ -148,7 +146,7 @@ pub fn configure(path: &Path) -> io::Result<()> {
 fn persist_state(state: &SessionState) -> io::Result<()> {
     if let Some(path) = SETTINGS_JOURNAL.get() {
         let bytes = serde_json::to_vec(state)?;
-        crate::files::file_service::persist_bytes(path, &bytes)?;
+        crate::files::service::persist_bytes(path, &bytes)?;
     }
     Ok(())
 }
@@ -204,7 +202,7 @@ pub fn save(
         _ => return Err(io::Error::other("settings initialization did not complete")),
     }
     let existing = match std::fs::read(&path) {
-        Ok(bytes) => crate::state::qt_ini::parse(&bytes, true)?,
+        Ok(bytes) => crate::state::settings::qt_ini::parse(&bytes, true)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => IniMap::new(),
         Err(error) => return Err(error),
     };
@@ -215,7 +213,7 @@ pub fn save(
             Some(IniValue::String(value)) if value == "true"
         ),
     };
-    let mut values = settings_document::encode(&values, &existing);
+    let mut values = document::encode(&values, &existing);
     values.insert(
         "settings/__image2x_migration_complete".to_owned(),
         IniValue::String(migration_complete.to_string()),
@@ -224,7 +222,7 @@ pub fn save(
         "/Warning/.".to_owned(),
         IniValue::String("Do not modify this file! It may cause the program to crash! If problems occur after the modification, delete this file and restart the program.".to_owned()),
     );
-    let result = settings_store::execute(&StorageRequest::SaveIni {
+    let result = store::execute(&StorageRequest::SaveIni {
         path,
         values,
         utf8: true,
@@ -251,7 +249,7 @@ pub fn reset(path: String) -> io::Result<Value> {
         "settings/__image2x_reset".to_owned(),
         IniValue::String("true".to_owned()),
     );
-    let result = settings_store::execute(&StorageRequest::SaveIni {
+    let result = store::execute(&StorageRequest::SaveIni {
         path,
         values,
         utf8: true,

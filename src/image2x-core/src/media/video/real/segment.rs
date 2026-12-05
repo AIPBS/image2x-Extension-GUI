@@ -1,5 +1,5 @@
 //! Segmented Real-engine video stages with private legacy-cache recovery.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::media::VideoMediaRequest;
 use crate::media::video::real::job::Request;
 use crate::media::video::real::workspace::copy::copy_frames;
@@ -19,7 +19,7 @@ pub(crate) struct Job<'a> {
     pub source: &'a Path,
     pub work: &'a Path,
     pub cancellation: &'a Cancellation,
-    pub gpu: Option<&'a crate::engines::srmd_gpu::Lease>,
+    pub gpu: Option<&'a crate::engines::still::srmd::gpu::Lease>,
     pub group: Option<&'a (crate::media::video::scale::Device, String)>,
     pub progress: &'a crate::media::video::job_progress::Lease,
     pub source_digest: Option<&'a str>,
@@ -106,7 +106,10 @@ impl VideoStages<'_> {
     }
 }
 impl Stages for VideoStages<'_> {
-    fn validate_resume(&mut self, _config: &crate::state::qt_ini::IniMap) -> Result<bool, String> {
+    fn validate_resume(
+        &mut self,
+        _config: &crate::state::settings::qt_ini::IniMap,
+    ) -> Result<bool, String> {
         Ok(true)
     }
     fn independent_identity(&mut self) -> Result<String, String> {
@@ -200,8 +203,8 @@ impl Stages for VideoStages<'_> {
                 },
             )
             .map_err(|error| match error {
-                crate::engines::frame_workflow::Error::Engine(error)
-                | crate::engines::frame_workflow::Error::Fatal(error) => error,
+                crate::engines::frame::workflow::Error::Engine(error)
+                | crate::engines::frame::workflow::Error::Fatal(error) => error,
             })?;
             self.output_digits = result.digits;
             let frames = names(&result.frames)?;
@@ -399,8 +402,8 @@ impl Stages for VideoStages<'_> {
                 },
             )
             .map_err(|error| match error {
-                crate::engines::frame_workflow::Error::Engine(error)
-                | crate::engines::frame_workflow::Error::Fatal(error) => error,
+                crate::engines::frame::workflow::Error::Engine(error)
+                | crate::engines::frame::workflow::Error::Fatal(error) => error,
             })?;
             self.output_digits = result.digits;
             let frames = names(&result.frames)?;
@@ -539,8 +542,8 @@ impl Stages for VideoStages<'_> {
                     },
                 )
                 .map_err(|error| match error {
-                    crate::engines::frame_workflow::Error::Engine(error)
-                    | crate::engines::frame_workflow::Error::Fatal(error) => error,
+                    crate::engines::frame::workflow::Error::Engine(error)
+                    | crate::engines::frame::workflow::Error::Fatal(error) => error,
                 })?,
             )
         } else {

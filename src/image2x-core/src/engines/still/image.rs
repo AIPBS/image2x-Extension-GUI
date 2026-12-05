@@ -1,6 +1,6 @@
 //! Waifu2x still-image policy using the existing image and resolution services.
 use crate::image::image_media_request::ImageMediaRequest;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -162,7 +162,7 @@ pub(crate) fn run_real_in_scope(
                 }
                 (0, 0, scale as i32, false)
             };
-            let names = crate::files::file_naming::image_names(
+            let names = crate::files::naming::image_names(
                 &source,
                 &original,
                 ratio,

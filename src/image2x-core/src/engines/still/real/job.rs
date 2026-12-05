@@ -1,6 +1,6 @@
 //! Real-CUGAN and RealSR still-image jobs with one cancellation lifetime.
 use crate::engines::still::image::{run_real_in_scope, Request};
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
 use serde::Deserialize;
 use serde_json::{json, Value};

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::files::file_service::{self, FileOperation};
+use crate::files::service::{self, FileOperation};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -98,7 +98,7 @@ pub fn execute(request: WatchRequest) -> Result<Value, String> {
                 state.path.clone()
             };
             // The registry lock never spans the filesystem scan; cancel can proceed.
-            let result = file_service::execute(&FileOperation::ProgressFileCount { path })
+            let result = service::execute(&FileOperation::ProgressFileCount { path })
                 .map_err(|error| error.to_string())?;
             let count = result
                 .get("count")

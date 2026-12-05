@@ -1,5 +1,5 @@
 //! Cleanup-aware supervision of still-image conversion.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::runtime::process::ProcessResult;
 use std::path::Path;
 use std::time::Instant;

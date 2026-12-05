@@ -1,7 +1,7 @@
 //! SRMD still-image attempts under one cancellation and staging lifetime.
 use crate::engines::still::image::{run_in_scope, Request};
 use crate::engines::still::srmd::plan::{SrmdDevice, SrmdPlanRequest};
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -21,7 +21,7 @@ pub struct Job {
     #[serde(default)]
     caffe_crop: Option<u32>,
     #[serde(default)]
-    caffe_devices: Vec<crate::media::animation_engine::CaffeDevice>,
+    caffe_devices: Vec<crate::media::animation::engine::CaffeDevice>,
     original: String,
     directory: Option<String>,
     preprocess: bool,
@@ -314,14 +314,14 @@ fn run_in_workspace(
             if !(-1..=3).contains(&job.denoise) {
                 return Err("invalid Caffe settings".into());
             }
-            let settings = crate::media::animation_engine::CaffeSettings {
+            let settings = crate::media::animation::engine::CaffeSettings {
                 process: process.to_owned(),
                 gpu: job.caffe_gpu.unwrap_or(0),
                 batch: job.caffe_batch.unwrap_or(0),
                 crop: job.caffe_crop.unwrap_or(0),
                 devices: job.caffe_devices.clone(),
             };
-            let device = crate::media::animation_engine::caffe_device(&settings)?;
+            let device = crate::media::animation::engine::caffe_device(&settings)?;
             for (index, stage) in plan.stages.iter_mut().enumerate() {
                 let denoise = if index == 0
                     && job.caffe_model.as_deref() == Some("anime_style_art")

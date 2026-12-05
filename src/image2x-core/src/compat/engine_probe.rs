@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::engines::frame_process::{failure, run_with_environment};
-use crate::ipc::frame_cancel::Cancellation;
+use crate::engines::frame::pass::process::{failure, run_with_environment};
+use crate::ipc::cancel::frames::Cancellation;
 use crate::runtime::process::{EngineTestResult, ProcessResult};
 use serde::Serialize;
 

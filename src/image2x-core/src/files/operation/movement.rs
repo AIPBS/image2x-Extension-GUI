@@ -54,11 +54,12 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
             output,
             trash,
         } => {
-            let naming = crate::files::file_naming::replacement_name(&original, &output)?;
+            let naming = crate::files::naming::replacement_name(&original, &output)?;
             let target = naming["path"]
                 .as_str()
                 .ok_or_else(|| io::Error::other("invalid replacement name"))?;
-            let recovery = crate::files::file_replace::replace(&original, &output, target, trash)?;
+            let recovery =
+                crate::files::operation::replace::replace(&original, &output, target, trash)?;
             Ok(json!({"recovery": recovery}))
         }
         Movement::FinishImage { .. } => Err(io::Error::other(
@@ -184,7 +185,7 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
                 ));
             }
             if !moves.is_empty() {
-                crate::engines::frame_transfer::replace(destination, &moves)?;
+                crate::engines::frame::pass::transfer::replace(destination, &moves)?;
             }
             for source in source_dirs {
                 // Never discard entries that were not moved.

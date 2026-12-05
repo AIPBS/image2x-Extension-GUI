@@ -1,5 +1,5 @@
 //! Whole-video Waifu2x and SRMD processing under one cancellation identity.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -31,9 +31,9 @@ pub struct Request {
     pub tile: u32,
     pub devices: Vec<Gpu>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub converter: Option<crate::engines::converter_image::Settings>,
+    pub converter: Option<crate::engines::still::converter::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anime: Option<crate::engines::anime4k_image::Settings>,
+    pub anime: Option<crate::engines::still::anime4k::image::Settings>,
     pub threads: u32,
     pub retry_count: u32,
     pub timeout_ms: u64,
@@ -56,7 +56,7 @@ pub struct Request {
     #[serde(default)]
     pub segment_duration: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interpolation: Option<crate::engines::frame_workflow::Settings>,
+    pub interpolation: Option<crate::engines::frame::workflow::Settings>,
     #[serde(default, skip_serializing)]
     pub queue_row: Option<usize>,
 }
@@ -458,30 +458,32 @@ pub(crate) fn run(
         if let Some(settings) = job.interpolation.as_ref().filter(|s| !s.after_scale) {
             fs::create_dir(work.path.join("interpolation-before"))
                 .map_err(|e| format!("reserve interpolation workspace: {e}"))?;
-            match crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
-                application,
-                settings,
-                input: &frames,
-                workspace: &work.path.join("interpolation-before"),
-                deadline,
-                cancel: &cancel,
-                progress: &progress,
-                reduced_threads: &interpolation_state,
-            }) {
+            match crate::engines::frame::workflow::run(
+                crate::engines::frame::workflow::RunRequest {
+                    application,
+                    settings,
+                    input: &frames,
+                    workspace: &work.path.join("interpolation-before"),
+                    deadline,
+                    cancel: &cancel,
+                    progress: &progress,
+                    reduced_threads: &interpolation_state,
+                },
+            ) {
                 Ok(output) => {
                     frames = output.frames;
                     frame_count = output.frame_count as usize;
                     output_digits = output.digits;
                     interpolated = true;
                 }
-                Err(crate::engines::frame_workflow::Error::Engine(error))
+                Err(crate::engines::frame::workflow::Error::Engine(error))
                     if !cancel.is_cancelled() && Instant::now() < deadline =>
                 {
                     interpolation_warning = Some(error)
                 }
                 Err(
-                    crate::engines::frame_workflow::Error::Engine(error)
-                    | crate::engines::frame_workflow::Error::Fatal(error),
+                    crate::engines::frame::workflow::Error::Engine(error)
+                    | crate::engines::frame::workflow::Error::Fatal(error),
                 ) => return Err(error),
             }
         }
@@ -551,29 +553,31 @@ pub(crate) fn run(
         if let Some(settings) = job.interpolation.as_ref().filter(|s| s.after_scale) {
             fs::create_dir(work.path.join("interpolation-after"))
                 .map_err(|e| format!("reserve interpolation workspace: {e}"))?;
-            match crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
-                application,
-                settings,
-                input: &output_frames,
-                workspace: &work.path.join("interpolation-after"),
-                deadline,
-                cancel: &cancel,
-                progress: &progress,
-                reduced_threads: &interpolation_state,
-            }) {
+            match crate::engines::frame::workflow::run(
+                crate::engines::frame::workflow::RunRequest {
+                    application,
+                    settings,
+                    input: &output_frames,
+                    workspace: &work.path.join("interpolation-after"),
+                    deadline,
+                    cancel: &cancel,
+                    progress: &progress,
+                    reduced_threads: &interpolation_state,
+                },
+            ) {
                 Ok(output) => {
                     output_frames = output.frames;
                     output_digits = output.digits;
                     interpolated = true;
                 }
-                Err(crate::engines::frame_workflow::Error::Engine(error))
+                Err(crate::engines::frame::workflow::Error::Engine(error))
                     if !cancel.is_cancelled() && Instant::now() < deadline =>
                 {
                     interpolation_warning = Some(error)
                 }
                 Err(
-                    crate::engines::frame_workflow::Error::Engine(error)
-                    | crate::engines::frame_workflow::Error::Fatal(error),
+                    crate::engines::frame::workflow::Error::Engine(error)
+                    | crate::engines::frame::workflow::Error::Fatal(error),
                 ) => return Err(error),
             }
         }

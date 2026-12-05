@@ -52,7 +52,7 @@ impl Drop for Guard {
             {
                 jobs.remove(&self.id);
             } else if !self.job.cleanup_confirmed.load(Ordering::Acquire) {
-                crate::state::finish_guard::mark_cleanup_unconfirmed();
+                crate::state::finish::guard::mark_cleanup_unconfirmed();
             }
             registry().changed.notify_all();
         }
@@ -64,7 +64,7 @@ pub(crate) fn register(id: &str) -> Result<Guard, String> {
         .jobs
         .lock()
         .map_err(|_| "finish cleanup lock poisoned")?;
-    if crate::state::finish_guard::cleanup_is_unconfirmed() {
+    if crate::state::finish::guard::cleanup_is_unconfirmed() {
         return Err("previous finish child cleanup was not confirmed".into());
     }
     if jobs.contains_key(id) {
@@ -90,7 +90,7 @@ pub(crate) fn cancel(id: &str) -> Result<bool, String> {
         .jobs
         .lock()
         .map_err(|_| "finish cleanup lock poisoned")?;
-    let cancelled = crate::ipc::frame_cancel::cancel(id);
+    let cancelled = crate::ipc::cancel::frames::cancel(id);
     let Some(job) = jobs.get(id).cloned() else {
         return Ok(cancelled);
     };

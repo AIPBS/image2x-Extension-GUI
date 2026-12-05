@@ -70,7 +70,7 @@ pub(crate) fn poll(id: &str) -> Result<Value, String> {
     let Some(state) = state else {
         return Ok(json!({"active": false}));
     };
-    let count = crate::engines::frame_progress::count(&state.output)?;
+    let count = crate::engines::frame::pass::progress::count(&state.output)?;
     let active = ACTIVE
         .get_or_init(Default::default)
         .lock()

@@ -92,7 +92,7 @@ pub(crate) fn force_job(id: &str) -> Result<bool, String> {
     if !id.starts_with("gif-") && !id.starts_with("apng-") {
         return Ok(false);
     }
-    Ok(crate::ipc::frame_cancel::while_active(id, || {
+    Ok(crate::ipc::cancel::frames::while_active(id, || {
         let active = ACTIVE
             .get_or_init(Default::default)
             .lock()

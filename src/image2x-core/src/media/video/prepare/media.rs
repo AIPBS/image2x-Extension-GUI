@@ -9,7 +9,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::media::{self, VideoMediaRequest};
 use crate::media::video::prepare::job::Request;
 use crate::media::video::prepare::recovery::{present, preserve};

@@ -12,10 +12,3 @@ pub(crate) mod naming;
 pub(crate) mod operation;
 pub(crate) mod outcome;
 pub(crate) mod service;
-
-pub(crate) use discovery as file_discovery;
-pub(crate) use naming as file_naming;
-pub(crate) use operation::replace as file_replace;
-pub(crate) use operation::{delete as file_delete, movement as file_movement};
-pub(crate) use outcome as file_outcome;
-pub(crate) use service as file_service;

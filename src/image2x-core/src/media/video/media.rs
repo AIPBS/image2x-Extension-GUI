@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::engines::frame_process;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::engines::frame::pass::process;
+use crate::ipc::cancel::frames::Cancellation;
 
 /// Media operation received from the presentation layer.
 #[derive(Debug, Deserialize)]
@@ -99,7 +99,7 @@ pub(crate) fn execute(
     // The supervisor retains and reaps the child process group and both pipe
     // readers until it has finished, including cancellation and timeout paths.
     let executable = PathBuf::from(program);
-    let result = frame_process::run(&executable, args, cwd, deadline, cancel);
+    let result = process::run(&executable, args, cwd, deadline, cancel);
     if result.started && !result.finished {
         return Err(format!(
             "{program}: process cleanup unconfirmed: {} {}",

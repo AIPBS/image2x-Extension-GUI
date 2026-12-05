@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::runtime::process::ProcessResult;
 
 fn nonblocking(pipe: &impl std::os::fd::AsRawFd) -> io::Result<()> {
@@ -94,7 +94,7 @@ fn drain(
     Ok((String::from_utf8_lossy(&captured).into_owned(), failed))
 }
 
-use crate::platform::finish_unix::{cleanup_group, kill_group};
+use crate::platform::finish::unix::{cleanup_group, kill_group};
 
 pub(crate) fn run(
     program: &Path,
@@ -112,7 +112,7 @@ pub(crate) fn run_confirming_tree(
     cwd: &Path,
     deadline: Instant,
     cancellation: &Cancellation,
-    gate: &mut crate::state::finish_gate::Gate,
+    gate: &mut crate::state::finish::gate::Gate,
 ) -> (ProcessResult, bool) {
     let mut confirmed = false;
     let result = run_inner(
@@ -191,7 +191,7 @@ struct Invocation<'a> {
 fn run_inner(
     invocation: Invocation<'_>,
     environment: &[(String, String)],
-    mut cleanup: Option<(&mut bool, &mut crate::state::finish_gate::Gate)>,
+    mut cleanup: Option<(&mut bool, &mut crate::state::finish::gate::Gate)>,
     fail_on_marker: bool,
     contain_tree: bool,
 ) -> ProcessResult {
@@ -224,7 +224,7 @@ fn run_inner(
         // cleanup gates image-output deletion and guarded finish actions.
         // SAFETY: this hook only installs a kernel filter and returns its
         // error; it does not access parent-owned shared state.
-        unsafe { command.pre_exec(crate::platform::finish_seccomp::contain) };
+        unsafe { command.pre_exec(crate::platform::finish::seccomp::contain) };
     }
     let spawned = command.spawn();
     let mut child = match spawned {
@@ -239,7 +239,7 @@ fn run_inner(
     if let Some((confirmed, gate)) = cleanup.as_mut() {
         if let Err(error) = gate.record_group(child.id()) {
             let (status, group_confirmed) =
-                crate::platform::finish_unix::stop_failed_start(&mut child, true);
+                crate::platform::finish::unix::stop_failed_start(&mut child, true);
             **confirmed = group_confirmed;
             let mut result = failure(format!("unable to record finish process group: {error}"));
             result.started = true;
@@ -278,7 +278,7 @@ fn run_inner(
             // OS thread creation can fail under resource pressure. Do not leave
             // a newly started engine behind when its output cannot be drained.
             let (status, confirmed) =
-                crate::platform::finish_unix::stop_failed_start(&mut child, check_tree);
+                crate::platform::finish::unix::stop_failed_start(&mut child, check_tree);
             if let Some((target, _)) = cleanup {
                 *target = confirmed;
             }
@@ -302,14 +302,14 @@ fn run_inner(
                 signal_error = Some(error);
             }
             let _ = child.kill();
-            break crate::platform::finish_unix::reap_child(&mut child, check_tree)
+            break crate::platform::finish::unix::reap_child(&mut child, check_tree)
                 .map_err(|error| {
                     diagnostic.push_str(&format!("; child cleanup failed: {error}"));
                 })
                 .ok();
         }
         if check_tree {
-            match crate::platform::finish_unix::exited_without_reaping(child.id()) {
+            match crate::platform::finish::unix::exited_without_reaping(child.id()) {
                 Ok(true) => {
                     if let Err(error) = kill_group(child.id()) {
                         signal_error = Some(error);
@@ -337,7 +337,7 @@ fn run_inner(
                         signal_error = Some(error);
                     }
                     let _ = child.kill();
-                    break crate::platform::finish_unix::reap_child(&mut child, check_tree)
+                    break crate::platform::finish::unix::reap_child(&mut child, check_tree)
                         .map_err(|error| {
                             diagnostic.push_str(&format!("; child cleanup failed: {error}"));
                         })
@@ -348,7 +348,7 @@ fn run_inner(
                 signal_error = Some(error);
             }
             let _ = child.kill();
-            break crate::platform::finish_unix::reap_child(&mut child, check_tree)
+            break crate::platform::finish::unix::reap_child(&mut child, check_tree)
                 .map_err(|error| {
                     diagnostic.push_str(&format!("; child cleanup failed: {error}"));
                 })
@@ -356,7 +356,7 @@ fn run_inner(
         }
         // Observe without reaping so the leader pins its group ID until the
         // group has been signalled. Reaping first risks signalling a reused ID.
-        match crate::platform::finish_unix::exited_without_reaping(child.id()) {
+        match crate::platform::finish::unix::exited_without_reaping(child.id()) {
             Ok(true) => {
                 if let Err(error) = kill_group(child.id()) {
                     signal_error = Some(error);
@@ -400,7 +400,7 @@ fn run_inner(
     } else {
         signal_error.map_or_else(
             || {
-                crate::platform::finish_unix::wait_group_empty(
+                crate::platform::finish::unix::wait_group_empty(
                     child.id(),
                     Instant::now() + Duration::from_secs(3),
                 )

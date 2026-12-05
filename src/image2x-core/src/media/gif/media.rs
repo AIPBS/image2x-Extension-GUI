@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
-use crate::engines::frame_process;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::engines::frame::pass::process;
+use crate::ipc::cancel::frames::Cancellation;
 
 const MAX_FRAMES: usize = 4096;
 const MAX_TOTAL_PIXELS: u64 = 1_000_000_000;
@@ -110,7 +110,7 @@ pub(crate) fn command(
 ) -> Result<String, String> {
     // The shared supervisor owns and reaps the process group and its pipe
     // readers before returning, including on cancellation or deadline expiry.
-    let result = frame_process::run(executable, args, cwd, deadline, cancellation);
+    let result = process::run(executable, args, cwd, deadline, cancellation);
     if result.started && !result.finished {
         return Err(format!(
             "process cleanup unconfirmed for {}: {} {}",

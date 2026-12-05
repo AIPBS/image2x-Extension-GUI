@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::runtime::process::ProcessResult;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ fn run(
     timeout: u64,
 ) -> ProcessResult {
     // The supervisor owns the process group and drains its pipes until reaped.
-    crate::engines::frame_process::run(
+    crate::engines::frame::pass::process::run(
         Path::new(program),
         &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
         cwd,

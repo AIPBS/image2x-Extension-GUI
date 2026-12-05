@@ -60,15 +60,15 @@ pub(crate) fn inspect(marker: &Path, queue: &Path) -> Result<Value, String> {
             let path = queue.to_str().ok_or("queue path is not UTF-8")?;
             let has_sections = std::fs::read(queue)
                 .ok()
-                .and_then(|bytes| crate::state::qt_ini::parse(&bytes, false).ok())
+                .and_then(|bytes| crate::state::settings::qt_ini::parse(&bytes, false).ok())
                 .is_some_and(|values| {
                     ["table_image", "table_gif", "table_video"]
                         .iter()
                         .all(|section| values.contains_key(&format!("{section}/rowCount")))
                 });
             has_sections
-                && crate::state::settings_store::execute(
-                    &crate::state::settings_store::StorageRequest::LoadQueue {
+                && crate::state::settings::store::execute(
+                    &crate::state::settings::store::StorageRequest::LoadQueue {
                         path: path.to_owned(),
                     },
                 )
@@ -88,7 +88,7 @@ pub(crate) fn inspect(marker: &Path, queue: &Path) -> Result<Value, String> {
     let opened = file.metadata().map_err(|error| error.to_string())?;
     // Recovery and a new guard share this lock. If a guard still owns it or
     // cleanup is unknown, the marker cannot be removed.
-    let _gate = match crate::state::finish_gate::hold() {
+    let _gate = match crate::state::finish::gate::hold() {
         Ok(gate) => gate,
         Err(_) => {
             return Ok(json!({
@@ -105,7 +105,7 @@ pub(crate) fn inspect(marker: &Path, queue: &Path) -> Result<Value, String> {
         .strip_prefix(b"image2x-shutdown-v1\n")
         .and_then(|value| std::str::from_utf8(value).ok())
         .filter(|value| boot_id(value));
-    let current = crate::state::boot_identity::current().map_err(|error| error.to_string())?;
+    let current = crate::state::boot::current().map_err(|error| error.to_string())?;
     if !boot_id(&current) {
         return Err("current boot identity is invalid; shutdown marker retained".into());
     }

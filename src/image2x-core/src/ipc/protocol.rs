@@ -5,31 +5,33 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-use crate::engines::realcugan_plan::RealcuganPlanRequest;
-use crate::engines::realesrgan_plan::RealEsrganPlanRequest;
-use crate::engines::realsr_plan::RealsrPlanRequest;
-use crate::engines::srmd_plan::SrmdPlanRequest;
-use crate::engines::waifu2x_plan::Waifu2xPlanRequest;
+use crate::engines::still::real::realcugan::RealcuganPlanRequest;
+use crate::engines::still::real::realsr::RealsrPlanRequest;
+use crate::engines::still::realesrgan::plan::RealEsrganPlanRequest;
+use crate::engines::still::srmd::plan::SrmdPlanRequest;
+use crate::engines::still::waifu2x::plan::Waifu2xPlanRequest;
 use crate::image::image_media_request::ImageMediaRequest;
+use crate::media::animation::flow::AnimationFlow;
 use crate::media::animation::AnimationRequest;
-use crate::media::animation_flow::AnimationFlow;
-use crate::media::video_media::VideoMediaRequest;
-use crate::media::video_orchestration::SegmentRequest;
-use crate::media::video_policy::VideoPolicy;
-use crate::media::video_progress::{Progress, SegmentAdvance, VideoConfig};
-use crate::media::video_workflow::WorkflowStart;
+use crate::media::video::interpolation::workflow::WorkflowStart;
+use crate::media::video::media::VideoMediaRequest;
+use crate::media::video::orchestration::SegmentRequest;
+use crate::media::video::policy::VideoPolicy;
+use crate::media::video::segment::progress::{Progress, SegmentAdvance, VideoConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::engines::anime4k_image::{
+pub use crate::engines::frame::workflow::Settings as InterpolationSettings;
+pub use crate::engines::still::anime4k::image::{
     GpgpuModel as Anime4kGpgpuModel, Gpu as Anime4kGpu, Settings as Anime4kSettings,
 };
-pub use crate::engines::converter_image::Settings as ConverterSettings;
-pub use crate::engines::frame_workflow::Settings as InterpolationSettings;
-pub use crate::media::animation_engine::{CaffeDevice, CaffeSettings};
-pub use crate::media::video_prepare_media::Conversion as VideoConversion;
-pub use crate::media::video_scale::VideoGpu;
-pub use crate::media::video_upscale_job::{Gpu as VideoUpscaleGpu, Request as VideoUpscaleRequest};
+pub use crate::engines::still::converter::Settings as ConverterSettings;
+pub use crate::media::animation::engine::{CaffeDevice, CaffeSettings};
+pub use crate::media::video::prepare::media::Conversion as VideoConversion;
+pub use crate::media::video::scale::VideoGpu;
+pub use crate::media::video::upscale::job::{
+    Gpu as VideoUpscaleGpu, Request as VideoUpscaleRequest,
+};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -187,10 +189,10 @@ pub struct ImageJobStage {
 #[derive(Debug, Deserialize)]
 pub struct InterpolationVideoRequest {
     source: String,
-    interpolation: crate::engines::frame_workflow::Settings,
+    interpolation: crate::engines::frame::workflow::Settings,
     timeout_ms: u64,
     bitrate_kbps: i32,
-    conversion: crate::media::video_prepare_media::Conversion,
+    conversion: crate::media::video::prepare::media::Conversion,
     output_options: Vec<String>,
     #[serde(default)]
     audio_output_options: Vec<String>,
@@ -209,7 +211,7 @@ pub struct InterpolationVideoRequest {
     queue_row: Option<usize>,
 }
 
-impl From<InterpolationVideoRequest> for crate::media::video_upscale_job::Request {
+impl From<InterpolationVideoRequest> for crate::media::video::upscale::job::Request {
     fn from(job: InterpolationVideoRequest) -> Self {
         Self {
             source: job.source,
@@ -292,12 +294,12 @@ pub enum Request {
     CurrentProgress {
         id: String,
         #[serde(flatten)]
-        operation: crate::state::current_progress::Request,
+        operation: crate::state::progress::current::Request,
     },
     UiProgress {
         id: String,
         #[serde(flatten)]
-        operation: crate::state::ui_progress::Request,
+        operation: crate::state::progress::ui::Request,
     },
     AnimationFlow {
         id: String,
@@ -394,7 +396,7 @@ pub enum Request {
     DiscoverFiles {
         id: String,
         #[serde(flatten)]
-        request: crate::files::file_discovery::DiscoveryRequest,
+        request: crate::files::discovery::DiscoveryRequest,
     },
     CancelDiscovery {
         id: String,
@@ -405,34 +407,34 @@ pub enum Request {
         #[serde(default)]
         operation_id: Option<String>,
         #[serde(flatten)]
-        operation: crate::files::file_service::FileOperation,
+        operation: crate::files::service::FileOperation,
     },
     ProgressWatch {
         id: String,
         #[serde(flatten)]
-        operation: crate::state::progress_watch::WatchRequest,
+        operation: crate::state::progress::watch::WatchRequest,
     },
     FileMovement {
         id: String,
         #[serde(default)]
         operation_id: Option<String>,
         #[serde(flatten)]
-        operation: crate::files::file_movement::Movement,
+        operation: crate::files::operation::movement::Movement,
     },
     FinishAction {
         id: String,
         #[serde(flatten)]
-        action: crate::state::finish_action::FinishAction,
+        action: crate::state::finish::action::FinishAction,
     },
     Storage {
         id: String,
         #[serde(flatten)]
-        operation: crate::state::settings_store::StorageRequest,
+        operation: crate::state::settings::store::StorageRequest,
     },
     SettingsDocument {
         id: String,
         #[serde(flatten)]
-        request: crate::state::settings_policy::SettingsPolicy,
+        request: crate::state::settings::policy::SettingsPolicy,
     },
     SettingsFinalize {
         id: String,
@@ -442,7 +444,7 @@ pub enum Request {
     SettingsSave {
         id: String,
         path: String,
-        values: crate::state::settings_document::Values,
+        values: crate::state::settings::document::Values,
         #[serde(default)]
         migration_complete: Option<bool>,
         #[serde(default = "normal_settings_save")]
@@ -458,7 +460,7 @@ pub enum Request {
     },
     SettingsGpuOption {
         id: String,
-        options: Vec<crate::state::settings_policy::GpuOption>,
+        options: Vec<crate::state::settings::policy::GpuOption>,
         index: i32,
     },
     ResolutionState {
@@ -468,7 +470,7 @@ pub enum Request {
         #[serde(default)]
         operation_id: Option<String>,
         #[serde(flatten)]
-        request: crate::state::resolution_state::Request,
+        request: crate::state::resolution::Request,
     },
     QueueWaiting {
         id: String,
@@ -506,7 +508,7 @@ pub enum Request {
     QueueSlots {
         id: String,
         #[serde(flatten)]
-        operation: crate::state::queue_slots::SlotRequest,
+        operation: crate::state::queue::slots::SlotRequest,
     },
     QueueDriver {
         id: String,
@@ -516,7 +518,7 @@ pub enum Request {
     QueueProgress {
         id: String,
         #[serde(flatten)]
-        operation: crate::state::queue_progress::ProgressRequest,
+        operation: crate::state::queue::progress::ProgressRequest,
     },
     QueueFrameRetries {
         id: String,
@@ -543,22 +545,22 @@ pub enum Request {
     VideoUpscale {
         id: String,
         #[serde(flatten)]
-        job: crate::media::video_upscale_job::Request,
+        job: crate::media::video::upscale::job::Request,
     },
     VideoAssembly {
         id: String,
         #[serde(flatten)]
-        job: crate::media::video_assembly::Assembly,
+        job: crate::media::video::output::assembly::Assembly,
     },
     VideoPrepare {
         id: String,
         #[serde(flatten)]
-        job: crate::media::video_prepare::Request,
+        job: crate::media::video::prepare::job::Request,
     },
     ProcessVideoReal {
         id: String,
         #[serde(flatten)]
-        job: crate::media::video_real_job::Request,
+        job: crate::media::video::real::job::Request,
     },
     ProcessVideoInterpolation {
         id: String,
@@ -599,7 +601,7 @@ pub enum Request {
     PlanFrames {
         id: String,
         #[serde(flatten)]
-        plan: crate::engines::frame_plan::FramePlan,
+        plan: crate::engines::frame::plan::FramePlan,
     },
     Hello {
         id: String,
@@ -639,7 +641,7 @@ pub enum Request {
     Waifu2xImage {
         id: String,
         #[serde(flatten)]
-        operation: crate::engines::waifu2x_image::Request,
+        operation: crate::engines::still::image::Request,
     },
     WaifuGpuPoll {
         id: String,
@@ -663,13 +665,13 @@ pub enum Request {
         id: String,
         job_id: String,
         generation: u64,
-        devices: Vec<crate::engines::waifu2x_plan::Waifu2xDevice>,
+        devices: Vec<crate::engines::still::waifu2x::plan::Waifu2xDevice>,
     },
     ProcessWaifu2xImage {
         id: String,
         #[serde(flatten)]
         plan: Waifu2xPlanRequest,
-        options: crate::engines::waifu2x_plan::Waifu2xOptions,
+        options: crate::engines::still::waifu2x::plan::Waifu2xOptions,
         timeout_ms: u64,
         retry_count: u32,
     },
@@ -686,22 +688,22 @@ pub enum Request {
     RealesrganStillJob {
         id: String,
         #[serde(flatten)]
-        job: crate::engines::realesrgan_still_job::Job,
+        job: crate::engines::still::realesrgan::job::Job,
     },
     RealesrganFullJob {
         id: String,
         #[serde(flatten)]
-        job: crate::engines::realesrgan_still_job::FullJob,
+        job: crate::engines::still::realesrgan::job::FullJob,
     },
     RealesrganGpuSelection {
         id: String,
         #[serde(flatten)]
-        selection: crate::engines::realesrgan_plan::GpuSelection,
+        selection: crate::engines::still::realesrgan::plan::GpuSelection,
     },
     Anime4kStill {
         id: String,
         #[serde(flatten)]
-        job: crate::engines::anime4k_still_job::Job,
+        job: crate::engines::still::anime4k::job::Job,
     },
     PlanSrmdImage {
         id: String,
@@ -711,7 +713,7 @@ pub enum Request {
     SrmdImage {
         id: String,
         #[serde(flatten)]
-        job: crate::engines::srmd_job::Job,
+        job: crate::engines::still::srmd::job::Job,
     },
     SrmdForceRetry {
         id: String,
@@ -719,7 +721,7 @@ pub enum Request {
     SrmdCompletionPlan {
         id: String,
         #[serde(flatten)]
-        completion: crate::engines::srmd_job::Completion,
+        completion: crate::engines::still::srmd::job::Completion,
     },
     SrmdGpuPoll {
         id: String,
@@ -741,7 +743,7 @@ pub enum Request {
     RealImage {
         id: String,
         #[serde(flatten)]
-        job: crate::engines::real_image_job::Job,
+        job: crate::engines::still::real::job::Job,
     },
     ListModels {
         id: String,
@@ -777,7 +779,7 @@ pub enum Request {
     ProcessAnime4kImage {
         id: String,
         #[serde(flatten)]
-        job: crate::engines::anime4k_image::ImageRequest,
+        job: crate::engines::still::anime4k::image::ImageRequest,
     },
     GpuSupportDiagnosis {
         id: String,
@@ -964,7 +966,7 @@ mod tests {
         assert_eq!(values.len(), 3);
         assert_eq!(
             values["/settings/CustFont"],
-            crate::state::settings_document::Value::Variant(vec![0, 1])
+            crate::state::settings::document::Value::Variant(vec![0, 1])
         );
     }
 }

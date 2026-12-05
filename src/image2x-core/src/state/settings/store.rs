@@ -7,8 +7,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::files::file_service::persist;
-use crate::state::qt_ini::{self, IniMap, IniValue};
+use crate::files::service::persist;
+use crate::state::settings::qt_ini::{self, IniMap, IniValue};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -246,7 +246,7 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
         }
         StorageRequest::SaveIni { path, values, utf8 } => {
             let bytes = qt_ini::write(values, *utf8)?;
-            crate::files::file_service::persist_bytes(checked(path)?, &bytes)?;
+            crate::files::service::persist_bytes(checked(path)?, &bytes)?;
             Ok(json!({}))
         }
         StorageRequest::SaveQueue {
@@ -261,7 +261,7 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                     "invalid file list",
                 ));
             }
-            crate::state::resolution_state::with_permanent(session, *revision, |records| {
+            crate::state::resolution::with_permanent(session, *revision, |records| {
             let mut values = IniMap::new();
             let mut dimensions = std::collections::HashMap::new();
             for record in records {
@@ -317,7 +317,7 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
             }
             let path = checked(path).map_err(|error| error.to_string())?;
             let bytes = qt_ini::write(&values, false).map_err(|error| error.to_string())?;
-            crate::files::file_service::persist_bytes(path, &bytes).map_err(|error| error.to_string())?;
+            crate::files::service::persist_bytes(path, &bytes).map_err(|error| error.to_string())?;
             Ok(json!({}))
             }).map_err(io::Error::other)
         }

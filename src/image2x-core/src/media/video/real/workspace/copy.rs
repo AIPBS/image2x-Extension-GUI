@@ -1,5 +1,5 @@
 //! Cancellable copies into coordinator-owned video workspaces.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};

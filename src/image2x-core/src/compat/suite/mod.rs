@@ -2,7 +2,7 @@
 mod classic;
 mod localized;
 mod result;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -320,7 +320,7 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(60))
             .ok_or("probe deadline overflow")?;
-        let result = crate::engines::frame_process::run(
+        let result = crate::engines::frame::pass::process::run(
             &root.join(program),
             &arguments,
             &root,

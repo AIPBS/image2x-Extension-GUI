@@ -85,8 +85,8 @@ impl Gate {
                 let group = group.parse::<i32>().ok().filter(|value| *value > 0);
                 if let Some(group) = group {
                     if valid_boot(saved)
-                        && (saved != crate::state::boot_identity::current()?
-                            || crate::platform::finish_unix::group_absent(group as u32)?)
+                        && (saved != crate::state::boot::current()?
+                            || crate::platform::finish::unix::group_absent(group as u32)?)
                     {
                         gate.write_state(b"clean\n")?;
                         return Ok(gate);
@@ -101,7 +101,7 @@ impl Gate {
         {
             // A new kernel boot cannot retain any process from the recorded
             // boot. A same-boot record stays pending unless its guard confirms.
-            if saved != crate::state::boot_identity::current()? {
+            if saved != crate::state::boot::current()? {
                 gate.write_state(b"clean\n")?;
                 return Ok(gate);
             }
@@ -123,13 +123,13 @@ impl Gate {
 
     pub(crate) fn begin() -> io::Result<Self> {
         let mut gate = Self::open()?;
-        let boot = crate::state::boot_identity::current()?;
+        let boot = crate::state::boot::current()?;
         gate.write_state(format!("reserved-linux-v1\n{boot}\n").as_bytes())?;
         Ok(gate)
     }
 
     pub(crate) fn authorize(&mut self) -> io::Result<()> {
-        let boot = crate::state::boot_identity::current()?;
+        let boot = crate::state::boot::current()?;
         self.write_state(format!("pending-linux-v1\n{boot}\n").as_bytes())
     }
 
@@ -138,7 +138,7 @@ impl Gate {
     }
 
     pub(crate) fn record_group(&mut self, id: u32) -> io::Result<()> {
-        let boot = crate::state::boot_identity::current()?;
+        let boot = crate::state::boot::current()?;
         self.write_state(format!("running-linux-v1\n{boot}\n{id}\n").as_bytes())
     }
 }

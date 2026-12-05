@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::orchestration::SegmentRequest;
 use crate::media::video::policy::VideoPolicy;
-use crate::state::qt_ini::{self, IniMap, IniValue};
+use crate::state::settings::qt_ini::{self, IniMap, IniValue};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Settings {
@@ -153,7 +153,7 @@ fn run_inner(
         }
         None => request.input_path.as_str(),
     };
-    let names = crate::files::file_naming::video_names(naming_source)
+    let names = crate::files::naming::video_names(naming_source)
         .map_err(|error| format!("video paths: {error}"))?;
     let config = names["config"]
         .as_str()

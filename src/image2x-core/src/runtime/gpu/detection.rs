@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -115,7 +115,7 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
             .find(|record| record.engine == "anime4k" && record.available)
             .ok_or("Anime4K runtime is unavailable")?;
         let deadline = Instant::now() + Duration::from_secs(60);
-        let result = crate::engines::frame_process::run(
+        let result = crate::engines::frame::pass::process::run(
             &runtime.executable,
             &["-l".into()],
             &runtime.directory,
@@ -229,7 +229,7 @@ fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
     let outcome = (|| {
         crate::compat::plan::prepare(&directory).map_err(|e| format!("processor fixture: {e}"))?;
         let deadline = Instant::now() + Duration::from_secs(60);
-        let list = crate::engines::frame_process::run(
+        let list = crate::engines::frame::pass::process::run(
             &runtime.executable,
             &["-l".into()],
             &runtime.directory,
@@ -260,7 +260,7 @@ fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
             let Ok(processor) = prefix.trim().parse::<u32>() else {
                 continue;
             };
-            let settings = crate::engines::converter_image::Settings {
+            let settings = crate::engines::still::converter::Settings {
                 processor: Some(processor),
                 block_size: 0,
                 disable_gpu: false,
@@ -269,7 +269,7 @@ fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
             };
             let input = text(&directory.join("Compatibility_Test.png"))?;
             let output = directory.join("converter-result.png");
-            let stage = crate::engines::converter_image::plan(
+            let stage = crate::engines::still::converter::plan(
                 &input,
                 &text(&output)?,
                 2,
@@ -278,7 +278,7 @@ fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
                 &settings,
             )?;
             let deadline = Instant::now() + Duration::from_secs(60);
-            let result = crate::engines::frame_process::run(
+            let result = crate::engines::frame::pass::process::run(
                 &runtime.executable,
                 &stage.args,
                 &runtime.directory,

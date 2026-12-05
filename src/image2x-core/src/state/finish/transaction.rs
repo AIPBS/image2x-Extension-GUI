@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
-use crate::state::finish_action::FinishQueue;
+use crate::ipc::cancel::frames::Cancellation;
+use crate::state::finish::action::FinishQueue;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -96,7 +96,7 @@ impl Drop for JobGuard {
             if matches!(entries.get(&self.id), Some(Entry::Active { flag, .. }) if Arc::ptr_eq(flag, &self.flag))
             {
                 let entry = if !self.cleanup_confirmed.load(Ordering::Acquire) {
-                    crate::state::finish_guard::mark_cleanup_unconfirmed();
+                    crate::state::finish::guard::mark_cleanup_unconfirmed();
                     Entry::Unconfirmed(Instant::now())
                 } else if self.dispatch_may_have_started.load(Ordering::Acquire) {
                     Entry::Dispatched
@@ -115,7 +115,7 @@ pub(crate) fn countdown(id: &str, action: u8, _application: &Path) -> Result<Val
     if !(1..=4).contains(&action) {
         return Err("unknown finish action".into());
     }
-    crate::state::finish_gate::check_ready()
+    crate::state::finish::gate::check_ready()
         .map_err(|error| format!("finish action gate unavailable: {error}"))?;
     let flag = Arc::new(AtomicBool::new(false));
     let cleanup_confirmed = Arc::new(AtomicBool::new(true));
@@ -139,7 +139,7 @@ pub(crate) fn countdown(id: &str, action: u8, _application: &Path) -> Result<Val
         if CLIENT_GONE.load(Ordering::Acquire) {
             return Err("finish client disconnected".into());
         }
-        if crate::state::finish_guard::cleanup_is_unconfirmed() {
+        if crate::state::finish::guard::cleanup_is_unconfirmed() {
             return Err("previous finish child cleanup was not confirmed".into());
         }
         if entries.contains_key(id) {
@@ -269,7 +269,7 @@ pub(crate) fn complete(
         }
         (None, None)
     };
-    crate::state::finish_action::perform(
+    crate::state::finish::action::perform(
         action,
         marker,
         queue,
@@ -318,7 +318,7 @@ pub(crate) fn cancel(id: &str) -> Result<Value, String> {
             "the power request may already have been accepted; cancellation is unconfirmed".into(),
         );
     } else if matches!(entries.get(id), Some(Entry::Unconfirmed(_)))
-        || (!entries.contains_key(id) && crate::state::finish_guard::cleanup_is_unconfirmed())
+        || (!entries.contains_key(id) && crate::state::finish::guard::cleanup_is_unconfirmed())
     {
         return Err("finish child cleanup was not confirmed".into());
     } else if entries.len() >= 4096 && !entries.contains_key(id) {

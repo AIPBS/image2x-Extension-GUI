@@ -1,6 +1,6 @@
 //! Still-image command supervision and metadata inspection.
 use super::Context;
-use crate::media::video_media::text;
+use crate::media::video::media::text;
 use std::path::Path;
 
 impl Context<'_> {
@@ -11,7 +11,7 @@ impl Context<'_> {
         writes_output: bool,
     ) -> Result<String, String> {
         let (result, cleanup_confirmed) = if writes_output {
-            crate::engines::frame_process::run_image_conversion(
+            crate::engines::frame::pass::process::run_image_conversion(
                 Path::new(program),
                 args,
                 &self.cwd,
@@ -19,7 +19,7 @@ impl Context<'_> {
                 self.cancel,
             )
         } else {
-            let result = crate::engines::frame_process::run(
+            let result = crate::engines::frame::pass::process::run(
                 Path::new(program),
                 args,
                 &self.cwd,

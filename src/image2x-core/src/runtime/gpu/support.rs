@@ -4,15 +4,15 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::engines::frame_process;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::engines::frame::pass::process;
+use crate::ipc::cancel::frames::Cancellation;
 
 pub(crate) fn diagnose(application_directory: &Path) -> io::Result<String> {
     let helper = application_directory.join("tools/gpu-driver-helper");
     let args = vec!["diagnose".to_owned(), "--json".to_owned()];
     // The supervisor owns the process group through completion or its deadline,
     // even if the requesting dialog disconnects.
-    let result = frame_process::run(
+    let result = process::run(
         &helper,
         &args,
         application_directory,

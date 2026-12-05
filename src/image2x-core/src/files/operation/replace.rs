@@ -37,7 +37,7 @@ fn replace_inner(
     let original_requested = original.to_path_buf();
     let output = Path::new(output);
     let target = Path::new(target);
-    crate::files::file_delete::validate(original, output)?;
+    crate::files::operation::delete::validate(original, output)?;
     if !fs::symlink_metadata(original)?.file_type().is_file()
         || !fs::symlink_metadata(output)?.file_type().is_file()
     {
@@ -211,7 +211,7 @@ fn replace_with_trash(
         let path = path
             .to_str()
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "invalid recycle path"))?;
-        crate::files::file_service::execute(&crate::files::file_service::FileOperation::Trash {
+        crate::files::service::execute(&crate::files::service::FileOperation::Trash {
             path: path.to_owned(),
         })
         .map(|_| ())

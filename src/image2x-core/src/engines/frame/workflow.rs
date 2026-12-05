@@ -8,9 +8,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::engines::frame::job::{run_scoped, ScopedFailure};
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::FrameJob;
-use crate::media::video_job_progress;
+use crate::media::video::job_progress;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Settings {
@@ -116,7 +116,7 @@ pub(crate) struct RunRequest<'a> {
     pub workspace: &'a Path,
     pub deadline: Instant,
     pub cancel: &'a Cancellation,
-    pub progress: &'a video_job_progress::Lease,
+    pub progress: &'a job_progress::Lease,
     pub reduced_threads: &'a AtomicBool,
 }
 

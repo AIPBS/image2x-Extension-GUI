@@ -2,7 +2,7 @@
 use crate::engines::still::anime4k::image::{ImageRequest, Settings};
 use crate::engines::still::image::{run_in_scope, Request};
 use crate::image::image_media_request::ImageMediaRequest;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -257,7 +257,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             return Ok(json!({"succeeded": false, "cleanup_confirmed": confirmed,
                 "attempts": attempts, "diagnostic": diagnostic}));
         }
-        let names = crate::files::file_naming::image_names(
+        let names = crate::files::naming::image_names(
             &source,
             &job.original,
             scale,

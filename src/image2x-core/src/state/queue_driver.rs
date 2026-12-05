@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::queue;
-use super::queue_progress::{self, PreflightOutcome, ProgressRequest};
-use super::queue_slots::{self, PlannedRow, SlotRequest};
+use super::queue::progress::{self, PreflightOutcome, ProgressRequest};
+use super::queue::slots::{self, PlannedRow, SlotRequest};
 
 /// One driver request.
 #[derive(Debug, Deserialize)]
@@ -89,7 +89,7 @@ struct Driver {
 static DRIVER: OnceLock<Mutex<Driver>> = OnceLock::new();
 
 fn slots(request: SlotRequest) -> Result<Value, String> {
-    queue_slots::execute(request)
+    slots::execute(request)
 }
 
 fn drained() -> Result<bool, String> {
@@ -129,7 +129,7 @@ fn push_preflight(
     phase: usize,
     row: usize,
 ) -> Result<(), String> {
-    let data = queue_progress::execute(ProgressRequest::Preflight {
+    let data = progress::execute(ProgressRequest::Preflight {
         outcome,
         source: None,
     })?;
@@ -301,7 +301,7 @@ fn poll(stop: bool) -> Result<Value, String> {
                         continue;
                     }
                     let source = driver.paths[driver.phase].get(row).cloned();
-                    let check = queue_progress::execute(ProgressRequest::Preflight {
+                    let check = progress::execute(ProgressRequest::Preflight {
                         outcome: PreflightOutcome::CheckWritable,
                         source,
                     })?;
@@ -461,7 +461,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{execute, DriverRequest, RowOutcome};
-    use crate::state::queue_slots;
+    use crate::state::queue::slots;
 
     // The slot table is a process singleton, so driver tests do not overlap.
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -660,7 +660,7 @@ mod tests {
         assert!(events.is_empty());
         assert_eq!(dispatch_of(&events), None);
         assert_eq!(
-            queue_slots::execute(queue_slots::SlotRequest::Drain).expect("drain")["drained"],
+            slots::execute(slots::SlotRequest::Drain).expect("drain")["drained"],
             json!(true)
         );
     }
@@ -697,7 +697,7 @@ mod tests {
         );
         assert_eq!(events.last().unwrap()["completed"], json!(true));
         assert_eq!(
-            queue_slots::execute(queue_slots::SlotRequest::Drain).expect("drain")["drained"],
+            slots::execute(slots::SlotRequest::Drain).expect("drain")["drained"],
             json!(true)
         );
         // A new queue can start only when every lease was returned.

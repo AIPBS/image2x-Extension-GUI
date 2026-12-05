@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::media::{self, VideoMediaRequest};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -252,11 +252,10 @@ fn run_inner(
     } else {
         None
     };
-    let naming =
-        crate::files::file_naming::video_output_name(&job.source, &job.dimensions, job.denoise)
-            .map_err(|e| format!("video output name: {e}"))?;
+    let naming = crate::files::naming::video_output_name(&job.source, &job.dimensions, job.denoise)
+        .map_err(|e| format!("video output name: {e}"))?;
     let output = if interpolation_only {
-        let names = crate::files::file_naming::video_names(&job.source)
+        let names = crate::files::naming::video_names(&job.source)
             .map_err(|e| format!("video output name: {e}"))?;
         media::output_path(
             names["vfi_output"]
@@ -384,7 +383,7 @@ fn run_inner(
                 fs::hard_link(&staging, &output).map_err(|e| format!("video publication: {e}"))
             }
         })?;
-        let disposition = crate::files::file_movement::Movement::FinishImage {
+        let disposition = crate::files::operation::movement::Movement::FinishImage {
             original: job.source.clone(),
             output: media::text(&output)?,
             delete_original: job.delete_original && !job.keep_cache,
@@ -398,9 +397,9 @@ fn run_inner(
         };
         let outcome = match (destructive, snapshot.as_deref()) {
             (true, Some(snapshot)) => {
-                crate::files::file_outcome::video(id, disposition, snapshot, &work, deadline)
+                crate::files::outcome::video(id, disposition, snapshot, &work, deadline)
             }
-            _ => crate::files::file_outcome::movement(Some(id), disposition),
+            _ => crate::files::outcome::movement(Some(id), disposition),
         }
         .map_err(|e| {
             format!(

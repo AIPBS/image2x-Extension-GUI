@@ -1,6 +1,6 @@
 //! Durable post-publication policy for still images.
-use crate::files::file_movement::{self, Movement};
-use crate::files::file_service::{self, FileOperation};
+use crate::files::operation::movement::{self, Movement};
+use crate::files::service::{self, FileOperation};
 use serde_json::{json, Value};
 use std::fs;
 use std::io;
@@ -47,12 +47,12 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
         let mut replacement_path = None;
         if replace_original {
             replacement_path = Some(
-                crate::files::file_naming::replacement_name(&original, &output)?["path"]
+                crate::files::naming::replacement_name(&original, &output)?["path"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("replacement path unavailable"))?
                     .to_owned(),
             );
-            let value = file_movement::execute(Movement::ReplaceOriginal {
+            let value = movement::execute(Movement::ReplaceOriginal {
                 original: original.clone(),
                 output: output.clone(),
                 trash: trash_replaced,
@@ -66,11 +66,11 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
                 .as_ref()
                 .ok_or_else(|| io::Error::other("missing image recovery"))?;
             if trash_original {
-                crate::files::file_delete::validate(source, result)?;
+                crate::files::operation::delete::validate(source, result)?;
                 fs::hard_link(source, recovery)?;
                 fs::File::open(recovery)?.sync_all()?;
                 fs::File::open(&parent)?.sync_all()?;
-                file_service::execute(&FileOperation::Trash {
+                service::execute(&FileOperation::Trash {
                     path: original.clone(),
                 })
                 .map_err(|error| {
@@ -80,7 +80,7 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
                     ))
                 })?;
             } else {
-                crate::files::file_delete::remove(source, result, recovery)?;
+                crate::files::operation::delete::remove(source, result, recovery)?;
             }
         }
         let mut final_output = output.clone();
@@ -114,7 +114,7 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
                     fs::copy(replacement, &copy)?;
                     fs::File::open(&copy)?.sync_all()?;
                     let copy_text = copy.to_str().ok_or_else(|| io::Error::other("output path is not UTF-8"))?;
-                    file_movement::execute(Movement::Output {
+                    movement::execute(Movement::Output {
                         output: copy_text.to_owned(), source: original.clone(), directory,
                         keep_name, keep_parent, overwrite,
                     })
@@ -143,7 +143,7 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
                         overwrite,
                     )?;
                 }
-                let moved = file_movement::execute(Movement::Output {
+                let moved = movement::execute(Movement::Output {
                     output: output.clone(),
                     source: original.clone(),
                     directory,

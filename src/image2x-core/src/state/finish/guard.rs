@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 
 static CLEANUP_UNCONFIRMED: AtomicBool = AtomicBool::new(false);
 
@@ -33,7 +33,7 @@ impl Drop for ConfirmationGuard<'_> {
 
 /// Execute as a separate process: EOF on stdin means the backend has gone away.
 pub fn serve(action: u8, application: &Path) -> io::Result<()> {
-    let mut gate = match crate::state::finish_gate::Gate::begin() {
+    let mut gate = match crate::state::finish::gate::Gate::begin() {
         Ok(gate) => gate,
         Err(error) => {
             write_ready(0)?;
@@ -102,12 +102,12 @@ pub fn serve(action: u8, application: &Path) -> io::Result<()> {
         }));
     }
     let (mut result, mut cleanup_confirmed, child_started) =
-        match crate::state::finish_action::power_command(action, application) {
+        match crate::state::finish::action::power_command(action, application) {
             Ok((program, args)) => {
                 // The child leads its own process group (or Windows job); the guard
                 // retains that ownership until the child is reaped and pipes drained.
                 let (result, cleanup_confirmed) =
-                    crate::engines::frame_process::run_confirming_tree(
+                    crate::engines::frame::pass::process::run_confirming_tree(
                         &program,
                         &args,
                         application,
@@ -185,7 +185,7 @@ pub(crate) fn run(
         .arg("--application-directory")
         .arg(application)
         .arg("--finish-gate")
-        .arg(crate::state::finish_gate::path().map_err(|error| error.to_string())?)
+        .arg(crate::state::finish::gate::path().map_err(|error| error.to_string())?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());

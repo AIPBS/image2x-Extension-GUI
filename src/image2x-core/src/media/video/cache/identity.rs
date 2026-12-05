@@ -1,5 +1,5 @@
 //! Selection and attestation of content-identified video caches.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::upscale::job::path;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

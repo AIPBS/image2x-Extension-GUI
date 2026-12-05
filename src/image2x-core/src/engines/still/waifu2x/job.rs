@@ -1,7 +1,7 @@
 //! Complete Waifu still-image job, including the alpha repair pass.
 use crate::engines::still::image::{run_in_scope, Request};
 use crate::engines::still::waifu2x::plan::{Waifu2xDevice, Waifu2xOptions, Waifu2xPlanRequest};
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;

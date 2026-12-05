@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::files::file_movement::Movement;
+use crate::files::operation::movement::Movement;
 use crate::ipc::protocol::{GifFinish, GifRequest};
 use crate::media::gif::job::Resize;
 use crate::media::gif::media::GifMetadata;
@@ -87,7 +87,7 @@ pub(crate) fn finish(
         return Ok(json!({"output_path": output}));
     };
     let source = source.to_str().ok_or("GIF source path is not UTF-8")?;
-    crate::files::file_outcome::movement(
+    crate::files::outcome::movement(
         Some(id),
         Movement::FinishImage {
             original: source.to_owned(),

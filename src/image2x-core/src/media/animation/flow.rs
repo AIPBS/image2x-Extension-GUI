@@ -1,6 +1,6 @@
 //! Planning and completion of animation jobs around the model callback.
-use crate::files::file_movement::{self, Movement};
-use crate::files::file_service::{self, FileOperation};
+use crate::files::operation::movement::{self, Movement};
+use crate::files::service::{self, FileOperation};
 use crate::image::image_media;
 use crate::image::image_media_request::ImageMediaRequest;
 use serde::{Deserialize, Serialize};
@@ -136,7 +136,7 @@ fn cleanup_workspace(split: &Path, scaled: &Path) -> Result<(), String> {
     scaled_result
 }
 fn trash(path: &Path) -> Result<(), String> {
-    file_service::execute(&FileOperation::Trash {
+    service::execute(&FileOperation::Trash {
         path: path.to_string_lossy().into_owned(),
     })
     .map_err(|e| format!("trash original: {e}"))?;
@@ -145,7 +145,7 @@ fn trash(path: &Path) -> Result<(), String> {
 fn replace(source: &Path, output: &Path, recycle: bool) -> Result<PathBuf, String> {
     let source = source.to_str().ok_or("invalid animation source path")?;
     let output = output.to_str().ok_or("invalid animation output path")?;
-    crate::files::file_replace::replace(source, output, source, recycle)
+    crate::files::operation::replace::replace(source, output, source, recycle)
         .map_err(|error| format!("replace original: {error}"))
 }
 fn uuid() -> u128 {
@@ -285,7 +285,7 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
                 return Err("animation output is the original".into());
             }
             if replace_original || delete_original {
-                crate::files::file_delete::validate(&path, output)
+                crate::files::operation::delete::validate(&path, output)
                     .map_err(|error| format!("invalid animation output: {error}"))?;
             }
             let mut final_path = result.clone();
@@ -301,7 +301,7 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
                 }
             }
             if let Some(directory) = output_directory {
-                final_path = file_movement::execute(Movement::Output {
+                final_path = movement::execute(Movement::Output {
                     output: final_path,
                     source: source.clone(),
                     directory,

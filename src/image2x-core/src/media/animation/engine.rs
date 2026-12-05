@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 mod setup;
 
 pub(crate) struct Device {
@@ -27,9 +27,9 @@ pub(crate) struct EngineRequest {
     pub threads: Option<String>,
     pub retry_count: u32,
     pub force_retry_count: u32,
-    pub converter: Option<crate::engines::converter_image::Settings>,
+    pub converter: Option<crate::engines::still::converter::Settings>,
     pub converter_devices: Vec<crate::media::video::scale::VideoGpu>,
-    pub anime: Option<crate::engines::anime4k_image::Settings>,
+    pub anime: Option<crate::engines::still::anime4k::image::Settings>,
     pub caffe: Option<CaffeSettings>,
 }
 
@@ -107,8 +107,8 @@ pub(crate) type Progress<'a> =
     dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String> + 'a;
 
 enum Retry {
-    Srmd(crate::engines::srmd_retry::Lease),
-    Other(crate::engines::waifu2x_retry::Lease),
+    Srmd(crate::engines::still::srmd::retry::Lease),
+    Other(crate::engines::still::retry::Lease),
 }
 
 impl Retry {
@@ -306,15 +306,15 @@ pub(crate) fn run_with_retry_policy(
     } = setup::prepare(application, request, video)?;
     let retry = if matches!(engine, "srmd-ncnn-vulkan" | "srmd-cuda") {
         Retry::Srmd(if video {
-            crate::engines::srmd_retry::Lease::register_video(&request.id)?
+            crate::engines::still::srmd::retry::Lease::register_video(&request.id)?
         } else {
-            crate::engines::srmd_retry::Lease::register(&request.id)?
+            crate::engines::still::srmd::retry::Lease::register(&request.id)?
         })
     } else {
         Retry::Other(if video {
-            crate::engines::waifu2x_retry::Lease::register_video(&request.id, engine)?
+            crate::engines::still::retry::Lease::register_video(&request.id, engine)?
         } else {
-            crate::engines::waifu2x_retry::Lease::register_for(&request.id, engine)?
+            crate::engines::still::retry::Lease::register_for(&request.id, engine)?
         })
     };
     let mut generation = retry
@@ -374,20 +374,22 @@ pub(crate) fn run_with_retry_policy(
                         .ok_or("missing Anime4K device")?
                         .parse()
                         .map_err(|_| "invalid Anime4K device")?;
-                    settings.gpu = Some(crate::engines::anime4k_image::Gpu {
+                    settings.gpu = Some(crate::engines::still::anime4k::image::Gpu {
                         platform_id,
                         device_id,
                     });
                 }
-                crate::engines::anime4k_image::plan(&crate::engines::anime4k_image::ImageRequest {
-                    input_path: text(&source)?,
-                    output_path: text(&output)?,
-                    scale: base,
-                    denoise: request.denoise,
-                    settings,
-                    timeout_ms: 1,
-                    retry_count: 0,
-                })?
+                crate::engines::still::anime4k::image::plan(
+                    &crate::engines::still::anime4k::image::ImageRequest {
+                        input_path: text(&source)?,
+                        output_path: text(&output)?,
+                        scale: base,
+                        denoise: request.denoise,
+                        settings,
+                        timeout_ms: 1,
+                        retry_count: 0,
+                    },
+                )?
                 .args
             } else if engine == "waifu2x-converter" {
                 let mut settings = request
@@ -402,7 +404,7 @@ pub(crate) fn run_with_retry_policy(
                     settings.block_size =
                         tile.parse().map_err(|_| "invalid Converter block size")?;
                 }
-                let mut args = crate::engines::converter_image::plan(
+                let mut args = crate::engines::still::converter::plan(
                     &text(&source)?,
                     &text(&output)?,
                     base,
@@ -478,7 +480,7 @@ pub(crate) fn run_with_retry_policy(
                     } else {
                         denoise
                     };
-                    crate::engines::caffe_frames::run(crate::engines::caffe_frames::RunRequest {
+                    crate::engines::still::caffe::run(crate::engines::still::caffe::RunRequest {
                         executable: &executable,
                         runtime: &runtime,
                         source: &source,
@@ -508,7 +510,7 @@ pub(crate) fn run_with_retry_policy(
                     fs::create_dir(&staged)
                         .map_err(|error| format!("reserve SRMD input: {error}"))?;
                     let mut last =
-                        crate::engines::frame_process::failure("animation has no frames");
+                        crate::engines::frame::pass::process::failure("animation has no frames");
                     for name in &names {
                         if child.is_cancelled() {
                             break;
@@ -536,7 +538,7 @@ pub(crate) fn run_with_retry_policy(
                             "-m".into(),
                             text(&model_path)?,
                         ];
-                        last = crate::engines::frame_process::run(
+                        last = crate::engines::frame::pass::process::run(
                             &executable,
                             &args,
                             &staged,
@@ -564,7 +566,13 @@ pub(crate) fn run_with_retry_policy(
                     last
                 }
             } else {
-                crate::engines::frame_process::run(&executable, &args, &runtime, deadline, &child)
+                crate::engines::frame::pass::process::run(
+                    &executable,
+                    &args,
+                    &runtime,
+                    deadline,
+                    &child,
+                )
             };
             if process.started && !process.finished {
                 return Err(format!(
@@ -574,7 +582,7 @@ pub(crate) fn run_with_retry_policy(
                 ));
             }
             if engine == "anime4k"
-                && crate::engines::anime4k_image::cuda_unavailable(&args, &process.stderr)
+                && crate::engines::still::anime4k::image::cuda_unavailable(&args, &process.stderr)
             {
                 fs::remove_dir_all(&output)
                     .map_err(|e| format!("animation output cleanup: {e}"))?;

@@ -136,7 +136,7 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
             check_writable(checked_path(path)?)?;
         }
         FileOperation::SourceDirectoryWritable { path } => {
-            let folder = crate::files::file_naming::folder(path)?;
+            let folder = crate::files::naming::folder(path)?;
             check_writable(checked_path(&folder)?)?;
         }
         FileOperation::ImageNames {
@@ -157,24 +157,24 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                     ))
                 }
             };
-            return crate::files::file_naming::image_names(path, source, *scale, *denoise, custom);
+            return crate::files::naming::image_names(path, source, *scale, *denoise, custom);
         }
         FileOperation::VideoNames { path } => {
-            return crate::files::file_naming::video_names(path);
+            return crate::files::naming::video_names(path);
         }
         FileOperation::VideoClipName {
             path,
             token,
             reservation,
         } => {
-            return crate::files::file_naming::video_clip_name(path, token, reservation);
+            return crate::files::naming::video_clip_name(path, token, reservation);
         }
         FileOperation::VideoOutputName {
             path,
             dimensions,
             denoise,
         } => {
-            return crate::files::file_naming::video_output_name(path, dimensions, *denoise);
+            return crate::files::naming::video_output_name(path, dimensions, *denoise);
         }
         FileOperation::DirectoryEmpty { path } => {
             let mut entries = fs::read_dir(checked_path(path)?)?;
@@ -239,7 +239,7 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
             }
         }
         FileOperation::ListDirectory { path } => {
-            return Ok(json!({"names": crate::files::file_discovery::list_directory(path)?}));
+            return Ok(json!({"names": crate::files::discovery::list_directory(path)?}));
         }
         FileOperation::Trash { path } => {
             let path = checked_path(path)?;

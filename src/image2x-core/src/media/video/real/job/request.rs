@@ -39,7 +39,7 @@ pub struct Request {
     #[serde(default)]
     pub gpu_threads: Option<u32>,
     #[serde(default)]
-    pub interpolation: Option<crate::engines::frame_workflow::Settings>,
+    pub interpolation: Option<crate::engines::frame::workflow::Settings>,
     #[serde(default)]
     pub queue_row: Option<usize>,
 }

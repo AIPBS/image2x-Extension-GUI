@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use crate::files::file_movement::Movement;
+use crate::files::operation::movement::Movement;
 
 fn same_bytes(source: &Path, snapshot: &Path, deadline: Instant) -> io::Result<bool> {
     let mut left = fs::File::open(source)?;
@@ -97,7 +97,7 @@ pub(super) fn finish(
         }
         let replacement_target = if replace_original {
             Some(
-                crate::files::file_naming::replacement_name(&original, &output)?["path"]
+                crate::files::naming::replacement_name(&original, &output)?["path"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("replacement name unavailable"))?
                     .to_owned(),
@@ -121,7 +121,7 @@ pub(super) fn finish(
                 let target = replacement_target
                     .ok_or_else(|| io::Error::other("replacement name unavailable"))?;
                 let protect = Path::new(&target) == source;
-                let recovery = crate::files::file_replace::replace_captured(
+                let recovery = crate::files::operation::replace::replace_captured(
                     captured_text,
                     &output,
                     &target,
@@ -137,11 +137,9 @@ pub(super) fn finish(
             } else if delete_original && trash_original {
                 let trash_copy = workspace.join("source-trash");
                 fs::hard_link(&captured, &trash_copy)?;
-                crate::files::file_service::execute(
-                    &crate::files::file_service::FileOperation::Trash {
-                        path: trash_copy.to_string_lossy().into_owned(),
-                    },
-                )
+                crate::files::service::execute(&crate::files::service::FileOperation::Trash {
+                    path: trash_copy.to_string_lossy().into_owned(),
+                })
                 .map_err(|error| io::Error::other(format!("video trash failed: {error}")))?;
             }
             if let Some(directory) = output_directory {
@@ -190,7 +188,7 @@ pub(super) fn finish(
                             .file_name()
                             .ok_or_else(|| io::Error::other("invalid video source name"))?,
                     );
-                let moved = crate::files::file_movement::execute(Movement::Output {
+                let moved = crate::files::operation::movement::execute(Movement::Output {
                     output: movable,
                     source: original.clone(),
                     directory,

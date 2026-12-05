@@ -11,8 +11,6 @@ pub mod manifest;
 pub mod paths;
 pub mod process;
 
-pub use paths as runtime_paths;
-
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;

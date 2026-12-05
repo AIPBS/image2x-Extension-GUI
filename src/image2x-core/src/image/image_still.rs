@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::image::image_media::{basename, extension, geometry, Context};
-use crate::media::video_media::{canonical_file, output_path, text};
+use crate::media::video::media::{canonical_file, output_path, text};
 
 static NEXT_STAGED: AtomicU64 = AtomicU64::new(0);
 
@@ -81,7 +81,7 @@ pub(crate) fn finish(ctx: &mut Context<'_>, request: FinishStill) -> Result<Valu
         (None, None) => {}
         _ => return Err("incomplete image staging configuration".into()),
     }
-    let names = crate::files::file_naming::image_names(
+    let names = crate::files::naming::image_names(
         &request.prepared_path,
         &request.prepared_path,
         request.scale,

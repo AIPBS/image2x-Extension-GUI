@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SourceStamp {
@@ -62,7 +62,7 @@ pub(crate) fn digest(
 ) -> Result<Option<String>, String> {
     let path = source.to_str().ok_or("video source path is not UTF-8")?;
     let directory = source.parent().ok_or("video source directory is missing")?;
-    let result = crate::engines::frame_process::run_generic(
+    let result = crate::engines::frame::pass::process::run_generic(
         Path::new("sha256sum"),
         &["--zero".into(), "--".into(), path.into()],
         directory,

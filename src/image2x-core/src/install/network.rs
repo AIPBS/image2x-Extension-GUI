@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::runtime::process::run_command;
-use crate::state::qt_ini::{self, IniValue};
+use crate::state::settings::qt_ini::{self, IniValue};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.96 Safari/537.36";
 const RELEASE_URL: &str =

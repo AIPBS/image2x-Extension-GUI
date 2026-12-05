@@ -57,7 +57,7 @@ fn reusable(root: &Path, original: &Request) -> Result<bool, String> {
         Err(error) => return Err(format!("video checkpoint: {error}")),
     }
     let bytes = fs::read(checkpoint).map_err(|e| format!("video checkpoint: {e}"))?;
-    let map = match crate::state::qt_ini::parse(&bytes, true) {
+    let map = match crate::state::settings::qt_ini::parse(&bytes, true) {
         Ok(map) => map,
         Err(_) => return Ok(false),
     };

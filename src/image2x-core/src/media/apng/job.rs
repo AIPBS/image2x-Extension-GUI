@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::GifRequest;
 use crate::media::animation::engine::{self, Device, EngineRequest};
 use crate::media::gif::media::workspace;
@@ -25,8 +25,9 @@ impl Workspace {
         deadline: Instant,
         cancel: &Cancellation,
     ) -> Result<String, String> {
-        let result =
-            crate::engines::frame_process::run(executable, args, &self.path, deadline, cancel);
+        let result = crate::engines::frame::pass::process::run(
+            executable, args, &self.path, deadline, cancel,
+        );
         if result.started && !result.finished {
             self.retain.set(true);
             return Err(format!(
@@ -418,7 +419,7 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
         }
     }
     let exchange = if job.uses_gpu_exchange() {
-        Some(crate::engines::srmd_gpu::Lease::register(id)?)
+        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
     } else {
         None
     };

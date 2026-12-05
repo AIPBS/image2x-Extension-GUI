@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
-use crate::media::animation_engine::{CaffeDevice, CaffeSettings};
+use crate::ipc::cancel::frames::Cancellation;
+use crate::media::animation::engine::{CaffeDevice, CaffeSettings};
 use crate::runtime::process::ProcessResult;
 
 fn text(path: &Path) -> Result<String, String> {
@@ -115,7 +115,7 @@ pub(crate) fn run(request: RunRequest<'_>) -> Result<ProcessResult, String> {
     }
     let failed = AtomicBool::new(false);
     let worker_count = devices.len();
-    let limit = crate::media::animation_engine::parallel_limit(threads, worker_count)?;
+    let limit = crate::media::animation::engine::parallel_limit(threads, worker_count)?;
     std::thread::scope(|scope| -> Result<ProcessResult, String> {
         let mut result = None;
         for (group_index, group) in devices.chunks(limit).enumerate() {

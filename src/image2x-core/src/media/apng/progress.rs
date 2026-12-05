@@ -96,7 +96,8 @@ pub(crate) fn poll(id: &str) -> Result<Value, String> {
     let Some(path) = state.output.as_ref() else {
         return Ok(json!({"active": false}));
     };
-    let count = crate::engines::frame_progress::count(path)?.min(state.frames as u64) as usize;
+    let count =
+        crate::engines::frame::pass::progress::count(path)?.min(state.frames as u64) as usize;
     let active = ACTIVE
         .get_or_init(Default::default)
         .lock()

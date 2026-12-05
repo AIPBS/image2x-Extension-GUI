@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::GifRequest;
 use crate::media::gif::media::{command, extract};
 
@@ -69,7 +69,7 @@ pub(crate) fn run_request(
     };
     let cancellation = Cancellation::register(id)?;
     let gpu_lease = if request.uses_gpu_exchange() {
-        Some(crate::engines::srmd_gpu::Lease::register(id)?)
+        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
     } else {
         None
     };
@@ -102,7 +102,7 @@ pub(crate) fn run(
     id: &str,
     deadline: Instant,
     cancellation: &Cancellation,
-    gpu_lease: Option<&crate::engines::srmd_gpu::Lease>,
+    gpu_lease: Option<&crate::engines::still::srmd::gpu::Lease>,
 ) -> Result<Value, String> {
     if request.engine == "realcugan-ncnn-vulkan" && !(-1..=3).contains(&job.denoise) {
         return Err("invalid Real-CUGAN denoise level".into());

@@ -13,7 +13,7 @@ pub(super) fn interpolation_state(
     row: Option<usize>,
 ) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
     match row {
-        Some(row) => crate::state::queue_slots::interpolation_state(row),
+        Some(row) => crate::state::queue::slots::interpolation_state(row),
         None => Ok(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             false,
         ))),

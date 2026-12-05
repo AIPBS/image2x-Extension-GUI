@@ -339,7 +339,7 @@ fn poll_once(id: &str) -> Result<Option<Value>, String> {
     };
     let count = (|| -> Result<u64, String> {
         Ok(if let Some(directory) = &state.directory {
-            let count = crate::engines::frame_progress::count(directory)?;
+            let count = crate::engines::frame::pass::progress::count(directory)?;
             if state.total > 0 {
                 count.min(state.total)
             } else {

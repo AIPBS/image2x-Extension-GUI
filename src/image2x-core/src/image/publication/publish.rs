@@ -1,5 +1,5 @@
 //! No-clobber still-image publication across filesystems.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;

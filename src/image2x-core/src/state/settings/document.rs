@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::qt_ini::{IniMap, IniValue};
+use crate::state::settings::qt_ini::{IniMap, IniValue};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -356,7 +356,7 @@ fn reserved(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::qt_ini;
+    use crate::state::settings::qt_ini;
 
     fn sample(kind: Kind) -> Value {
         match kind {

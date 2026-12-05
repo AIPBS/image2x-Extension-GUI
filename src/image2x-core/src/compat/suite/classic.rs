@@ -1,5 +1,5 @@
 //! Supervised compatibility checks for the official non-Vulkan CLIs.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ fn process(
     args: &[String],
     cancel: &Cancellation,
 ) -> Result<crate::runtime::process::ProcessResult, String> {
-    let result = crate::engines::frame_process::run(
+    let result = crate::engines::frame::pass::process::run(
         program,
         args,
         cwd,

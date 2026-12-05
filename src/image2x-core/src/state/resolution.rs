@@ -100,7 +100,7 @@ pub fn configure(path: &Path) -> Result<(), String> {
 
 fn persist(path: &Path, state: &State) -> Result<(), String> {
     let bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
-    crate::files::file_service::persist_bytes(path, &bytes).map_err(|error| error.to_string())
+    crate::files::service::persist_bytes(path, &bytes).map_err(|error| error.to_string())
 }
 
 /// Hold the state lock through queue publication so the verified permanent

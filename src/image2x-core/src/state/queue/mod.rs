@@ -64,7 +64,7 @@ pub fn save_check(counts: [u32; 3], path: Option<&str>) -> Result<serde_json::Va
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
-        crate::files::file_service::check_writable(parent).map_err(|error| error.to_string())?;
+        crate::files::service::check_writable(parent).map_err(|error| error.to_string())?;
     }
     Ok(serde_json::json!({"empty": false}))
 }

@@ -2,7 +2,7 @@
 
 use crate::media::video::segment::progress::VideoConfig;
 use crate::media::video::segment::scale::Request;
-use crate::state::qt_ini::{IniMap, IniValue};
+use crate::state::settings::qt_ini::{IniMap, IniValue};
 use std::fs;
 use std::path::Path;
 

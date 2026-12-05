@@ -2,7 +2,7 @@
 use crate::engines::still::realesrgan::plan::{self as realesrgan_plan, RealEsrganPlanRequest};
 use crate::image::image_media_request::ImageMediaRequest;
 use crate::image::image_still::FinishStill;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -210,14 +210,9 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
         }
         (job.scale as i32, None)
     };
-    let names = crate::files::file_naming::image_names(
-        &source,
-        &job.original,
-        scale,
-        Some(job.denoise),
-        custom,
-    )
-    .map_err(|error| error.to_string())?;
+    let names =
+        crate::files::naming::image_names(&source, &job.original, scale, Some(job.denoise), custom)
+            .map_err(|error| error.to_string())?;
     let value = |name: &str| {
         names[name]
             .as_str()
@@ -359,7 +354,7 @@ fn run_in_scope(
     let logical_source = logical_source
         .to_str()
         .ok_or("invalid image output directory")?;
-    let names = crate::files::file_naming::image_names(
+    let names = crate::files::naming::image_names(
         &job.finish.prepared_path,
         logical_source,
         job.finish.scale,
@@ -506,7 +501,7 @@ fn run_in_scope(
             .as_str()
             .ok_or("missing preprocessed image")?
             .to_owned();
-        let names = crate::files::file_naming::image_names(
+        let names = crate::files::naming::image_names(
             &path,
             &path,
             job.finish.scale,

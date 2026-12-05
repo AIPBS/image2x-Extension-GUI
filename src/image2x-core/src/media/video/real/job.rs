@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 mod request;
 pub use request::Request;
 
@@ -43,7 +43,7 @@ pub(crate) fn output_fps(fps: &str, multiple: u32) -> Result<String, String> {
 
 pub(crate) struct Interpolation<'a> {
     pub application: &'a Path,
-    pub settings: &'a crate::engines::frame_workflow::Settings,
+    pub settings: &'a crate::engines::frame::workflow::Settings,
     pub input: &'a Path,
     pub workspace: &'a Path,
     pub deadline: Instant,
@@ -54,7 +54,7 @@ pub(crate) struct Interpolation<'a> {
 
 pub(crate) fn interpolate(
     request: Interpolation<'_>,
-) -> Result<crate::engines::frame_workflow::Output, crate::engines::frame_workflow::Error> {
+) -> Result<crate::engines::frame::workflow::Output, crate::engines::frame::workflow::Error> {
     let Interpolation {
         application,
         settings,
@@ -67,12 +67,12 @@ pub(crate) fn interpolate(
     } = request;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = workspace.parent().ok_or_else(|| {
-        crate::engines::frame_workflow::Error::Fatal(
+        crate::engines::frame::workflow::Error::Fatal(
             "interpolation workspace parent missing".into(),
         )
     })?;
     let prefix = workspace.file_name().ok_or_else(|| {
-        crate::engines::frame_workflow::Error::Fatal("interpolation workspace name missing".into())
+        crate::engines::frame::workflow::Error::Fatal("interpolation workspace name missing".into())
     })?;
     for _ in 0..128 {
         let mut name = prefix.to_os_string();
@@ -84,8 +84,8 @@ pub(crate) fn interpolate(
         let reserved = parent.join(name);
         match std::fs::create_dir(&reserved) {
             Ok(()) => {
-                return crate::engines::frame_workflow::run(
-                    crate::engines::frame_workflow::RunRequest {
+                return crate::engines::frame::workflow::run(
+                    crate::engines::frame::workflow::RunRequest {
                         application,
                         settings,
                         input,
@@ -99,13 +99,13 @@ pub(crate) fn interpolate(
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(crate::engines::frame_workflow::Error::Fatal(format!(
+                return Err(crate::engines::frame::workflow::Error::Fatal(format!(
                     "reserve interpolation workspace: {error}"
                 )))
             }
         }
     }
-    Err(crate::engines::frame_workflow::Error::Fatal(
+    Err(crate::engines::frame::workflow::Error::Fatal(
         "unable to reserve interpolation workspace".into(),
     ))
 }
@@ -117,7 +117,7 @@ struct OwnedContext<'a> {
     source: &'a Path,
     work: &'a Path,
     cancel: &'a Cancellation,
-    gpu: Option<&'a crate::engines::srmd_gpu::Lease>,
+    gpu: Option<&'a crate::engines::still::srmd::gpu::Lease>,
     progress: &'a crate::media::video::job_progress::Lease,
     group: Option<&'a (crate::media::video::scale::Device, String)>,
     source_stamp: crate::media::video::real::identity::SourceStamp,
@@ -142,7 +142,7 @@ struct JobScope<'a> {
     source: &'a Path,
     source_stamp: crate::media::video::real::identity::SourceStamp,
     cancel: &'a Cancellation,
-    gpu: Option<&'a crate::engines::srmd_gpu::Lease>,
+    gpu: Option<&'a crate::engines::still::srmd::gpu::Lease>,
     progress: &'a crate::media::video::job_progress::Lease,
     group: Option<&'a (crate::media::video::scale::Device, String)>,
     deadline: Instant,
@@ -181,7 +181,7 @@ pub(crate) fn run(
     let cancel = Cancellation::register(id)?;
     let progress = crate::media::video::job_progress::Lease::register_with_notice(id, notice)?;
     let interpolation_state = match request.queue_row {
-        Some(row) => crate::state::queue_slots::interpolation_state(row)?,
+        Some(row) => crate::state::queue::slots::interpolation_state(row)?,
         None => std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let group = request
@@ -195,7 +195,7 @@ pub(crate) fn run(
         })
         .transpose()?;
     let gpu = if request.settings.gpu_on_demand && group.is_none() {
-        Some(crate::engines::srmd_gpu::Lease::register(id)?)
+        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
     } else {
         None
     };
@@ -523,7 +523,7 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
                 digits = output.digits;
                 interpolated = true;
             }
-            Err(crate::engines::frame_workflow::Error::Engine(error))
+            Err(crate::engines::frame::workflow::Error::Engine(error))
                 if !cancel.is_cancelled() && Instant::now() < deadline =>
             {
                 interpolation_warning = Some(format!(
@@ -531,8 +531,8 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
                 ));
             }
             Err(
-                crate::engines::frame_workflow::Error::Engine(error)
-                | crate::engines::frame_workflow::Error::Fatal(error),
+                crate::engines::frame::workflow::Error::Engine(error)
+                | crate::engines::frame::workflow::Error::Fatal(error),
             ) => return Err(error),
         }
     }
@@ -610,7 +610,7 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
                 digits = output.digits;
                 interpolated = true;
             }
-            Err(crate::engines::frame_workflow::Error::Engine(error))
+            Err(crate::engines::frame::workflow::Error::Engine(error))
                 if !cancel.is_cancelled() && Instant::now() < deadline =>
             {
                 interpolation_warning = Some(format!(
@@ -618,8 +618,8 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
                 ));
             }
             Err(
-                crate::engines::frame_workflow::Error::Engine(error)
-                | crate::engines::frame_workflow::Error::Fatal(error),
+                crate::engines::frame::workflow::Error::Engine(error)
+                | crate::engines::frame::workflow::Error::Fatal(error),
             ) => return Err(error),
         }
     }

@@ -1,7 +1,7 @@
 //! Private staging for image commands with explicit output arguments.
 
 use super::job::StageAllocator;
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
 use crate::runtime::process::{run_command_cancellable, ProcessResult};
 use std::collections::HashMap;
@@ -139,7 +139,7 @@ pub(super) struct StagedJob<'a, 'b> {
     pub(super) retry_count: u32,
     pub(super) cancellation: &'b Cancellation,
     pub(super) complete: bool,
-    pub(super) gpu_lease: Option<&'b crate::engines::srmd_gpu::Lease>,
+    pub(super) gpu_lease: Option<&'b crate::engines::still::srmd::gpu::Lease>,
     pub(super) allocator: Option<StageAllocator<'a>>,
 }
 
@@ -155,7 +155,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
         gpu_lease,
         mut allocator,
     } = job;
-    let mut last = crate::engines::frame_process::failure("image job has no stages");
+    let mut last = crate::engines::frame::pass::process::failure("image job has no stages");
     let mut devices = vec![None; stages.len()];
     for _ in 0..=retry_count {
         if cancellation.is_cancelled() {
@@ -163,7 +163,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
         }
         let prepared = match prepare(cwd, stages) {
             Ok(prepared) => prepared,
-            Err(error) => return crate::engines::frame_process::failure(error),
+            Err(error) => return crate::engines::frame::pass::process::failure(error),
         };
         let mut completed = true;
         let mut terminal = false;
@@ -174,7 +174,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
                 break;
             }
             if !stage.input.is_file() {
-                last = crate::engines::frame_process::failure(format!(
+                last = crate::engines::frame::pass::process::failure(format!(
                     "input image is unavailable: {}",
                     stage.input.display()
                 ));
@@ -187,7 +187,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
                     match lease.request(index, cancellation, timeout_ms) {
                         Ok(device) => devices[index] = Some(device),
                         Err(error) => {
-                            last = crate::engines::frame_process::failure(error);
+                            last = crate::engines::frame::pass::process::failure(error);
                             completed = false;
                             terminal = true;
                             break;
@@ -218,7 +218,7 @@ pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
                 match allocate(index, &current) {
                     Ok(allocated) => args = allocated,
                     Err(error) => {
-                        last = crate::engines::frame_process::failure(error);
+                        last = crate::engines::frame::pass::process::failure(error);
                         completed = false;
                         terminal = true;
                         break;

@@ -1,5 +1,5 @@
 //! Typed Anime4K still-image invocation.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
 use crate::runtime::process::{run_image_job_in_scope, ProcessResult};
 use serde::{Deserialize, Serialize};

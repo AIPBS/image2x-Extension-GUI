@@ -9,5 +9,3 @@
 
 pub(crate) mod cancel;
 pub mod protocol;
-
-pub(crate) use cancel::frames as frame_cancel;

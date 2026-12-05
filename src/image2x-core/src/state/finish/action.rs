@@ -48,7 +48,7 @@ pub enum FinishAction {
 }
 
 struct Reservation {
-    token: crate::ipc::frame_cancel::Cancellation,
+    token: crate::ipc::cancel::frames::Cancellation,
     created: Instant,
 }
 
@@ -91,7 +91,7 @@ pub(crate) fn execute_with_connection(
     }
     let (action, countdown, marker, queue, reserved) = match request {
         FinishAction::TransactionCountdown { action, job_id } => {
-            return crate::state::finish_transaction::countdown(
+            return crate::state::finish::transaction::countdown(
                 &job_id,
                 action,
                 application_directory,
@@ -102,7 +102,7 @@ pub(crate) fn execute_with_connection(
             commit_token,
             queue,
         } => {
-            return crate::state::finish_transaction::complete(
+            return crate::state::finish::transaction::complete(
                 &job_id,
                 &commit_token,
                 queue,
@@ -110,7 +110,7 @@ pub(crate) fn execute_with_connection(
             );
         }
         FinishAction::TransactionCancel { job_id } => {
-            return crate::state::finish_transaction::cancel(&job_id);
+            return crate::state::finish::transaction::cancel(&job_id);
         }
         FinishAction::Reserve { target_id } => {
             if target_id.is_empty() || target_id.len() > 128 {
@@ -121,7 +121,7 @@ pub(crate) fn execute_with_connection(
             if entries.len() >= 32 {
                 return Err("too many finish reservations".into());
             }
-            let token = crate::ipc::frame_cancel::Cancellation::register(&target_id)?;
+            let token = crate::ipc::cancel::frames::Cancellation::register(&target_id)?;
             entries.insert(
                 target_id,
                 Reservation {
@@ -156,7 +156,7 @@ pub(crate) fn execute_with_connection(
         return Err("unknown finish action".into());
     }
     if countdown {
-        let cancellation = crate::ipc::frame_cancel::Cancellation::register(id)?;
+        let cancellation = crate::ipc::cancel::frames::Cancellation::register(id)?;
         if connection_gone() {
             return Err("finish request disconnected".into());
         }
@@ -179,12 +179,12 @@ pub(crate) fn execute_with_connection(
             .ok_or("missing finish reservation")?
             .token
     } else {
-        crate::ipc::frame_cancel::Cancellation::register(id)?
+        crate::ipc::cancel::frames::Cancellation::register(id)?
     };
     if cancellation.is_cancelled() || connection_gone() {
         return Err("finish action cancelled".into());
     }
-    let guard = crate::state::finish_legacy::register(id)?;
+    let guard = crate::state::finish::legacy::register(id)?;
     if connection_gone() {
         return Err("finish request disconnected".into());
     }
@@ -205,7 +205,7 @@ pub(crate) fn perform(
     marker: Option<String>,
     queue: Option<FinishQueue>,
     application_directory: &Path,
-    cancellation: &crate::ipc::frame_cancel::Cancellation,
+    cancellation: &crate::ipc::cancel::frames::Cancellation,
     cleanup_confirmed: Option<&std::sync::atomic::AtomicBool>,
     dispatch_state: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Value, String> {
@@ -218,10 +218,10 @@ pub(crate) fn perform(
         std::sync::TryLockError::WouldBlock => "another finish action is active",
         std::sync::TryLockError::Poisoned(_) => "finish action lock poisoned",
     })?;
-    if crate::state::finish_guard::cleanup_is_unconfirmed() {
+    if crate::state::finish::guard::cleanup_is_unconfirmed() {
         return Err("previous finish child cleanup was not confirmed".into());
     }
-    crate::state::finish_gate::check_ready()
+    crate::state::finish::gate::check_ready()
         .map_err(|error| format!("finish action gate unavailable: {error}"))?;
     if (action == 1 || action == 4) && (marker.is_none() || queue.is_none()) {
         return Err("shutdown or restart requires a queue snapshot and marker".into());
@@ -250,8 +250,8 @@ pub(crate) fn perform(
         {
             return Err("invalid shutdown queue path".into());
         }
-        crate::state::settings_store::execute(
-            &crate::state::settings_store::StorageRequest::SaveQueue {
+        crate::state::settings::store::execute(
+            &crate::state::settings::store::StorageRequest::SaveQueue {
                 path: queue.path,
                 tables: queue.tables,
                 session: queue.session,
@@ -264,7 +264,7 @@ pub(crate) fn perform(
         return Err("finish action cancelled".into());
     }
     if let Some(path) = marker.as_deref() {
-        let boot = crate::state::boot_identity::current()
+        let boot = crate::state::boot::current()
             .map_err(|error| format!("unable to identify current boot: {error}"))?;
         let marker = format!("image2x-shutdown-v1\n{boot}");
         let mut options = std::fs::OpenOptions::new();
@@ -294,7 +294,7 @@ pub(crate) fn perform(
     let outcome = if cancellation.is_cancelled() {
         Err("finish action cancelled".into())
     } else {
-        crate::state::finish_guard::run(
+        crate::state::finish::guard::run(
             action,
             application_directory,
             cancellation,

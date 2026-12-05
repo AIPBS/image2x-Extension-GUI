@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::upscale::job::{dimension, interpolated_fps, path, Request, Workspace};
 
 #[path = "segment.rs"]
@@ -28,7 +28,7 @@ pub(crate) fn run(
         .as_ref()
         .ok_or("interpolation settings are required")?;
     let interpolation_state = match job.queue_row {
-        Some(row) => crate::state::queue_slots::interpolation_state(row)?,
+        Some(row) => crate::state::queue::slots::interpolation_state(row)?,
         None => Arc::new(AtomicBool::new(false)),
     };
     if job.timeout_ms == 0 {
@@ -96,10 +96,10 @@ pub(crate) fn run(
     let mut protect_root_split = false;
     if checkpoint.is_file() {
         let bytes = fs::read(&checkpoint).map_err(|e| format!("video checkpoint: {e}"))?;
-        let values = crate::state::qt_ini::parse(&bytes, true)
+        let values = crate::state::settings::qt_ini::parse(&bytes, true)
             .map_err(|e| format!("video checkpoint: {e}"))?;
         let text = |key: &str| match values.get(key) {
-            Some(crate::state::qt_ini::IniValue::String(value)) => Some(value.as_str()),
+            Some(crate::state::settings::qt_ini::IniValue::String(value)) => Some(value.as_str()),
             _ => None,
         };
         if matches!(text("Progress/isSplitComplete"), Some("true" | "1")) {
@@ -178,10 +178,10 @@ pub(crate) fn run(
         } else {
             if checkpoint.is_file() {
                 let bytes = fs::read(&checkpoint).map_err(|e| format!("video checkpoint: {e}"))?;
-                let values = crate::state::qt_ini::parse(&bytes, true)
+                let values = crate::state::settings::qt_ini::parse(&bytes, true)
                     .map_err(|e| format!("video checkpoint: {e}"))?;
                 match values.get("Progress/OLDSegmentDuration") {
-                    Some(crate::state::qt_ini::IniValue::String(value)) => value
+                    Some(crate::state::settings::qt_ini::IniValue::String(value)) => value
                         .parse::<u32>()
                         .ok()
                         .filter(|v| *v > 0)
@@ -346,7 +346,7 @@ pub(crate) fn run(
             fs::create_dir(&interpolation_work)
                 .map_err(|e| format!("reserve interpolation workspace: {e}"))?;
             let output =
-                crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
+                crate::engines::frame::workflow::run(crate::engines::frame::workflow::RunRequest {
                     application,
                     settings,
                     input: frames,
@@ -357,8 +357,8 @@ pub(crate) fn run(
                     reduced_threads: &interpolation_state,
                 })
                 .map_err(|error| match error {
-                    crate::engines::frame_workflow::Error::Engine(error)
-                    | crate::engines::frame_workflow::Error::Fatal(error) => error,
+                    crate::engines::frame::workflow::Error::Engine(error)
+                    | crate::engines::frame::workflow::Error::Fatal(error) => error,
                 })?;
             crate::media::video::output::assembly::Input::Frames {
                 frame_directory: path(&output.frames)?,

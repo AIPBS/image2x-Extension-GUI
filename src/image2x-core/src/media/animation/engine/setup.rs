@@ -68,7 +68,7 @@ pub(super) fn prepare<'a>(
         return Err("animation engine executable is unavailable".into());
     }
     if engine == "waifu2x-converter" {
-        crate::engines::converter_image::validate_models(&runtime, request.denoise)?;
+        crate::engines::still::converter::validate_models(&runtime, request.denoise)?;
     }
     let (model, extra_model) = match engine {
         "waifu2x-ncnn-vulkan" => (
@@ -170,8 +170,8 @@ pub(super) fn prepare<'a>(
     let (actual, base) = if matches!(engine, "waifu2x-converter" | "anime4k") {
         (request.scale, request.scale)
     } else if engine == "waifu2x-ncnn-vulkan" {
-        let plan = crate::engines::waifu2x_plan::plan(
-            &crate::engines::waifu2x_plan::Waifu2xPlanRequest {
+        let plan = crate::engines::still::waifu2x::plan::plan(
+            &crate::engines::still::waifu2x::plan::Waifu2xPlanRequest {
                 input_path: "input".into(),
                 directory: "work".into(),
                 base_name: "frame".into(),
@@ -182,35 +182,38 @@ pub(super) fn prepare<'a>(
         )?;
         (plan.scale, 2)
     } else if engine == "realsr-ncnn-vulkan" {
-        let plan =
-            crate::engines::realsr_plan::plan(&crate::engines::realsr_plan::RealsrPlanRequest {
+        let plan = crate::engines::still::real::realsr::plan(
+            &crate::engines::still::real::realsr::RealsrPlanRequest {
                 input_path: "input".into(),
                 directory: "work".into(),
                 base_name: "frame".into(),
                 extension: "png".into(),
                 scale,
                 settings: None,
-            })?;
+            },
+        )?;
         (plan.scale as u32, 4)
     } else if matches!(engine, "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe") {
         if engine == "srmd-cuda" && (!(-1..=10).contains(&request.denoise) || request.tta) {
             return Err("invalid SRMD CUDA settings".into());
         }
-        let plan = crate::engines::srmd_plan::plan(&crate::engines::srmd_plan::SrmdPlanRequest {
-            input_path: "input".into(),
-            directory: "work".into(),
-            base_name: "frame".into(),
-            extension: "png".into(),
-            scale,
-            denoise: request.denoise,
-            model_path: text(&model_path)?,
-            tta: request.tta,
-            devices: vec![crate::engines::srmd_plan::SrmdDevice { gpu: None, tile: 0 }],
-        })?;
+        let plan = crate::engines::still::srmd::plan::plan(
+            &crate::engines::still::srmd::plan::SrmdPlanRequest {
+                input_path: "input".into(),
+                directory: "work".into(),
+                base_name: "frame".into(),
+                extension: "png".into(),
+                scale,
+                denoise: request.denoise,
+                model_path: text(&model_path)?,
+                tta: request.tta,
+                devices: vec![crate::engines::still::srmd::plan::SrmdDevice { gpu: None, tile: 0 }],
+            },
+        )?;
         (plan.scale as u32, plan.initial_scale as u32)
     } else if engine == "realesrgan-ncnn-vulkan" {
-        let plan = crate::engines::realesrgan_plan::plan(
-            &crate::engines::realesrgan_plan::RealEsrganPlanRequest {
+        let plan = crate::engines::still::realesrgan::plan::plan(
+            &crate::engines::still::realesrgan::plan::RealEsrganPlanRequest {
                 input_path: "input".into(),
                 directory: "work".into(),
                 base_name: "frame".into(),
@@ -240,8 +243,8 @@ pub(super) fn prepare<'a>(
             .map_err(|_| "invalid Real-ESRGAN pass scale")?;
         (plan.scale, base)
     } else {
-        let plan = crate::engines::realcugan_plan::plan(
-            &crate::engines::realcugan_plan::RealcuganPlanRequest {
+        let plan = crate::engines::still::real::realcugan::plan(
+            &crate::engines::still::real::realcugan::RealcuganPlanRequest {
                 input_path: "input".into(),
                 directory: "work".into(),
                 base_name: "frame".into(),

@@ -91,10 +91,8 @@ pub fn execute(request: ProgressRequest) -> Result<Value, String> {
                     let path = source
                         .filter(|path| !path.is_empty())
                         .ok_or("missing preflight source")?;
-                    match crate::files::file_service::execute(
-                        &crate::files::file_service::FileOperation::SourceDirectoryWritable {
-                            path,
-                        },
+                    match crate::files::service::execute(
+                        &crate::files::service::FileOperation::SourceDirectoryWritable { path },
                     ) {
                         Ok(_) => ("", false, true, String::new()),
                         Err(error) => ("Failed", true, false, error.to_string()),

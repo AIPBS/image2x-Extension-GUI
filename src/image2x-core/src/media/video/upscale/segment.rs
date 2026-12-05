@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::segment::scale::{self, RecoveryEvidence, Segment, Stages};
 use crate::media::video::upscale::job::{path, Request};
 use serde_json::{json, Value};
@@ -115,25 +115,32 @@ impl Adapter<'_> {
 }
 
 impl Stages for Adapter<'_> {
-    fn validate_resume(&mut self, config: &crate::state::qt_ini::IniMap) -> Result<bool, String> {
+    fn validate_resume(
+        &mut self,
+        config: &crate::state::settings::qt_ini::IniMap,
+    ) -> Result<bool, String> {
         if self.legacy_pending {
             return Ok(false);
         }
         let expected = path(&self.root.join("clips"))?;
         let start = match config.get("Progress/StartTime") {
             None => 0,
-            Some(crate::state::qt_ini::IniValue::String(value)) => match value.parse::<u32>() {
-                Ok(value) if value <= self.video_duration => value,
-                _ => return Ok(false),
-            },
+            Some(crate::state::settings::qt_ini::IniValue::String(value)) => {
+                match value.parse::<u32>() {
+                    Ok(value) if value <= self.video_duration => value,
+                    _ => return Ok(false),
+                }
+            }
             _ => return Ok(false),
         };
         if let Some(value) = config.get("Progress/OLDSegmentDuration") {
             let length = match value {
-                crate::state::qt_ini::IniValue::String(value) => match value.parse::<i32>() {
-                    Ok(value) => value,
-                    Err(_) => return Ok(false),
-                },
+                crate::state::settings::qt_ini::IniValue::String(value) => {
+                    match value.parse::<i32>() {
+                        Ok(value) => value,
+                        Err(_) => return Ok(false),
+                    }
+                }
                 _ => return Ok(false),
             };
             if length > 0 && length as u32 > self.video_duration - start {
@@ -141,7 +148,9 @@ impl Stages for Adapter<'_> {
             }
         }
         match config.get("VideoConfiguration/VideoClipsFolderPath") {
-            Some(crate::state::qt_ini::IniValue::String(value)) if *value == expected => Ok(true),
+            Some(crate::state::settings::qt_ini::IniValue::String(value)) if *value == expected => {
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -548,10 +557,12 @@ pub(crate) fn run(context: Context<'_>) -> Result<Value, String> {
         .is_ok_and(|metadata| metadata.file_type().is_file())
         && fs::read(&legacy)
             .ok()
-            .and_then(|data| crate::state::qt_ini::parse(&data, true).ok())
+            .and_then(|data| crate::state::settings::qt_ini::parse(&data, true).ok())
             .is_some_and(|map| {
                 let text = |key: &str| match map.get(key) {
-                    Some(crate::state::qt_ini::IniValue::String(value)) => Some(value.as_str()),
+                    Some(crate::state::settings::qt_ini::IniValue::String(value)) => {
+                        Some(value.as_str())
+                    }
                     _ => None,
                 };
                 let boolean =

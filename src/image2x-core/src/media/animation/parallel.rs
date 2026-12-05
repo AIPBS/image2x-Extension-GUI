@@ -1,5 +1,5 @@
 //! Parallel device batches inside an owned animation workspace.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::animation::engine::{self, Device, EngineRequest, EngineResult};
 use std::fs::{self, OpenOptions};
 use std::path::Path;
@@ -46,7 +46,7 @@ pub(crate) fn run(
             return Err("animation frame is not a regular PNG".into());
         }
     }
-    let lease = crate::engines::waifu2x_retry::Lease::register_for(&request.id, engine)?;
+    let lease = crate::engines::still::retry::Lease::register_for(&request.id, engine)?;
     let mut generation = lease.generation.load(Ordering::Acquire);
     let mut attempt = 0u64;
     loop {

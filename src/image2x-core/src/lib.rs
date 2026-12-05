@@ -16,32 +16,24 @@ mod platform;
 pub mod runtime;
 mod state;
 
-pub use engines::{frame_job, frame_plan};
+pub use engines::frame::{job as frame_job, plan as frame_plan};
 pub use install::component as component_install;
 pub use ipc::protocol;
-pub use runtime::{manifest, process, runtime_paths};
+pub use runtime::{manifest, paths as runtime_paths, process};
 pub use state::{
-    finish_action, finish_gate, finish_guard, queue_driver, queue_progress, queue_slots,
-    resolution_state, settings_policy,
+    finish::{action as finish_action, gate as finish_gate, guard as finish_guard},
+    queue::{progress as queue_progress, slots as queue_slots},
+    queue_driver, resolution as resolution_state,
+    settings::policy as settings_policy,
 };
 
 use compat::{engine_probe, plan, policy, suite, utility_probe};
-use engines::{
-    anime4k_image, anime4k_still_job, real_image_job, realcugan_plan, realesrgan_plan,
-    realesrgan_still_job, realsr_plan, srmd_gpu, srmd_job, srmd_plan, srmd_retry, waifu2x_gpu,
-    waifu2x_image, waifu2x_plan, waifu2x_retry,
-};
-use files::{file_discovery, file_outcome};
 use image::{image_media, resolution};
 use install::network;
-use ipc::{cancel::discovery as discovery_cancel, frame_cancel};
 use media::{animation, apng, gif, video};
 use runtime::engine_identity;
 use runtime::gpu::{detection as engine_gpu_detection, support as gpu_support};
-use state::{
-    current_progress, finish_legacy, finish_transaction, progress_watch, queue, settings_store,
-    ui_progress,
-};
+use state::queue;
 
 use std::path::Path;
 
@@ -55,17 +47,17 @@ use runtime::{runtime_records, RuntimeRecord};
 
 /// Cancel pending finish work when the owning UI's lifetime pipe closes.
 pub fn finish_client_disconnected() -> Result<(), String> {
-    finish_transaction::client_disconnected()
+    state::finish::transaction::client_disconnected()
 }
 
 /// Cancel a finish transaction whose request connection disappeared.
 pub fn finish_request_disconnected(id: &str) -> Result<(), String> {
-    finish_transaction::cancel(id).map(|_| ())
+    state::finish::transaction::cancel(id).map(|_| ())
 }
 
 /// Cancel an original finish request after its connection disappears.
 pub fn finish_legacy_request_disconnected(id: &str) -> Result<(), String> {
-    finish_legacy::cancel(id).map(|_| ())
+    state::finish::legacy::cancel(id).map(|_| ())
 }
 
 #[derive(Debug, Error)]
@@ -208,11 +200,13 @@ pub fn handle_line_with_disconnect(
                 network::donation_assets(Path::new(&directory), allow_gitee, application_directory);
             Response::ok(id, "donation_assets", serde_json::to_value(result)?)
         }
-        Request::CurrentProgress { id, operation } => match current_progress::execute(operation) {
-            Ok(data) => Response::ok(id, "current_progress", data),
-            Err(message) => Response::error(id, message),
-        },
-        Request::UiProgress { id, operation } => match ui_progress::execute(operation) {
+        Request::CurrentProgress { id, operation } => {
+            match state::progress::current::execute(operation) {
+                Ok(data) => Response::ok(id, "current_progress", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::UiProgress { id, operation } => match state::progress::ui::execute(operation) {
             Ok(data) => Response::ok(id, "ui_progress", data),
             Err(message) => Response::error(id, message),
         },
@@ -307,9 +301,9 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::DiscoverFiles { id, request } => match discovery_cancel::register(&id) {
+        Request::DiscoverFiles { id, request } => match ipc::cancel::discovery::register(&id) {
             Ok(reservation) => {
-                let result = file_discovery::discover(&request, &reservation.cancellation);
+                let result = files::discovery::discover(&request, &reservation.cancellation);
                 if reservation.cancellation.is_cancelled() {
                     Response::error(id, "file discovery cancelled".into())
                 } else {
@@ -321,27 +315,31 @@ pub fn handle_line_with_disconnect(
             }
             Err(error) => Response::error(id, error),
         },
-        Request::CancelDiscovery { id, target_id } => match discovery_cancel::cancel(&target_id) {
-            Ok(()) => Response::ok(id, "cancel_discovery", serde_json::json!({})),
-            Err(error) => Response::error(id, error),
-        },
+        Request::CancelDiscovery { id, target_id } => {
+            match ipc::cancel::discovery::cancel(&target_id) {
+                Ok(()) => Response::ok(id, "cancel_discovery", serde_json::json!({})),
+                Err(error) => Response::error(id, error),
+            }
+        }
         Request::FileOperation {
             id,
             operation_id,
             operation,
-        } => match file_outcome::file_operation(operation_id.as_deref(), &operation) {
+        } => match files::outcome::file_operation(operation_id.as_deref(), &operation) {
             Ok(data) => Response::ok(id, "file_operation", data),
             Err(error) => Response::error(id, error.to_string()),
         },
-        Request::ProgressWatch { id, operation } => match progress_watch::execute(operation) {
-            Ok(data) => Response::ok(id, "progress_watch", data),
-            Err(error) => Response::error(id, error),
-        },
+        Request::ProgressWatch { id, operation } => {
+            match state::progress::watch::execute(operation) {
+                Ok(data) => Response::ok(id, "progress_watch", data),
+                Err(error) => Response::error(id, error),
+            }
+        }
         Request::FileMovement {
             id,
             operation_id,
             operation,
-        } => match file_outcome::movement(operation_id.as_deref(), operation) {
+        } => match files::outcome::movement(operation_id.as_deref(), operation) {
             Ok(data) => Response::ok(id, "file_movement", data),
             Err(error) => Response::error(id, error.to_string()),
         },
@@ -356,7 +354,7 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::Storage { id, operation } => match settings_store::execute(&operation) {
+        Request::Storage { id, operation } => match state::settings::store::execute(&operation) {
             Ok(data) => Response::ok(id, "storage", data),
             Err(error) => Response::error(id, error.to_string()),
         },
@@ -511,7 +509,7 @@ pub fn handle_line_with_disconnect(
             id,
             operation_id,
             operation,
-        } => match file_outcome::animation(operation_id.as_deref(), &id, operation) {
+        } => match files::outcome::animation(operation_id.as_deref(), &id, operation) {
             Ok(data) => Response::ok(id, "animation_flow_result", data),
             Err(message) => Response::error(id, message.to_string()),
         },
@@ -622,7 +620,7 @@ pub fn handle_line_with_disconnect(
         } => Response::ok(
             id,
             "resolution_probe_kind",
-            serde_json::json!({"kind":file_discovery::dimension_probe(&path, &image_extensions)}),
+            serde_json::json!({"kind":files::discovery::dimension_probe(&path, &image_extensions)}),
         ),
         Request::ScaleResolution {
             id,
@@ -659,17 +657,19 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message.to_owned()),
             }
         }
-        Request::PlanWaifu2xImage { id, plan } => match waifu2x_plan::plan(&plan) {
-            Ok(plan) => Response::ok(id, "waifu2x_image_plan", serde_json::to_value(plan)?),
-            Err(message) => Response::error(id, message),
-        },
+        Request::PlanWaifu2xImage { id, plan } => {
+            match engines::still::waifu2x::plan::plan(&plan) {
+                Ok(plan) => Response::ok(id, "waifu2x_image_plan", serde_json::to_value(plan)?),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::Waifu2xImage { id, operation } => {
-            match waifu2x_image::run(&id, operation, application_directory) {
+            match engines::still::image::run(&id, operation, application_directory) {
                 Ok(data) => Response::ok(id, "waifu2x_image_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::WaifuGpuPoll { id, job_id } => match waifu2x_gpu::poll(&job_id) {
+        Request::WaifuGpuPoll { id, job_id } => match engines::still::gpu::poll(&job_id) {
             Ok((count, generation)) => Response::ok(
                 id,
                 "waifu_gpu_poll",
@@ -677,20 +677,22 @@ pub fn handle_line_with_disconnect(
             ),
             Err(message) => Response::error(id, message),
         },
-        Request::WaifuForceRetry { id } => match waifu2x_retry::force_all() {
+        Request::WaifuForceRetry { id } => match engines::still::retry::force_all() {
             Ok(count) => Response::ok(id, "waifu_force_retry", serde_json::json!({"jobs": count})),
             Err(message) => Response::error(id, message),
         },
-        Request::AnimationForceRetry { id, job_id } => match waifu2x_retry::force_job(&job_id) {
-            Ok(accepted) => Response::ok(
-                id,
-                "animation_force_retry",
-                serde_json::json!({"accepted": accepted}),
-            ),
-            Err(message) => Response::error(id, message),
-        },
+        Request::AnimationForceRetry { id, job_id } => {
+            match engines::still::retry::force_job(&job_id) {
+                Ok(accepted) => Response::ok(
+                    id,
+                    "animation_force_retry",
+                    serde_json::json!({"accepted": accepted}),
+                ),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::RealesrganForceRetry { id } => {
-            match waifu2x_retry::force_for("realesrgan-ncnn-vulkan") {
+            match engines::still::retry::force_for("realesrgan-ncnn-vulkan") {
                 Ok(count) => Response::ok(
                     id,
                     "realesrgan_force_retry",
@@ -703,7 +705,7 @@ pub fn handle_line_with_disconnect(
             if engine != "realsr-ncnn-vulkan" && engine != "realcugan-ncnn-vulkan" {
                 Response::error(id, "unsupported Real image engine".into())
             } else {
-                match waifu2x_retry::force_for(&engine) {
+                match engines::still::retry::force_for(&engine) {
                     Ok(count) => Response::ok(
                         id,
                         "real_image_force_retry",
@@ -718,7 +720,7 @@ pub fn handle_line_with_disconnect(
             job_id,
             generation,
             devices,
-        } => match waifu2x_gpu::reply(&job_id, generation, devices) {
+        } => match engines::still::gpu::reply(&job_id, generation, devices) {
             Ok(()) => Response::ok(id, "waifu_gpu_reply", serde_json::json!({})),
             Err(message) => Response::error(id, message),
         },
@@ -729,7 +731,7 @@ pub fn handle_line_with_disconnect(
             timeout_ms,
             retry_count,
         } => {
-            let plan = match waifu2x_plan::plan(&plan) {
+            let plan = match engines::still::waifu2x::plan::plan(&plan) {
                 Ok(plan) => plan,
                 Err(message) => return Ok(Response::error(id, message).to_json_line()),
             };
@@ -744,8 +746,11 @@ pub fn handle_line_with_disconnect(
                     )
                 }
             };
-            let stages = match waifu2x_plan::executable_stages(&plan, &options, &runtime.directory)
-            {
+            let stages = match engines::still::waifu2x::plan::executable_stages(
+                &plan,
+                &options,
+                &runtime.directory,
+            ) {
                 Ok(stages) => stages,
                 Err(message) => return Ok(Response::error(id, message).to_json_line()),
             };
@@ -767,7 +772,7 @@ pub fn handle_line_with_disconnect(
                     )
                 }
             };
-            let cancellation = match frame_cancel::Cancellation::register(&id) {
+            let cancellation = match ipc::cancel::frames::Cancellation::register(&id) {
                 Ok(cancellation) => cancellation,
                 Err(message) => return Ok(Response::error(id, message).to_json_line()),
             };
@@ -806,28 +811,32 @@ pub fn handle_line_with_disconnect(
                 .into();
             Response::ok(id, "image_result", data)
         }
-        Request::PlanRealcuganImage { id, plan } => match realcugan_plan::plan(&plan) {
-            Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
-            Err(message) => Response::error(id, message),
-        },
-        Request::PlanRealesrganImage { id, plan } => match realesrgan_plan::plan(&plan) {
-            Ok(plan) => Response::ok(id, "realesrgan_image_plan", serde_json::to_value(plan)?),
-            Err(message) => Response::error(id, message),
-        },
+        Request::PlanRealcuganImage { id, plan } => {
+            match engines::still::real::realcugan::plan(&plan) {
+                Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::PlanRealesrganImage { id, plan } => {
+            match engines::still::realesrgan::plan::plan(&plan) {
+                Ok(plan) => Response::ok(id, "realesrgan_image_plan", serde_json::to_value(plan)?),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::RealesrganStillJob { id, job } => {
-            match realesrgan_still_job::run(&id, application_directory, job) {
+            match engines::still::realesrgan::job::run(&id, application_directory, job) {
                 Ok(data) => Response::ok(id, "realesrgan_still_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
         Request::RealesrganFullJob { id, job } => {
-            match realesrgan_still_job::run_full(&id, application_directory, job) {
+            match engines::still::realesrgan::job::run_full(&id, application_directory, job) {
                 Ok(data) => Response::ok(id, "realesrgan_still_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
         Request::RealesrganGpuSelection { id, selection } => {
-            match realesrgan_plan::select_gpu(selection) {
+            match engines::still::realesrgan::plan::select_gpu(selection) {
                 Ok(data) => {
                     Response::ok(id, "realesrgan_gpu_selection", serde_json::to_value(data)?)
                 }
@@ -835,27 +844,32 @@ pub fn handle_line_with_disconnect(
             }
         }
         Request::Anime4kStill { id, job } => {
-            match anime4k_still_job::run(&id, job, application_directory) {
+            match engines::still::anime4k::job::run(&id, job, application_directory) {
                 Ok(data) => Response::ok(id, "anime4k_still_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::PlanSrmdImage { id, plan } => match srmd_plan::plan(&plan) {
+        Request::PlanSrmdImage { id, plan } => match engines::still::srmd::plan::plan(&plan) {
             Ok(plan) => Response::ok(id, "srmd_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::SrmdImage { id, job } => match srmd_job::run(&id, job, application_directory) {
-            Ok(data) => Response::ok(id, "srmd_image_result", data),
-            Err(message) => Response::error(id, message),
-        },
-        Request::SrmdForceRetry { id } => match srmd_retry::force_all() {
+        Request::SrmdImage { id, job } => {
+            match engines::still::srmd::job::run(&id, job, application_directory) {
+                Ok(data) => Response::ok(id, "srmd_image_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::SrmdForceRetry { id } => match engines::still::srmd::retry::force_all() {
             Ok(count) => Response::ok(id, "srmd_force_retry", serde_json::json!({"jobs": count})),
             Err(message) => Response::error(id, message),
         },
-        Request::SrmdCompletionPlan { id, completion } => {
-            Response::ok(id, "srmd_completion_plan", srmd_job::completion(completion))
-        }
-        Request::SrmdGpuPoll { id, target_id } => match srmd_gpu::poll(&target_id) {
+        Request::SrmdCompletionPlan { id, completion } => Response::ok(
+            id,
+            "srmd_completion_plan",
+            engines::still::srmd::job::completion(completion),
+        ),
+        Request::SrmdGpuPoll { id, target_id } => match engines::still::srmd::gpu::poll(&target_id)
+        {
             Ok(data) => Response::ok(id, "srmd_gpu_poll", data),
             Err(message) => Response::error(id, message),
         },
@@ -866,23 +880,23 @@ pub fn handle_line_with_disconnect(
             generation,
             gpu,
             tile,
-        } => match srmd_gpu::supply(&target_id, stage, generation, gpu, tile) {
+        } => match engines::still::srmd::gpu::supply(&target_id, stage, generation, gpu, tile) {
             Ok(data) => Response::ok(id, "srmd_gpu_supply", data),
             Err(message) => Response::error(id, message),
         },
-        Request::PlanRealsrImage { id, plan } => match realsr_plan::plan(&plan) {
+        Request::PlanRealsrImage { id, plan } => match engines::still::real::realsr::plan(&plan) {
             Ok(plan) => Response::ok(id, "realsr_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
         Request::RealImage { id, job } => {
-            match real_image_job::run(&id, job, application_directory) {
+            match engines::still::real::job::run(&id, job, application_directory) {
                 Ok(data) => Response::ok(id, "real_image_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::CancelFrames { id, target_id } => match frame_cancel::check_registry()
-            .and_then(|()| finish_legacy::cancel(&target_id))
-            .and_then(|cancelled| frame_cancel::check_registry().map(|()| cancelled))
+        Request::CancelFrames { id, target_id } => match ipc::cancel::frames::check_registry()
+            .and_then(|()| state::finish::legacy::cancel(&target_id))
+            .and_then(|cancelled| ipc::cancel::frames::check_registry().map(|()| cancelled))
         {
             Ok(cancelled) => Response::ok(
                 id,
@@ -891,12 +905,12 @@ pub fn handle_line_with_disconnect(
             ),
             Err(error) => Response::error(id, error),
         },
-        Request::PlanFrames { id, plan } => match frame_plan::plan(&plan) {
+        Request::PlanFrames { id, plan } => match engines::frame::plan::plan(&plan) {
             Ok(data) => Response::ok(id, "frame_plan", data),
             Err(message) => Response::error(id, message),
         },
         Request::ProcessFrames { id, job } => {
-            let result = frame_job::run_frame_request(application_directory, &id, &job);
+            let result = engines::frame::job::run_frame_request(application_directory, &id, &job);
             let mut data = result.process.wire_value()?;
             data["frame_count"] = result.frame_count.into();
             Response::ok(id, "process_frames", data)
@@ -940,7 +954,7 @@ pub fn handle_line_with_disconnect(
             Response::ok(id, "run_result", result.wire_value()?)
         }
         Request::ProcessAnime4kImage { id, job } => {
-            match anime4k_image::run(application_directory, &id, &job) {
+            match engines::still::anime4k::image::run(application_directory, &id, &job) {
                 Ok((result, attempts)) => {
                     let mut data = result.wire_value()?;
                     data["attempts"] = attempts.into();
@@ -968,7 +982,7 @@ pub fn handle_line_with_disconnect(
                 )
                 .to_json_line());
             }
-            let cancellation = match frame_cancel::Cancellation::register(&id) {
+            let cancellation = match ipc::cancel::frames::Cancellation::register(&id) {
                 Ok(cancellation) => cancellation,
                 Err(message) => {
                     return Ok(Response::error(id, message).to_json_line());
@@ -990,7 +1004,7 @@ pub fn handle_line_with_disconnect(
                 stages
             };
             let gpu_lease = if srmd_gpu_on_demand {
-                match srmd_gpu::Lease::register(&id) {
+                match engines::still::srmd::gpu::Lease::register(&id) {
                     Ok(lease) => Some(lease),
                     Err(message) => return Ok(Response::error(id, message).to_json_line()),
                 }

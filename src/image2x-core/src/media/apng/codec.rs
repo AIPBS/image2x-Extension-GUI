@@ -4,7 +4,7 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::apng::metadata::Metadata;
 
 fn check(cancel: &Cancellation, deadline: Instant) -> Result<(), String> {

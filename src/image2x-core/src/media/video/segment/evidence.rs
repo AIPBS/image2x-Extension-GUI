@@ -1,5 +1,5 @@
 //! Exact snapshots for complete, owned video segment frames.
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};

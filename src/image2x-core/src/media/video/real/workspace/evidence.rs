@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::media::VideoMediaRequest;
 use crate::media::video::segment::scale::{RecoveryEvidence, Segment};
 

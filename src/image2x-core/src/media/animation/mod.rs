@@ -4,7 +4,7 @@ pub(crate) mod engine;
 pub(crate) mod flow;
 pub(crate) mod parallel;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::gif::media::{command, workspace};
 use serde::Deserialize;
 use serde_json::{json, Value};

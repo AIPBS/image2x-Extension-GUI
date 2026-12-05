@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::upscale::job::{path, Request};
 
 static NEXT_CLIP: AtomicU64 = AtomicU64::new(0);
@@ -140,17 +140,17 @@ pub(super) fn run(context: Context<'_>) -> Result<Vec<String>, String> {
         Err(error) => return Err(format!("reserve video segment cache: {error}")),
     }
     let bytes = fs::read(&checkpoint).map_err(|e| format!("video checkpoint: {e}"))?;
-    let config =
-        crate::state::qt_ini::parse(&bytes, true).map_err(|e| format!("video checkpoint: {e}"))?;
+    let config = crate::state::settings::qt_ini::parse(&bytes, true)
+        .map_err(|e| format!("video checkpoint: {e}"))?;
     let flag = |key: &str| -> Result<bool, String> {
         match config.get(key) {
             None => Ok(false),
-            Some(crate::state::qt_ini::IniValue::String(value))
+            Some(crate::state::settings::qt_ini::IniValue::String(value))
                 if value == "true" || value == "1" =>
             {
                 Ok(true)
             }
-            Some(crate::state::qt_ini::IniValue::String(value))
+            Some(crate::state::settings::qt_ini::IniValue::String(value))
                 if value == "false" || value == "0" || value.is_empty() =>
             {
                 Ok(false)
@@ -163,7 +163,7 @@ pub(super) fn run(context: Context<'_>) -> Result<Vec<String>, String> {
     let resumed_prepared = flag("Progress/PreparedSplit")?;
     if let Some(value) = config.get("Progress/TotalDuration") {
         let saved = match value {
-            crate::state::qt_ini::IniValue::String(value) => value.parse::<u32>().ok(),
+            crate::state::settings::qt_ini::IniValue::String(value) => value.parse::<u32>().ok(),
             _ => None,
         }
         .filter(|value| *value > 0)
@@ -446,7 +446,7 @@ pub(super) fn run(context: Context<'_>) -> Result<Vec<String>, String> {
         fs::create_dir(&segment_work).map_err(|e| format!("reserve interpolation segment: {e}"))?;
         // The workflow reaps its process before returning; failures preserve the workspace.
         let output =
-            crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
+            crate::engines::frame::workflow::run(crate::engines::frame::workflow::RunRequest {
                 application,
                 settings,
                 input: frames,
@@ -457,8 +457,8 @@ pub(super) fn run(context: Context<'_>) -> Result<Vec<String>, String> {
                 reduced_threads: interpolation_state,
             })
             .map_err(|error| match error {
-                crate::engines::frame_workflow::Error::Engine(error)
-                | crate::engines::frame_workflow::Error::Fatal(error) => error,
+                crate::engines::frame::workflow::Error::Engine(error)
+                | crate::engines::frame::workflow::Error::Fatal(error) => error,
             })?;
         if eof {
             progress.segment_indeterminate()?;

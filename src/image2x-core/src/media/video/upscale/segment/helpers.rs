@@ -80,14 +80,14 @@ impl Adapter<'_> {
         Ok(prepared)
     }
 
-    fn interpolate(&self, input: &Path) -> Result<crate::engines::frame_workflow::Output, String> {
+    fn interpolate(&self, input: &Path) -> Result<crate::engines::frame::workflow::Output, String> {
         let settings = self
             .job
             .interpolation
             .as_ref()
             .ok_or("interpolation settings unavailable")?;
         let workspace = reserve_dir(self.work, "segment-interpolation")?;
-        crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
+        crate::engines::frame::workflow::run(crate::engines::frame::workflow::RunRequest {
             application: self.application,
             settings,
             input,
@@ -98,8 +98,8 @@ impl Adapter<'_> {
             reduced_threads: self.interpolation_state,
         })
         .map_err(|error| match error {
-            crate::engines::frame_workflow::Error::Engine(message)
-            | crate::engines::frame_workflow::Error::Fatal(message) => message,
+            crate::engines::frame::workflow::Error::Engine(message)
+            | crate::engines::frame::workflow::Error::Fatal(message) => message,
         })
     }
 

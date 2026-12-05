@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::GifRequest;
 use crate::media::animation::engine::{self, Device, EngineRequest};
 
@@ -23,7 +23,7 @@ pub(crate) fn scale(
     frames: Frames,
     deadline: Instant,
     cancellation: &Cancellation,
-    lease: Option<&crate::engines::srmd_gpu::Lease>,
+    lease: Option<&crate::engines::still::srmd::gpu::Lease>,
 ) -> Result<(PathBuf, u32), String> {
     let Frames {
         path: input,

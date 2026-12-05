@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::image::image_media_request::ImageMediaRequest;
-use crate::ipc::frame_cancel::Cancellation;
-use crate::media::video_media::{canonical_file, output_path, text};
+use crate::ipc::cancel::frames::Cancellation;
+use crate::media::video::media::{canonical_file, output_path, text};
 use serde_json::{json, Value};
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
@@ -370,7 +370,7 @@ pub(crate) fn run_in_scope(
         } => {
             let input = canonical_file(&input_path)?;
             let original = canonical_file(&original_path)?;
-            let output = crate::media::video_media::output_path(&output_path)?;
+            let output = crate::media::video::media::output_path(&output_path)?;
             if output == original
                 || (output.exists()
                     && fs::canonicalize(&output).map_err(|e| e.to_string())? == original)

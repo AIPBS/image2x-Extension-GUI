@@ -1,4 +1,4 @@
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
 use crate::runtime::process::{run_command_cancellable, ProcessResult};
 use std::io;
@@ -15,7 +15,7 @@ struct ImageJobRequest<'a, 'b> {
     retry_count: u32,
     cancellation: &'b Cancellation,
     complete: bool,
-    gpu_lease: Option<&'b crate::engines::srmd_gpu::Lease>,
+    gpu_lease: Option<&'b crate::engines::still::srmd::gpu::Lease>,
     allocator: Option<StageAllocator<'a>>,
 }
 
@@ -26,7 +26,7 @@ pub(crate) fn run_image_job_cancellable(
     timeout_ms: u64,
     retry_count: u32,
     cancellation: &Cancellation,
-    gpu_lease: Option<&crate::engines::srmd_gpu::Lease>,
+    gpu_lease: Option<&crate::engines::still::srmd::gpu::Lease>,
 ) -> ProcessResult {
     run_image_job(ImageJobRequest {
         program,
@@ -160,7 +160,7 @@ fn run_image_job(request: ImageJobRequest<'_, '_>) -> ProcessResult {
             {
                 Ok(metadata) => owned.push((path, metadata)),
                 Err(error) => {
-                    last_result = crate::engines::frame_process::failure(format!(
+                    last_result = crate::engines::frame::pass::process::failure(format!(
                         "cannot reserve image output {}: {error}",
                         path.display()
                     ));
@@ -207,7 +207,7 @@ fn run_image_job(request: ImageJobRequest<'_, '_>) -> ProcessResult {
                     match lease.request(stage_index, cancellation, timeout_ms) {
                         Ok(device) => devices[stage_index] = Some(device),
                         Err(message) => {
-                            last_result = crate::engines::frame_process::failure(message);
+                            last_result = crate::engines::frame::pass::process::failure(message);
                             completed = false;
                             terminal = true;
                             break;
@@ -233,7 +233,7 @@ fn run_image_job(request: ImageJobRequest<'_, '_>) -> ProcessResult {
                 match allocate(stage_index, stage) {
                     Ok(allocated) => args = allocated,
                     Err(error) => {
-                        last_result = crate::engines::frame_process::failure(error);
+                        last_result = crate::engines::frame::pass::process::failure(error);
                         completed = false;
                         terminal = true;
                         break;

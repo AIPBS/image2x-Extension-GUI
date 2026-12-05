@@ -4,7 +4,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::files::{file_movement, file_service};
+use crate::files::{operation::movement, service};
 use serde_json::{json, Value};
 
 // Serializes receipt creation and publication within this backend process.
@@ -15,7 +15,7 @@ mod video;
 
 pub(crate) fn video(
     id: &str,
-    operation: file_movement::Movement,
+    operation: movement::Movement,
     snapshot: &Path,
     workspace: &Path,
     deadline: std::time::Instant,
@@ -25,10 +25,10 @@ pub(crate) fn video(
 
 pub(crate) fn file_operation(
     id: Option<&str>,
-    operation: &file_service::FileOperation,
+    operation: &service::FileOperation,
 ) -> io::Result<Value> {
     match operation {
-        file_service::FileOperation::TrashOriginal { path, output } => {
+        service::FileOperation::TrashOriginal { path, output } => {
             let identity = valid_id(id)?;
             let parent = std::path::absolute(path)?
                 .parent()
@@ -41,23 +41,22 @@ pub(crate) fn file_operation(
                 serde_json::to_value(operation)?,
                 Some(&recovery),
                 || {
-                    crate::files::file_delete::validate(Path::new(path), Path::new(output))?;
+                    crate::files::operation::delete::validate(Path::new(path), Path::new(output))?;
                     fs::hard_link(path, &recovery)?;
                     fs::File::open(&recovery)?.sync_all()?;
                     fs::File::open(&parent)?.sync_all()?;
-                    file_service::execute(&file_service::FileOperation::Trash {
-                        path: path.clone(),
-                    })
-                    .map_err(|error| {
-                        io::Error::other(format!(
-                            "{error}; recovery retained at {}",
-                            recovery.display()
-                        ))
-                    })
+                    service::execute(&service::FileOperation::Trash { path: path.clone() }).map_err(
+                        |error| {
+                            io::Error::other(format!(
+                                "{error}; recovery retained at {}",
+                                recovery.display()
+                            ))
+                        },
+                    )
                 },
             )
         }
-        file_service::FileOperation::Trash { path } => {
+        service::FileOperation::Trash { path } => {
             let identity = valid_id(id)?;
             let parent = std::path::absolute(path)?
                 .parent()
@@ -79,7 +78,7 @@ pub(crate) fn file_operation(
                     fs::hard_link(path, &recovery)?;
                     fs::File::open(&recovery)?.sync_all()?;
                     fs::File::open(&parent)?.sync_all()?;
-                    file_service::execute(operation).map_err(|error| {
+                    service::execute(operation).map_err(|error| {
                         io::Error::other(format!(
                             "{error}; recovery retained at {}",
                             recovery.display()
@@ -88,7 +87,7 @@ pub(crate) fn file_operation(
                 },
             )
         }
-        file_service::FileOperation::RemoveFile { path, output } => {
+        service::FileOperation::RemoveFile { path, output } => {
             let identity = valid_id(id)?;
             let parent = std::path::absolute(path)?
                 .parent()
@@ -101,7 +100,7 @@ pub(crate) fn file_operation(
                 serde_json::to_value(operation)?,
                 Some(&recovery),
                 || {
-                    crate::files::file_delete::remove(
+                    crate::files::operation::delete::remove(
                         Path::new(path),
                         Path::new(output),
                         &recovery,
@@ -110,31 +109,29 @@ pub(crate) fn file_operation(
                 },
             )
         }
-        _ => file_service::execute(operation),
+        _ => service::execute(operation),
     }
 }
 
-pub(crate) fn movement(id: Option<&str>, operation: file_movement::Movement) -> io::Result<Value> {
-    if matches!(&operation, file_movement::Movement::FinishImage { .. }) {
+pub(crate) fn movement(id: Option<&str>, operation: movement::Movement) -> io::Result<Value> {
+    if matches!(&operation, movement::Movement::FinishImage { .. }) {
         return image::finish(id, operation);
     }
-    if let file_movement::Movement::ReplaceOriginal { original, .. } = &operation {
+    if let movement::Movement::ReplaceOriginal { original, .. } = &operation {
         let source = original.clone();
         let intent = serde_json::to_value(&operation)?;
-        execute(id, &source, intent, None, || {
-            file_movement::execute(operation)
-        })
+        execute(id, &source, intent, None, || movement::execute(operation))
     } else {
-        file_movement::execute(operation)
+        movement::execute(operation)
     }
 }
 
 pub(crate) fn animation(
     id: Option<&str>,
     request_id: &str,
-    operation: crate::media::animation_flow::AnimationFlow,
+    operation: crate::media::animation::flow::AnimationFlow,
 ) -> io::Result<Value> {
-    if let crate::media::animation_flow::AnimationFlow::Finish {
+    if let crate::media::animation::flow::AnimationFlow::Finish {
         source,
         delete_original,
         replace_original,
@@ -160,7 +157,7 @@ pub(crate) fn animation(
                 fs::hard_link(&source, &recovery)?;
                 fs::File::open(&recovery)?.sync_all()?;
                 fs::File::open(&parent)?.sync_all()?;
-                crate::media::animation_flow::run(request_id, operation).map_err(|error| {
+                crate::media::animation::flow::run(request_id, operation).map_err(|error| {
                     io::Error::other(format!(
                         "{error}; recovery retained at {}",
                         recovery.display()
@@ -169,7 +166,7 @@ pub(crate) fn animation(
             });
         }
     }
-    crate::media::animation_flow::run(request_id, operation).map_err(io::Error::other)
+    crate::media::animation::flow::run(request_id, operation).map_err(io::Error::other)
 }
 
 fn receipt(path: &Path, expected: &Value) -> io::Result<Option<io::Result<Value>>> {
@@ -446,7 +443,7 @@ fn finish_cleanup(parent: &Path, recovery: Option<&Path>, data: &Value) -> io::R
             {
                 return Err(io::Error::other("invalid replacement recovery path"));
             }
-            crate::files::file_replace::cleanup_copies(path)?;
+            crate::files::operation::replace::cleanup_copies(path)?;
         }
     }
     Ok(())

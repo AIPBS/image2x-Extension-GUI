@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::scale::{self, Device, EngineRequest, EngineResult, Progress};
 
 /// The caller-owned application, deadline and cancellation scope of one recovery.
@@ -23,8 +23,8 @@ fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
             Ok((request.scale, request.scale))
         }
         "waifu2x-ncnn-vulkan" => {
-            let plan = crate::engines::waifu2x_plan::plan(
-                &crate::engines::waifu2x_plan::Waifu2xPlanRequest {
+            let plan = crate::engines::still::waifu2x::plan::plan(
+                &crate::engines::still::waifu2x::plan::Waifu2xPlanRequest {
                     input_path: "input".into(),
                     directory: "work".into(),
                     base_name: "frame".into(),
@@ -36,8 +36,8 @@ fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
             Ok((plan.scale, 2))
         }
         "realsr-ncnn-vulkan" => {
-            let plan = crate::engines::realsr_plan::plan(
-                &crate::engines::realsr_plan::RealsrPlanRequest {
+            let plan = crate::engines::still::real::realsr::plan(
+                &crate::engines::still::real::realsr::RealsrPlanRequest {
                     input_path: "input".into(),
                     directory: "work".into(),
                     base_name: "frame".into(),
@@ -49,8 +49,8 @@ fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
             Ok((plan.scale as u32, 4))
         }
         "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe" => {
-            let plan =
-                crate::engines::srmd_plan::plan(&crate::engines::srmd_plan::SrmdPlanRequest {
+            let plan = crate::engines::still::srmd::plan::plan(
+                &crate::engines::still::srmd::plan::SrmdPlanRequest {
                     input_path: "input".into(),
                     directory: "work".into(),
                     base_name: "frame".into(),
@@ -59,13 +59,17 @@ fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
                     denoise: request.denoise,
                     model_path: "models".into(),
                     tta: request.tta,
-                    devices: vec![crate::engines::srmd_plan::SrmdDevice { gpu: None, tile: 0 }],
-                })?;
+                    devices: vec![crate::engines::still::srmd::plan::SrmdDevice {
+                        gpu: None,
+                        tile: 0,
+                    }],
+                },
+            )?;
             Ok((plan.scale as u32, plan.initial_scale as u32))
         }
         "realcugan-ncnn-vulkan" => {
-            let plan = crate::engines::realcugan_plan::plan(
-                &crate::engines::realcugan_plan::RealcuganPlanRequest {
+            let plan = crate::engines::still::real::realcugan::plan(
+                &crate::engines::still::real::realcugan::RealcuganPlanRequest {
                     input_path: "input".into(),
                     directory: "work".into(),
                     base_name: "frame".into(),
@@ -79,8 +83,8 @@ fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
             Ok((plan.scale as u32, plan.initial_scale as u32))
         }
         "realesrgan-ncnn-vulkan" => {
-            let plan = crate::engines::realesrgan_plan::plan(
-                &crate::engines::realesrgan_plan::RealEsrganPlanRequest {
+            let plan = crate::engines::still::realesrgan::plan::plan(
+                &crate::engines::still::realesrgan::plan::RealEsrganPlanRequest {
                     input_path: "input".into(),
                     directory: "work".into(),
                     base_name: "frame".into(),

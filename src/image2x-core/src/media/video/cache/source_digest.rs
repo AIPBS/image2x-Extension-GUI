@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 
 fn active(deadline: Instant, cancel: &Cancellation) -> Result<(), String> {
     if cancel.is_cancelled() {
@@ -35,7 +35,7 @@ pub(crate) fn read(
     let value = source.to_str().ok_or("video source path is not UTF-8")?;
     let parent = source.parent().ok_or("video source directory is missing")?;
     // The shared supervisor owns the process group and pipe readers until reaped.
-    let result = crate::engines::frame_process::run_generic(
+    let result = crate::engines::frame::pass::process::run_generic(
         Path::new("sha256sum"),
         &["--".into(), value.into()],
         parent,

@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::ipc::frame_cancel::Cancellation;
+use crate::ipc::cancel::frames::Cancellation;
 use crate::media::video::orchestration::{self, SegmentRequest};
 use crate::media::video::scale::{self, Device, EngineRequest, EngineResult};
 use crate::media::video::segment::progress::{self, Progress, SegmentAdvance, VideoConfig};
-use crate::state::qt_ini::{self, IniMap};
+use crate::state::settings::qt_ini::{self, IniMap};
 static ACTIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 struct CheckpointLease(PathBuf);
 impl CheckpointLease {

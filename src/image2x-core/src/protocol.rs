@@ -204,6 +204,10 @@ impl From<InterpolationVideoRequest> for crate::video_upscale_job::Request {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    DetectEngineGpus {
+        id: String,
+        engine: String,
+    },
     InterpolationRuntime {
         id: String,
         engine: String,

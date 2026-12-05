@@ -132,7 +132,7 @@ public:
     QMap<QString, QCheckBox *> proprietaryCompatibilityCheckboxes;
     QSet<QString> compatibilityUntested;
     bool compatibilityShowGpuSupport = false;
-    bool compatibilityAutoWaifu = false;
+    QJsonObject compatibilityAutoWaifuSelection;
     QJsonArray compatibilityResultRows;
     QJsonObject proprietaryCompatibilityPolicy;
     QJsonObject compatibilityRecommendation;
@@ -391,6 +391,11 @@ public:
 
     int FrameInterpolation_DetectGPU();//检测可用gpu(for vulkan)
     QStringList Available_GPUID_FrameInterpolation;//可用GPU ID列表
+#ifdef PLATFORM_LINUX
+    QString frameGpuDetectionEngine;
+    std::atomic_bool gpuDetectionStop{false};
+    QList<QFuture<int>> gpuDetectionFutures;
+#endif
     // Reconstructed engine GPU detection
     int RealESRGAN_ncnn_vulkan_DetectGPU();
     QStringList Available_GPUID_RealESRGAN_ncnn_vulkan;

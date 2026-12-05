@@ -73,7 +73,7 @@ pub(crate) fn run_compatibility_probe_cancellable(
     CompatibilityProbe { gpu, cpu }
 }
 
-fn decode_png(path: &Path) -> Result<(), String> {
+pub(crate) fn decode_png(path: &Path) -> Result<(), String> {
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
     let mut reader = png::Decoder::new(file)
         .read_info()
@@ -106,7 +106,7 @@ pub fn run_engine_test(
     )
 }
 
-fn run_engine_test_cancellable(
+pub(crate) fn run_engine_test_cancellable(
     program: &str,
     args: &[String],
     cwd: &Path,

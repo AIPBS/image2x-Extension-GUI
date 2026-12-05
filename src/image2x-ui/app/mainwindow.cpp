@@ -364,6 +364,11 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+#ifdef PLATFORM_LINUX
+    gpuDetectionStop.store(true);
+    // Detection workers own their request until the backend confirms completion.
+    for (QFuture<int> &worker : gpuDetectionFutures) worker.waitForFinished();
+#endif
     inputDiscoveryStop.store(true);
     // The discovery worker retains the backend until its bounded request completes.
     inputDiscoveryFuture.waitForFinished();
@@ -448,6 +453,9 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     inputDiscoveryStop.store(true);
     //=============================
+#ifdef PLATFORM_LINUX
+    gpuDetectionStop.store(true);
+#endif
     isAlreadyClosed=true;
     systemTray->hide();
     this->hide();

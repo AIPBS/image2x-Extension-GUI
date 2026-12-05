@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Move compatibility selection and GPU detection into the Rust backend.
 - Enable Linux video frame interpolation with resumable segmented processing.
 - Interrupt the active queue when the backend stops.
 - Preserve video retry isolation, silent audio handling, and cache recovery.

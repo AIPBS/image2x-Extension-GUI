@@ -42,6 +42,9 @@
 
 #include "mainwindow.h"
 #ifdef PLATFORM_LINUX
+#include "../ipc/gpu_detection_request.h"
+#endif
+#ifdef PLATFORM_LINUX
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
@@ -2188,7 +2191,11 @@ void MainWindow::on_pushButton_DetectGPU_RealESRGAN_clicked()
     ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(0);
     ui->pushButton_DetectGPUID_srmd->setEnabled(0);
     Available_GPUID_RealESRGAN_ncnn_vulkan.clear();
+#ifdef PLATFORM_LINUX
+    gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU));
+#else
     QtConcurrent::run(this, &MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU);
+#endif
 }
 /*
 检测可用GPU ID中:
@@ -2196,6 +2203,13 @@ void MainWindow::on_pushButton_DetectGPU_RealESRGAN_clicked()
 int MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
+#ifdef PLATFORM_LINUX
+    QString diagnostic;
+    const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("realesrgan-ncnn-vulkan"), &Available_GPUID_RealESRGAN_ncnn_vulkan, &diagnostic,
+                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
+    if (!detected) { emit Send_RealESRGAN_ncnn_vulkan_DetectGPU_finished(); return 0; }
+#else
     //===============
     QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
     QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
@@ -2234,6 +2248,7 @@ int MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU()
         }
     }
     QFile::remove(OutputPath);
+#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_RealESRGAN_ncnn_vulkan.isEmpty())

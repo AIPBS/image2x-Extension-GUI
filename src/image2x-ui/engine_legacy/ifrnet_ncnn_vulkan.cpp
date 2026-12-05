@@ -40,6 +40,9 @@
 */
 
 #include "mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "../ipc/gpu_detection_request.h"
+#endif
 #include "ui_mainwindow.h"
 #ifdef PLATFORM_LINUX
 #include "../ipc/frame_request.h"
@@ -539,59 +542,29 @@ void MainWindow::on_pushButton_DetectGPU_IFRNet_clicked()
     ui->pushButton_DetectGPU_VFI->setEnabled(0);
     ui->pushButton_DetectGPU_VFI->setEnabled(0);
     Available_GPUID_IFRNet.clear();
+#ifdef PLATFORM_LINUX
+    gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::IFRNet_DetectGPU));
+#else
     QtConcurrent::run(this, &MainWindow::IFRNet_DetectGPU);
+#endif
 }
 
 int MainWindow::IFRNet_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU for IFRNet, please wait."));
+#ifdef PLATFORM_LINUX
+    QString diagnostic;
+    const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("ifrnet-ncnn-vulkan"), &Available_GPUID_IFRNet, &diagnostic,
+                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
+    if (!detected) { emit Send_IFRNet_DetectGPU_finished(); return 0; }
+#else
     //===============
     QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
     QString InputPath_1 = Current_Path + "/Compatibility_Test/Compatibility_Test_1.jpg";
     QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
     QFile::remove(OutputPath);
     //==============
-#ifdef PLATFORM_LINUX
-    if (backendClient == nullptr || QThread::currentThread() == qApp->thread())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Rust backend worker is unavailable for IFRNet GPU detection."));
-        emit Send_IFRNet_DetectGPU_finished();
-        return 0;
-    }
-    const QString program = backendClient->runtimeExecutable(QStringLiteral("ifrnet-ncnn-vulkan"));
-    if (program.isEmpty())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Rust backend has no available IFRNet runtime."));
-        emit Send_IFRNet_DetectGPU_finished();
-        return 0;
-    }
-    for (int GPU_ID = -1; !QProcess_stop && !waifu2x_STOP; ++GPU_ID)
-    {
-        QFile::remove(OutputPath);
-        const QStringList arguments{
-            QStringLiteral("-0"), InputPath, QStringLiteral("-1"), InputPath_1,
-            QStringLiteral("-o"), OutputPath, QStringLiteral("-j"), QStringLiteral("1:1:1"),
-            QStringLiteral("-g"), QString::number(GPU_ID),
-            QStringLiteral("-m"), QStringLiteral("IFRNet_Vimeo90K")};
-        const BackendProcessResult result = backendClient->runCommandBlocking(
-            program, arguments, QFileInfo(program).absolutePath(), OutputPath, 60000);
-        const auto dimensions = result.succeeded() && QFileInfo(OutputPath).size() > 0
-            ? Image_Gif_Read_Resolution(OutputPath) : std::nullopt;
-        const bool valid = dimensions.has_value()
-            && !result.standardError.toLower().contains("failed")
-            && !result.standardOutput.toLower().contains("failed");
-        if (valid)
-        {
-            Available_GPUID_IFRNet.append(QString::number(GPU_ID));
-        }
-        else
-        {
-            if (!result.diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(result.diagnostic);
-            // Missing runtimes/socket failures are not GPU IDs to probe again.
-            if (!result.started || result.timedOut || GPU_ID >= 0) break;
-        }
-    }
-#else
     QString program = resolveEnginePath(Current_Path, "ifrnet-ncnn-vulkan", "ifrnet-ncnn-vulkan");
     QString model_path = resolveModelPath(Current_Path, "ifrnet-ncnn-vulkan", "IFRNet_Vimeo90K");
     //=========
@@ -624,8 +597,8 @@ int MainWindow::IFRNet_DetectGPU()
             }
         }
     }
-#endif
     QFile::remove(OutputPath);
+#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_IFRNet.isEmpty())

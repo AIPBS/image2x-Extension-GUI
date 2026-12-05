@@ -27,6 +27,7 @@ mod current_progress;
 mod directory_swap;
 mod discovery_cancel;
 mod engine_probe;
+mod engine_gpu_detection;
 mod file_delete;
 mod file_discovery;
 mod file_movement;
@@ -199,6 +200,12 @@ pub fn handle_line_with_disconnect(
 ) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
     let response = match request {
+        Request::DetectEngineGpus { id, engine } => {
+            match engine_gpu_detection::run(application_directory, &id, &engine) {
+                Ok(data) => Response::ok(id, "engine_gpus", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::InterpolationRuntime { id, engine, model } => {
             match runtime::interpolation_available(application_directory, &engine, &model) {
                 Ok(()) => Response::ok(id, "interpolation_runtime", serde_json::json!({})),
@@ -344,6 +351,7 @@ pub fn handle_line_with_disconnect(
             if let Some(capabilities) = hello["capabilities"].as_array_mut() {
                 capabilities.push(serde_json::json!("process_video_interpolation"));
                 capabilities.push(serde_json::json!("interpolation_runtime"));
+                capabilities.push(serde_json::json!("detect_engine_gpus"));
             }
             hello
             },

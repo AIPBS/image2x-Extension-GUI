@@ -19,6 +19,9 @@
 
 #include "mainwindow.h"
 #ifdef PLATFORM_LINUX
+#include "../ipc/gpu_detection_request.h"
+#endif
+#ifdef PLATFORM_LINUX
 #include "image_request.h"
 #endif
 #include "ui_mainwindow.h"
@@ -2048,12 +2051,23 @@ void MainWindow::on_pushButton_DetectGPUID_srmd_clicked()
     ui->pushButton_compatibilityTest->setEnabled(0);
     ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(0);
     Available_GPUID_srmd.clear();
+#ifdef PLATFORM_LINUX
+    gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::SRMD_DetectGPU));
+#else
     QtConcurrent::run(this, &MainWindow::SRMD_DetectGPU);
+#endif
 }
 
 int MainWindow::SRMD_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
+#ifdef PLATFORM_LINUX
+    QString diagnostic;
+    const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("srmd-ncnn-vulkan"), &Available_GPUID_srmd, &diagnostic,
+                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
+    if (!detected) { emit Send_SRMD_DetectGPU_finished(); return 0; }
+#else
     //===============
     QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
     QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
@@ -2093,6 +2107,7 @@ int MainWindow::SRMD_DetectGPU()
         }
     }
     QFile::remove(OutputPath);
+#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_srmd.isEmpty())

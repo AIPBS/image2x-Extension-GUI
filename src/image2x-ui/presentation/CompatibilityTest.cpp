@@ -640,6 +640,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
     QJsonArray resultRows;
     bool showGpuSupport = false;
     bool autoWaifu = false;
+    QJsonObject autoWaifuSelection;
     QJsonObject pairPolicy;
     const QString suiteId = QString::number(QRandomGenerator::global()->generate64());
     const QJsonObject started = backendClient->runRequestBlocking({
@@ -670,6 +671,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
         showGpuSupport = data.value(QStringLiteral("show_gpu_support")).toBool();
         autoWaifu = data.value(QStringLiteral("auto_waifu")).toBool();
+        autoWaifuSelection = data.value(QStringLiteral("auto_waifu_selection")).toObject();
         pairPolicy = data.value(QStringLiteral("pair_policy")).toObject();
         const int done = data.value(QStringLiteral("done")).toInt();
         const int total = data.value(QStringLiteral("total")).toInt();
@@ -723,6 +725,13 @@ int MainWindow::Waifu2x_Compatibility_Test()
         else {
             for (const QJsonValue &line : data.value(QStringLiteral("localized_summary")).toArray()) summaryLines.append(compatibilityReportRow(line.toObject()));
             resultRows = data.value(QStringLiteral("localized_details")).toArray();
+            const QJsonValue selection = data.value(QStringLiteral("auto_waifu_selection"));
+            if (autoWaifu && selection.isUndefined())
+                autoWaifuSelection = QJsonObject{{QStringLiteral("image_engine"), 0}, {QStringLiteral("waifu_version"), 0}};
+            if (!data.value(QStringLiteral("auto_waifu")).isBool()
+                || (autoWaifu && !selection.isObject() && !selection.isUndefined())
+                || (!autoWaifu && !selection.isNull() && !selection.isUndefined()))
+                suiteSucceeded = false;
             if (!data.value(QStringLiteral("final_results")).isObject()) suiteSucceeded = false;
             else finalResults = data.value(QStringLiteral("final_results")).toObject();
         }
@@ -761,6 +770,14 @@ int MainWindow::Waifu2x_Compatibility_Test()
         && finalResults.value(QStringLiteral("utilities")).isObject()
         && finalResults.value(QStringLiteral("proprietary")).isObject()
         && finalResults.value(QStringLiteral("unsupported")).isObject();
+    if (autoWaifu) {
+        const QJsonValue engine = autoWaifuSelection.value(QStringLiteral("image_engine"));
+        const QJsonValue version = autoWaifuSelection.value(QStringLiteral("waifu_version"));
+        valid = valid && engine.isDouble() && version.isDouble()
+            && engine.toDouble() == double(engine.toInt(-1))
+            && version.toDouble() == double(version.toInt(-1))
+            && engine.toInt(-1) >= 0 && version.toInt(-1) >= 0;
+    }
     for (auto it = results.cbegin(); it != results.cend(); ++it) {
         const QJsonValue value = engineResults.value(it.key());
         const QJsonObject item = value.toObject();
@@ -795,7 +812,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
     }
     compatibilityResultRows = resultRows;
     compatibilityShowGpuSupport = showGpuSupport;
-    compatibilityAutoWaifu = autoWaifu;
+    compatibilityAutoWaifuSelection = autoWaifu ? autoWaifuSelection : QJsonObject();
     compatibilityPairPolicy = pairPolicy;
     for (auto it = results.cbegin(); it != results.cend(); ++it) {
         const QJsonObject value = engineResults.value(it.key()).toObject();
@@ -970,12 +987,19 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     resultsDialog->raise();
     resultsDialog->activateWindow();
     ShowGpuSupportPanel();
-    if (compatibilityAutoWaifu)
+    if (!compatibilityAutoWaifuSelection.isEmpty())
     {
-        ui->comboBox_Engine_Image->setCurrentIndex(0);
-        on_comboBox_Engine_Image_currentIndexChanged(0);
-        ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(0);
-        on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(0);
+        const int engine = compatibilityAutoWaifuSelection.value(QStringLiteral("image_engine")).toInt(-1);
+        const int version = compatibilityAutoWaifuSelection.value(QStringLiteral("waifu_version")).toInt(-1);
+        if (engine >= ui->comboBox_Engine_Image->count()
+            || version >= ui->comboBox_version_Waifu2xNCNNVulkan->count()) {
+            emit Send_TextBrowser_NewMessage(tr("Unable to apply compatibility engine selection."));
+        } else {
+            ui->comboBox_Engine_Image->setCurrentIndex(engine);
+            on_comboBox_Engine_Image_currentIndexChanged(engine);
+            ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(version);
+            on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(version);
+        }
     }
     return 0;
 #endif

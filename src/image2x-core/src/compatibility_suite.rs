@@ -290,6 +290,8 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
             && event["key"] == "waifu"
             && event["result"]["gpu_passed"] == true
     });
+    let auto_waifu_selection =
+        auto_waifu.then(|| json!({"image_engine":0, "waifu_version":0}));
     let final_result = if state.running {
         None
     } else {
@@ -323,7 +325,8 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
                "incomplete_reason":incomplete_reason, "done":state.done, "total":state.total, "poll_after_ms":150,
                "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
                "localized_summary":localized_summary, "localized_details":localized_details,
-               "recommendation":recommendation, "auto_waifu":auto_waifu, "pair_policy":pair_policy,
+               "recommendation":recommendation, "auto_waifu":auto_waifu,
+               "auto_waifu_selection":auto_waifu_selection, "pair_policy":pair_policy,
                "events":std::mem::take(&mut state.events)}),
     )
 }

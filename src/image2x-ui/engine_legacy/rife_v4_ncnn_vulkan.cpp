@@ -56,6 +56,9 @@
 */
 
 #include "mainwindow.h"
+#ifdef PLATFORM_LINUX
+#include "../ipc/gpu_detection_request.h"
+#endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 #include "platform_compat.h"
@@ -1073,7 +1076,13 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
 int MainWindow::Rife_v4_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU for RIFE v4.x, please wait."));
-
+#ifdef PLATFORM_LINUX
+    QString diagnostic;
+    const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("rife-ncnn-vulkan"), &Available_GPUID_FrameInterpolation, &diagnostic,
+                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
+    if (!detected) { emit Send_FrameInterpolation_DetectGPU_finished(); return 0; }
+#else
     QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
     QString InputPath_1 = Current_Path + "/Compatibility_Test/Compatibility_Test_1.jpg";
     QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
@@ -1121,7 +1130,7 @@ int MainWindow::Rife_v4_DetectGPU()
     }
 
     QFile::remove(OutputPath);
-
+#endif
     emit Send_TextBrowser_NewMessage(tr("RIFE v4.x GPU detection is complete!"));
     if (Available_GPUID_FrameInterpolation.isEmpty())
         emit Send_TextBrowser_NewMessage(tr("No available GPU ID detected for RIFE v4.x!"));

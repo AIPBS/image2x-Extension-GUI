@@ -21,7 +21,7 @@
 #include "processing_names.h"
 #ifdef PLATFORM_LINUX
 #include "../ipc/frame_request.h"
-#include "../test_support/frame_gpu_probe.h"
+#include "../ipc/gpu_detection_request.h"
 #include <chrono>
 #include <future>
 #include <QUuid>
@@ -1205,6 +1205,13 @@ QString MainWindow::FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrame
 
 void MainWindow::on_pushButton_DetectGPU_VFI_clicked()
 {
+#ifdef PLATFORM_LINUX
+    const QStringList engines{QStringLiteral("rife-ncnn-vulkan"), QStringLiteral("cain-ncnn-vulkan"),
+                              QStringLiteral("dain-ncnn-vulkan"), QStringLiteral("ifrnet-ncnn-vulkan")};
+    const int selected = ui->comboBox_Engine_VFI->currentIndex();
+    frameGpuDetectionEngine = selected >= 0 && selected < engines.size() ? engines.at(selected) : QString();
+    ui->comboBox_Engine_VFI->setEnabled(false);
+#endif
     //====
     ui->pushButton_DetectGPU_VFI->setText(tr("Detecting, please wait..."));
     //====
@@ -1212,14 +1219,15 @@ void MainWindow::on_pushButton_DetectGPU_VFI_clicked()
     ui->comboBox_GPUID_VFI->setEnabled(0);
     ui->pushButton_DetectGPU_VFI->setEnabled(0);
     Available_GPUID_FrameInterpolation.clear();
+#ifdef PLATFORM_LINUX
+    gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::FrameInterpolation_DetectGPU));
+#else
     QtConcurrent::run(this, &MainWindow::FrameInterpolation_DetectGPU);
+#endif
 }
 
 int MainWindow::FrameInterpolation_DetectGPU()
 {
-#ifdef PLATFORM_LINUX
-    const FrameGpuProbe::Mapping probeMapping = FrameGpuProbe::mapping(ui->comboBox_Engine_VFI->currentIndex());
-#endif
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
     //===============
 #ifndef PLATFORM_LINUX
@@ -1230,41 +1238,11 @@ int MainWindow::FrameInterpolation_DetectGPU()
 #endif
     //==============
 #ifdef PLATFORM_LINUX
-    const QString executable = backendClient ? backendClient->runtimeExecutable(probeMapping.engine) : QString();
-    const QString directory = backendClient ? backendClient->runtimeDirectory(probeMapping.engine) : QString();
-    if (!backendClient || QThread::currentThread() == qApp->thread()
-        || probeMapping.engine.isEmpty() || executable.isEmpty() || directory.isEmpty()
-        || !backendClient->runtimeAvailable(probeMapping.engine))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Rust backend runtime is unavailable for frame-engine GPU detection."));
-        emit Send_FrameInterpolation_DetectGPU_finished();
-        return 0;
-    }
-    FrameGpuProbe::Inputs probeInputs;
-    if (!probeInputs.prepare())
-    {
-        emit Send_TextBrowser_NewMessage(probeInputs.diagnostic());
-        emit Send_FrameInterpolation_DetectGPU_finished();
-        return 0;
-    }
-    const QString InputPath = probeInputs.input0();
-    const QString InputPath_1 = probeInputs.input1();
-    const QString OutputPath = probeInputs.output();
-    for (int gpuId = 0; !QProcess_stop && !waifu2x_STOP; ++gpuId)
-    {
-        const EngineTestRequest request = FrameGpuProbe::request(probeMapping, executable,
-            directory, InputPath, InputPath_1, OutputPath, gpuId);
-        const EngineTestResult result = EngineTestRunner::run(request, backendClient);
-        if (QProcess_stop || waifu2x_STOP) break;
-        if (!FrameGpuProbe::accepted(gpuId, result, OutputPath))
-        {
-            emit Send_TextBrowser_NewMessage(result.diagnostic.isEmpty()
-                ? tr("Frame-engine GPU probe did not produce a valid hardware-GPU result.") : result.diagnostic);
-            break;
-        }
-        Available_GPUID_FrameInterpolation.append(QString::number(gpuId));
-        QFile::remove(OutputPath);
-    }
+    QString diagnostic;
+    const bool detected = GpuDetectionRequest::run(backendClient, frameGpuDetectionEngine, &Available_GPUID_FrameInterpolation, &diagnostic,
+                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
+    if (!detected) { emit Send_FrameInterpolation_DetectGPU_finished(); return 0; }
 #else
     QString FrameInterpolation_ProgramPath = "";
     QString FrameInterpolation_ModelPath = "";
@@ -1327,8 +1305,8 @@ int MainWindow::FrameInterpolation_DetectGPU()
             }
         }
     }
-#endif
     QFile::remove(OutputPath);
+#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_FrameInterpolation.isEmpty())
@@ -1341,6 +1319,9 @@ int MainWindow::FrameInterpolation_DetectGPU()
 
 int MainWindow::FrameInterpolation_DetectGPU_finished()
 {
+#ifdef PLATFORM_LINUX
+    ui->comboBox_Engine_VFI->setEnabled(true);
+#endif
     pushButton_Start_setEnabled_self(1);
     ui->pushButton_DetectGPU_VFI->setEnabled(1);
     if(ui->checkBox_MultiGPU_VFI->isChecked()==false)ui->comboBox_GPUID_VFI->setEnabled(1);

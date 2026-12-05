@@ -384,6 +384,13 @@ fn spin_steps() -> Value {
             "factor": 2,
         },
     })
+
+/// Admissible tile and block sizes for the NCNN-Vulkan style engines.
+///
+/// The engines only accept powers of two; the largest one stays below the
+/// billion mark the button steps used to cap by hand.
+fn tile_sizes() -> Vec<i64> {
+    (0..=29).map(|power| 1_i64 << power).collect()
 }
 
 /// The whole widget policy table, sent once and cached by the Qt owner.
@@ -427,6 +434,9 @@ pub fn table() -> Value {
             "requires_widget": "checkBox_GPUMode_Anime4K",
             "widgets": ["spinBox_OpenCLCommandQueues_A4k", "checkBox_OpenCLParallelIO_A4k"],
         },
+
+        // The values the tile and block-size buttons step through.
+        "tile_sizes": tile_sizes(),
     })
 }
 
@@ -720,5 +730,20 @@ mod tests {
                             "checkBox_OpenCLParallelIO_A4k"],
             })
         );
+
+    fn tile_sizes_are_powers_of_two_below_one_billion() {
+        let sizes = table()["tile_sizes"]
+            .as_array()
+            .cloned()
+            .expect("tile sizes");
+        let values: Vec<i64> = sizes
+            .iter()
+            .map(|size| size.as_i64().expect("tile size"))
+            .collect();
+        assert_eq!(values.len(), 30);
+        assert_eq!(values.first(), Some(&1));
+        assert_eq!(values.last(), Some(&536_870_912));
+        assert!(values.iter().all(|size| (*size as u64).is_power_of_two()));
+        assert!(values.iter().all(|size| *size < 1_000_000_000));
     }
 }

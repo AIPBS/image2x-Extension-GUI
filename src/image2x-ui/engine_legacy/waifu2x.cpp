@@ -224,7 +224,7 @@ void MainWindow::on_pushButton_Start_clicked()
         EngineIdentity::resolve(backendClient, QStringLiteral("gif"), animationEngineIndex));
     const QJsonObject planResponse = queueDriverRequest(backendClient, {
         {QStringLiteral("action"), QStringLiteral("start")},
-        {QStringLiteral("limit"), qMax(1, ui->spinBox_ThreadNum_image->value())},
+        {QStringLiteral("limit"), ui->spinBox_ThreadNum_image->value()},
         {QStringLiteral("statuses"), statuses},
         {QStringLiteral("reprocess_finished"), ui->checkBox_ReProcFinFiles->isChecked()},
         {QStringLiteral("phase_counts"), phaseCounts},
@@ -361,7 +361,6 @@ void MainWindow::on_pushButton_Start_clicked()
     TimeCostTimer->start(1000);
     emit Send_TextBrowser_NewMessage(tr("Start processing files."));
     //==========
-    PreLoad_Engines_Settings();//预读取引擎设定
     ui->comboBox_ImageStyle_Waifu2xCaffe->setEnabled(0);
     //==========
     Waifu2xMain = QtConcurrent::run(this, &MainWindow::Waifu2xMainThread);//启动waifu2x 主线程
@@ -737,76 +736,36 @@ void MainWindow::Waifu2x_Finished_manual()
 */
 int MainWindow::AddTileSize_NCNNVulkan_Converter(int OrginalTileSize)
 {
-    int TileSize = OrginalTileSize;
-    //判断是否为2的幂数
-    if((TileSize&(TileSize-1))==0)
-    {
-        TileSize++;
-    }
-    if((TileSize&(TileSize-1))!=0)
-    {
-        for(int intNum=1; true; intNum++)
-        {
-            int pow_ =pow(2,intNum);
-            if(pow_>999999999)
-            {
-                return OrginalTileSize;
-            }
-            if(pow_>=TileSize)
-            {
-                return pow_;
-            }
-        }
-    }
-    return OrginalTileSize+1;
+    return StepTileSize(OrginalTileSize, 1);
 }
 /*
 块大小调整按钮 -
 */
 int MainWindow::MinusTileSize_NCNNVulkan_Converter(int OrginalTileSize)
 {
-    int TileSize = OrginalTileSize;
-    //判断是否为2的幂数
-    if((TileSize&(TileSize-1))==0)
-    {
-        TileSize--;
-    }
-    if((TileSize&(TileSize-1))!=0)
-    {
-        for(int intNum=1; true; intNum++)
-        {
-            int pow_ =pow(2,intNum);
-            if(pow_>999999999)
-            {
-                return OrginalTileSize;
-            }
-            if(pow_>=TileSize)
-            {
-                return pow(2,intNum-1);
-            }
-        }
-    }
-    return OrginalTileSize-1;
+    return StepTileSize(OrginalTileSize, -1);
 }
 /*
-预读取引擎设定
+在核心给出的可用块大小里前后移动一格
 */
-void MainWindow::PreLoad_Engines_Settings()
+int MainWindow::StepTileSize(int current, int direction)
 {
-    //======================
-    //Waifu2x-Converter
-    //======================
-    if(ui->comboBox_Engine_Image->currentIndex()==1||ui->comboBox_Engine_GIF->currentIndex()==1||ui->comboBox_Engine_Video->currentIndex()==1)
+    const QJsonArray ladder = widgetPolicyTable.value(QStringLiteral("tile_sizes")).toArray();
+    int below = current;
+    int above = current;
+    for (const QJsonValue &entry : ladder)
     {
-        Waifu2xConverter_PreLoad_Settings_Str = Waifu2xConverter_PreLoad_Settings();
+        const int size = entry.toInt();
+        if (size < current) below = size;
+        else if (size > current)
+        {
+            above = size;
+            break;
+        }
     }
-    //======================
-    //Waifu2x-Caffe
-    //======================
-    if(isWaifu2xCaffeEnabled())
-    {
-        Waifu2xCaffe_PreLoad_Settings_Str = Waifu2xCaffe_PreLoad_Settings();
-    }
+    if (direction > 0) return above;
+    // Above the largest admissible size the value stays.
+    return current > ladder.last().toInt() ? current : below;
 }
 /*
 生成处理总结报告

@@ -199,44 +199,6 @@ int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
     return 0;
 }
 
-/*
-预读取引擎设定
-*/
-QString MainWindow::Waifu2xConverter_PreLoad_Settings()
-{
-    QString Waifu2xConverter_Settings_str = " ";
-    //=====
-    if(ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()==false)
-    {
-        //==========单显卡==========
-        //Processor ID
-        if(ui->comboBox_TargetProcessor_converter->currentText()!="auto")
-        {
-            Waifu2xConverter_Settings_str.append("-p "+ui->comboBox_TargetProcessor_converter->currentText()+" ");
-        }
-        //block-size
-        Waifu2xConverter_Settings_str.append("--block-size "+QString::number(ui->spinBox_BlockSize_converter->value(), 10)+" ");
-    }
-    //model_path
-    QString model_path = Current_Path + "/waifu2x-converter/models_rgb";
-    Waifu2xConverter_Settings_str.append("--model-dir \""+model_path+"\" ");
-    //Disable GPU
-    if(ui->checkBox_DisableGPU_converter->isChecked())Waifu2xConverter_Settings_str.append("--disable-gpu ");
-    //Force OpenCL
-    if(ui->checkBox_ForceOpenCL_converter->isChecked())Waifu2xConverter_Settings_str.append("--force-OpenCL ");
-    //TTA
-    if(ui->checkBox_TTA_converter->isChecked())
-    {
-        Waifu2xConverter_Settings_str.append("-t 1 ");
-    }
-    else
-    {
-        Waifu2xConverter_Settings_str.append("-t 0 ");
-    }
-    //=======================================
-    return Waifu2xConverter_Settings_str;
-}
-
 QMap<QString,QString> MainWindow::Waifu2xConverter_MultiGPU()
 {
     MultiGPU_QMutex_Waifu2xConverter.lock();

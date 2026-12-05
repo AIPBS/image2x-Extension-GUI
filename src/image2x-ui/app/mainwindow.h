@@ -522,15 +522,7 @@ public:
     //===================== 块大小调整 ======================
     int AddTileSize_NCNNVulkan_Converter(int OrginalTileSize);
     int MinusTileSize_NCNNVulkan_Converter(int OrginalTileSize);
-    //==================== 预读取引擎设定 ==================
-    void PreLoad_Engines_Settings();
-    //===
-    QString Waifu2xCaffe_PreLoad_Settings();
-    QString Waifu2xCaffe_PreLoad_Settings_Str = "";
-    //===
-    QString Waifu2xConverter_PreLoad_Settings();
-    QString Waifu2xConverter_PreLoad_Settings_Str = "";
-    //===
+    int StepTileSize(int current, int direction);
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
     std::optional<bool> APNG_isAnimatedPNG(int rowNum);

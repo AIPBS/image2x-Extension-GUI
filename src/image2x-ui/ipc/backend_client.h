@@ -104,7 +104,6 @@ public:
     int gpuPollDeadline() const { return budget.gpuPollMs.load(); }
     QJsonObject runDestructiveBlocking(QJsonObject request, int timeoutMs);
     void setImageJobsStopped(bool stopped) { imageJobsStopped.store(stopped); }
-    void forceRetryAnime4k() { anime4kRetryGeneration.fetch_add(1); }
     QJsonObject runWaifuImageBlocking(QJsonObject request, int timeoutMs,
                                       const std::function<void(const QString &)> &poll) const;
     QJsonObject runAnime4kStillBlocking(QJsonObject request, int timeoutMs,
@@ -132,7 +131,6 @@ private slots:
 
 private:
     std::atomic_bool imageJobsStopped{false};
-    std::atomic<quint64> anime4kRetryGeneration{0};
     void send(const QJsonObject &request);
     void recoverUiProgress();
     void sendNextCurrentProgress();

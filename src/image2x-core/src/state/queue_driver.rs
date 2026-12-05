@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn stop_watch_waits_for_confirmation_or_zero_workers() {
         let stopped = |confirmed, running| {
-            execute(DriverRequest::Watch { confirmed, running })
+            execute(DriverRequest::Watch { confirmed, running }, &work_directory())
                 .expect("stop watch")
                 .get("stopped")
                 .and_then(Value::as_bool)

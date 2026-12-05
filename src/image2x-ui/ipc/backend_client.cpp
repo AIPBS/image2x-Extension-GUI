@@ -107,11 +107,6 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
         return false;
     }
 
-#ifdef Q_OS_WIN
-    socketPath = QStringLiteral("image2x-core-%1-%2")
-        .arg(QCoreApplication::applicationPid())
-        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-#else
     const QString runtimeDirectory = QStandardPaths::writableLocation(
         QStandardPaths::RuntimeLocation);
     const QString socketDirectory = runtimeDirectory.isEmpty()
@@ -120,7 +115,6 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
     socketPath = QDir(socketDirectory).filePath(
         QStringLiteral("image2x-core-%1.sock").arg(QCoreApplication::applicationPid()));
     QFile::remove(socketPath);
-#endif
 
     const QString dataDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (dataDirectory.isEmpty() || !QDir().mkpath(dataDirectory)) {
@@ -132,13 +126,8 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
                           QStringLiteral("--finish-gate"), QDir(dataDirectory).filePath("finish-action.gate"),
                           QStringLiteral("--resolution-journal"),
                           resolutionJournalDirectory.filePath(QStringLiteral("state.json"))};
-#ifdef PLATFORM_LINUX
     arguments << QStringLiteral("--app-data-directory")
               << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-#endif
-#ifdef Q_OS_WIN
-    arguments << QStringLiteral("--parent-pid") << QString::number(QCoreApplication::applicationPid());
-#endif
     backendProcess.start(executablePath, arguments);
     return true;
 }
@@ -188,12 +177,10 @@ void BackendClient::stop()
             backendProcess.waitForFinished(1000);
         }
     }
-#ifndef Q_OS_WIN
     if (!socketPath.isEmpty())
     {
         QFile::remove(socketPath);
     }
-#endif
 }
 
 bool BackendClient::isConnected() const

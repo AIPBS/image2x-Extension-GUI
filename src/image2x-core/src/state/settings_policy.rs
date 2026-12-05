@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::state::qt_ini::{IniMap, IniValue};
+use crate::state::settings_document::{self, Values};
 use crate::state::settings_store::{self, StorageRequest};
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +40,12 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
     })?;
     let first_run = metadata["exists"] == false;
     let upgrade = metadata["upgrade"] == true;
+    let values = match metadata.get("values") {
+        Some(stored) => {
+            settings_document::decode(&serde_json::from_value::<IniMap>(stored.clone())?)
+        }
+        None => settings_document::decode(&IniMap::new()),
+    };
     set_phase(
         &mut state,
         path,
@@ -58,7 +65,7 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
             "update_channel": if request.beta && (first_run || upgrade) { Some(1) } else { None }
         },
         "backup_exists": metadata["backup_exists"],
-        "values": metadata["values"]
+        "values": values
     }))
 }
 
@@ -177,7 +184,7 @@ pub fn auto_save_allowed(path: &str) -> io::Result<Value> {
 
 pub fn save(
     path: String,
-    mut values: IniMap,
+    values: Values,
     migration_complete: Option<bool>,
     intent: &str,
 ) -> io::Result<Value> {
@@ -196,17 +203,19 @@ pub fn save(
         (Some(Phase::Defaults(expected)), "defaults") if migration_complete == Some(*expected) => {}
         _ => return Err(io::Error::other("settings initialization did not complete")),
     }
+    let existing = match std::fs::read(&path) {
+        Ok(bytes) => crate::state::qt_ini::parse(&bytes, true)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => IniMap::new(),
+        Err(error) => return Err(error),
+    };
     let migration_complete = match migration_complete {
         Some(value) => value,
-        None => match std::fs::read(&path) {
-            Ok(bytes) => matches!(
-                crate::state::qt_ini::parse(&bytes, true)?.get("settings/__image2x_migration_complete"),
-                Some(IniValue::String(value)) if value == "true"
-            ),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error),
-        },
+        None => matches!(
+            existing.get("settings/__image2x_migration_complete"),
+            Some(IniValue::String(value)) if value == "true"
+        ),
     };
+    let mut values = settings_document::encode(&values, &existing);
     values.insert(
         "settings/__image2x_migration_complete".to_owned(),
         IniValue::String(migration_complete.to_string()),

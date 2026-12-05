@@ -19,7 +19,87 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include "qt_settings_codec.h"
+
+#include <QDataStream>
+
+namespace {
+
+// Marshals widget values into the core-owned settings document: text for
+// scalars, string arrays for lists, and QDataStream bytes for Qt-only types
+// such as QFont, which the core persists unchanged.
+class SettingsDocument
+{
+public:
+    void setValue(const QString &key, const QVariant &value)
+    {
+        if (value.userType() == QMetaType::QStringList)
+            values.insert(key, QJsonArray::fromStringList(value.toStringList()));
+        else if (value.userType() == QMetaType::QString || value.userType() == QMetaType::Bool
+                 || value.userType() == QMetaType::Int || value.userType() == QMetaType::UInt
+                 || value.userType() == QMetaType::LongLong || value.userType() == QMetaType::ULongLong
+                 || value.userType() == QMetaType::Double)
+            values.insert(key, value.toString());
+        else
+        {
+            QByteArray bytes;
+            QDataStream stream(&bytes, QIODevice::WriteOnly);
+            stream.setVersion(QDataStream::Qt_4_0);
+            stream << value;
+            if (stream.status() != QDataStream::Ok) valid = false;
+            QJsonArray encoded;
+            for (unsigned char byte : bytes) encoded.append(int(byte));
+            values.insert(key, encoded);
+        }
+    }
+
+    QJsonObject values;
+    bool valid = true;
+};
+
+// Rebuilds the widget values from the core's document. Arrays of strings are
+// lists; arrays of numbers are the opaque QDataStream bytes.
+bool decodeSettingsDocument(const QJsonObject &input, QVariantMap *output)
+{
+    output->clear();
+    for (auto it = input.begin(); it != input.end(); ++it)
+    {
+        const QJsonValue data = it.value();
+        if (data.isString())
+        {
+            output->insert(it.key(), data.toString());
+            continue;
+        }
+        if (!data.isArray()) return false;
+        bool strings = true;
+        QStringList list;
+        for (const QJsonValue &entry : data.toArray())
+        {
+            if (!entry.isString()) { strings = false; break; }
+            list.append(entry.toString());
+        }
+        if (strings)
+        {
+            output->insert(it.key(), list);
+            continue;
+        }
+        QByteArray bytes;
+        for (const QJsonValue &entry : data.toArray())
+        {
+            const int byte = entry.toInt(-1);
+            if (byte < 0 || byte > 255) return false;
+            bytes.append(char(byte));
+        }
+        QDataStream stream(bytes);
+        stream.setVersion(QDataStream::Qt_4_0);
+        QVariant value;
+        stream >> value;
+        if (stream.status() != QDataStream::Ok) return false;
+        output->insert(it.key(), value);
+    }
+    return true;
+}
+
+} // namespace
 
 static bool applyGpuOption(BackendClient *backend, const QList<QMap<QString, QString>> &options,
                            int index, QCheckBox *enabled, QSpinBox *tile)
@@ -102,8 +182,8 @@ int MainWindow::Settings_Save()
 int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
 {
     const QString settings_ini = Settings_FilePath();
-    IniCapture capture;
-    IniCapture *configIniWrite = &capture;
+    SettingsDocument capture;
+    SettingsDocument *configIniWrite = &capture;
     //==================== 存储版本识别 ==================================
     configIniWrite->setValue("/settings/VERSION", VERSION);
     //=======  存储放大值和降噪值  =================================
@@ -353,7 +433,7 @@ int MainWindow::Settings_Read_Apply()
         return 1;
     }
     const QJsonObject loadResponse = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("settings_policy")},
+        {QStringLiteral("type"), QStringLiteral("settings_document")},
         {QStringLiteral("id"), QStringLiteral("load-settings")},
         {QStringLiteral("path"), settings_ini},
         {QStringLiteral("legacy_path"), legacySettingsPath},
@@ -393,7 +473,7 @@ int MainWindow::Settings_Read_Apply()
         return Settings_Read_Apply();
     }
     if (!metadata.value(QStringLiteral("values")).isObject()
-        || !decodeIniValues(metadata.value(QStringLiteral("values")).toObject(), &loadedSettings))
+        || !decodeSettingsDocument(metadata.value(QStringLiteral("values")).toObject(), &loadedSettings))
     {
         qWarning() << "Unable to decode settings file:" << settings_ini;
         return 1;

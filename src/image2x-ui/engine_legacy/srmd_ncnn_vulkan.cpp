@@ -80,9 +80,6 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
-        ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
-        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = !cuda && !caffe && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID_srmd->currentText();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
@@ -108,14 +105,13 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"denoise", DenoiseLevel}, {"tta", caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
             : (!cuda && ui->checkBox_TTA_srmd->isChecked())},
         {"multi_gpu", multiGpu},
-        {"gpu", cuda || caffe || gpu.isEmpty() || gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"gpu", cuda || caffe ? QJsonValue() : QJsonValue(gpu)},
         {"tile", cuda || caffe ? 0 : ui->spinBox_TileSize_srmd->value()}, {"timeout_ms", 120000},
-        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
+        {"configured_retry_count", ui->spinBox_retry->value()},
+        {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel},
-        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
-        {"custom_label", customLabel},
         {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,

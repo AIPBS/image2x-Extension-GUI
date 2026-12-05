@@ -70,13 +70,9 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         ? QJsonValue(QJsonArray{customResolution.record.value("width").toInt(),
                                customResolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QJsonValue customLabel = customResolution.status == ResolutionLookup::Status::Found
-        ? QJsonValue(QJsonArray{customResolution.record.value("width"), customResolution.record.value("height")})
-        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID->currentText();
     const int tile = ui->spinBox_TileSize->value();
-    const int retries = ui->spinBox_retry->value() + ForceRetryCount - 1;
     const QString requestId = QStringLiteral("waifu-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "waifu2x_image"}, {"id", requestId}, {"action", "run"},
@@ -87,16 +83,15 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {"denoise", DenoiseLevel}, {"model_index", ui->comboBox_model_vulkan->currentIndex()},
         {"style_index", ui->comboBox_ImageStyle->currentIndex()},
         {"tta", ui->checkBox_TTA_vulkan->isChecked()}, {"multi_gpu", multiGpu},
-        {"gpu", gpu == QStringLiteral("auto") ? QJsonValue(QJsonValue::Null) : QJsonValue(gpu)},
+        {"gpu", gpu},
         {"tile", tile}, {"timeout_ms", 120000},
-        {"retry_count", retries},
+        {"configured_retry_count", ui->spinBox_retry->value()},
+        {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"reprocess", ReProcess_MissingAlphaChannel},
-        {"version_index", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()},
-        {"scale_label", QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
-        {"custom_label", customLabel}
+        {"version_index", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {

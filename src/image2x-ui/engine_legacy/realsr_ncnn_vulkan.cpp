@@ -60,9 +60,6 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
-        ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
-        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     QJsonValue sourceAlpha(QJsonValue::Null);
@@ -80,14 +77,14 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         {"denoise", 0}, {"variant", ui->comboBox_Model_RealsrNCNNVulkan->currentIndex()},
         {"always_use_2x", false}, {"tta", ui->checkBox_TTA_RealsrNCNNVulkan->isChecked()},
         {"multi_gpu", multiGpu},
-        {"gpu", multiGpu ? QStringLiteral("auto") : ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()},
+        {"gpu", ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()},
         {"tile", QString::number(ui->spinBox_TileSize_RealsrNCNNVulkan->value())}, {"timeout_ms", 120000},
-        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
+        {"configured_retry_count", ui->spinBox_retry->value()},
+        {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel},
-        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
-        {"custom_label", customLabel}, {"source_has_alpha", sourceAlpha}
+        {"source_has_alpha", sourceAlpha}
     };
     QString gpuSelectionError;
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,

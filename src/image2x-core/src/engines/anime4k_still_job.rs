@@ -27,14 +27,15 @@ pub struct Job {
     settings: EngineSettings,
     allocate_gpu: bool,
     timeout_ms: u64,
-    retry_count: u32,
+    configured_retry_count: i32,
+    force_retry_count: i32,
+    #[serde(default)]
+    spent_retry_count: Option<i64>,
     aspect: String,
     format: String,
     quality: u32,
     auto_alpha: bool,
     check_alpha: bool,
-    scale_label: Option<String>,
-    scale_text: Option<String>,
     pre_filter_enabled: Option<bool>,
     pre_filter_flags: Option<[bool; 7]>,
     post_filter_enabled: Option<bool>,
@@ -107,12 +108,15 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             settings.post_processing_filters = filters;
         }
     }
-    let scale_label = match (&job.scale_text, job.custom, &job.scale_label) {
-        (Some(_), Some([width, height]), _) => format!("{width}x{height}"),
-        (Some(scale), None, _) => format!("{scale}x"),
-        (None, _, Some(label)) => label.clone(),
-        _ => return Err("missing Anime4K scale label".into()),
-    };
+    let scale_label = crate::image::still_options::scale_label(job.scale, job.custom);
+    let retry_count = crate::image::still_options::spent_retry_count(
+        crate::image::still_options::retry_count(
+            engine,
+            job.configured_retry_count,
+            job.force_retry_count,
+        )?,
+        job.spent_retry_count,
+    );
     static NEXT_WORK: AtomicU64 = AtomicU64::new(0);
     let work = loop {
         let path = Path::new(&job.directory).join(format!(
@@ -220,7 +224,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     denoise: job.denoise,
                     settings: settings.clone(),
                     timeout_ms: job.timeout_ms,
-                    retry_count: job.retry_count,
+                    retry_count,
                 };
                 crate::engines::anime4k_image::plan(&request)?
             }
@@ -238,7 +242,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             &runtime.directory,
             stage,
             job.timeout_ms,
-            job.retry_count,
+            retry_count,
             &cancel,
         );
         if !result.succeeded() {

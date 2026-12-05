@@ -204,3 +204,91 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
         model,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{plan, RealcuganDevice, RealcuganPlanRequest, RealcuganSettings};
+
+    fn request(scale: i32, variant: i32, denoise: i32, multi_gpu: bool) -> RealcuganPlanRequest {
+        let devices = if multi_gpu {
+            vec![
+                RealcuganDevice {
+                    gpu: "0".into(),
+                    tile: "100".into(),
+                },
+                RealcuganDevice {
+                    gpu: "1".into(),
+                    tile: "64".into(),
+                },
+            ]
+        } else {
+            vec![RealcuganDevice {
+                gpu: "0".into(),
+                tile: "100".into(),
+            }]
+        };
+        RealcuganPlanRequest {
+            input_path: "/work/input.png".into(),
+            directory: "/work".into(),
+            base_name: "input".into(),
+            extension: "png".into(),
+            scale,
+            denoise,
+            always_use_2x: false,
+            settings: Some(RealcuganSettings {
+                variant,
+                multi_gpu,
+                tta: Some(true),
+                devices,
+            }),
+        }
+    }
+
+    #[test]
+    fn derives_the_model_id_from_variant_and_denoise() {
+        for (variant, denoise, model) in [
+            (0, 0, "realcugan-se-up2x-no-denoise"),
+            (1, 1, "realcugan-pro-up2x-denoise1x"),
+            (2, 3, "realcugan-nose-up2x-denoise3x"),
+        ] {
+            let plan = plan(&request(2, variant, denoise, false)).expect("valid Real-CUGAN plan");
+            assert_eq!(plan.model.as_deref(), Some(model));
+        }
+        assert!(plan(&request(2, 3, 0, false)).is_err());
+        assert!(plan(&request(2, 0, 4, false)).is_err());
+    }
+
+    #[test]
+    fn splits_each_pass_to_its_own_gpu() {
+        let plan = plan(&request(16, 1, 1, true)).expect("valid Real-CUGAN plan");
+        assert_eq!(plan.scale, 16);
+        assert_eq!(plan.stages.len(), 2);
+        for (index, (gpu, tile)) in [("0", "100"), ("1", "64")].into_iter().enumerate() {
+            let args = &plan.stages[index].args;
+            assert!(args.windows(2).any(|pair| pair == ["-g", gpu]));
+            assert!(args.windows(2).any(|pair| pair == ["-t", tile]));
+            assert!(args.windows(2).any(|pair| pair == ["-j", "1:1:1"]));
+            assert!(args.windows(2).any(|pair| pair == ["-m", "models-pro"]));
+            assert!(args.contains(&"-x".to_owned()));
+        }
+    }
+
+    #[test]
+    fn keeps_a_single_gpu_settings_block_for_every_pass() {
+        let plan = plan(&request(16, 0, 2, false)).expect("valid Real-CUGAN plan");
+        assert_eq!(plan.stages.len(), 2);
+        for stage in &plan.stages {
+            assert!(stage.args.windows(2).any(|pair| pair == ["-g", "0"]));
+            assert!(stage.args.windows(2).any(|pair| pair == ["-t", "100"]));
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_gpu_settings() {
+        let mut request = request(2, 0, 0, false);
+        if let Some(settings) = &mut request.settings {
+            settings.devices.clear();
+        }
+        assert!(plan(&request).is_err());
+    }
+}

@@ -26,7 +26,8 @@ pub struct Job {
     gpu: Option<String>,
     tile: u32,
     timeout_ms: u64,
-    retry_count: u32,
+    configured_retry_count: i32,
+    force_retry_count: i32,
     aspect: String,
     format: String,
     quality: u32,
@@ -37,9 +38,6 @@ pub struct Job {
     version_index: Option<i32>,
     #[serde(default)]
     reprocess: bool,
-    scale_label: String,
-    #[serde(default)]
-    custom_label: Option<[String; 2]>,
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -66,10 +64,13 @@ pub(crate) fn run(
         Some(version) => !job.reprocess && version == 0,
         None => job.check_alpha.ok_or("missing waifu2x alpha policy")?,
     };
-    let scale_label = match (&job.custom, &job.custom_label) {
-        (Some(_), Some([width, height])) => format!("{width}x{height}"),
-        _ => job.scale_label.clone(),
-    };
+    let scale_label = crate::image::still_options::scale_label(job.scale, job.custom);
+    let retry_count = crate::image::still_options::retry_count(
+        "waifu2x-ncnn-vulkan",
+        job.configured_retry_count,
+        job.force_retry_count,
+    )?;
+    let gpu = crate::image::still_options::gpu(job.gpu.clone());
     let runtime = crate::runtime::runtime_records(application)
         .into_iter()
         .find(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available)
@@ -146,7 +147,7 @@ pub(crate) fn run(
         })?;
         let devices = vec![
             Waifu2xDevice {
-                gpu: if job.multi_gpu { None } else { job.gpu.clone() },
+                gpu: if job.multi_gpu { None } else { gpu.clone() },
                 tile: job.tile,
             };
             plan.stages.len()
@@ -163,7 +164,7 @@ pub(crate) fn run(
         // Each pass takes the next shared-cursor device when it starts; retries
         // of that pass reuse the same assignment rather than advancing again.
         let mut assigned = vec![None; stages.len()];
-        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let mut attempts_left = u64::from(retry_count) + 1;
         let result = loop {
             let child = cancel.interruptible(retry_signal.generation.clone(), retry_generation);
             let mut attempted = 0u64;

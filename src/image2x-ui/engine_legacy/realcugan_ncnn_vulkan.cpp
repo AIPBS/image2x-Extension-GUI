@@ -87,9 +87,6 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const QJsonValue customLabel = resolution.status == ResolutionLookup::Status::Found
-        ? QJsonValue(QJsonArray{resolution.record.value("width"), resolution.record.value("height")})
-        : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     QJsonValue sourceAlpha(QJsonValue::Null);
@@ -107,15 +104,15 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {"denoise", DenoiseLevel}, {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
         {"always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
         {"tta", ui->checkBox_TTA_RealCUGAN->isChecked()}, {"multi_gpu", multiGpu},
-        {"gpu", multiGpu ? QStringLiteral("auto") : ui->comboBox_GPUID_RealCUGAN->currentText()},
+        {"gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
         {"gpu_ids", multiGpu ? QJsonValue(ui->lineEdit_RealCUGAN_ImageGPUIds->text()) : QJsonValue()},
         {"tile", QString::number(ui->spinBox_TileSize_RealCUGAN->value())}, {"timeout_ms", 120000},
-        {"retry_count", ui->spinBox_retry->value() + ForceRetryCount - 1},
+        {"configured_retry_count", ui->spinBox_retry->value()},
+        {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel},
-        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
-        {"custom_label", customLabel}, {"source_has_alpha", sourceAlpha}
+        {"source_has_alpha", sourceAlpha}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QMap<QString, QString>>()](const QString &jobId) mutable {

@@ -20,7 +20,6 @@
 #include <QTemporaryDir>
 #include <QJsonArray>
 #include <QUuid>
-#include <limits>
 #include "ui_mainwindow.h"
 /*
 处理图片
@@ -73,18 +72,17 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"pre_processing_filters", QJsonValue(QJsonValue::Null)},
         {"post_processing_filters", QJsonValue(QJsonValue::Null)},
         {"gpu", QJsonValue(QJsonValue::Null)}};
-    const int retries = int(qBound<qint64>(0, qint64(ui->spinBox_retry->value()) + ForceRetryCount - 1,
-                                          std::numeric_limits<int>::max()));
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", requestedScale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
-        {"denoise", denoise}, {"settings", settings}, {"allocate_gpu", allocateGpu}, {"timeout_ms", 120000}, {"retry_count", retries},
+        {"denoise", denoise}, {"settings", settings}, {"allocate_gpu", allocateGpu}, {"timeout_ms", 120000},
+        {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_text", QString("%1").arg(requestedScale)},
+        {"check_alpha", !ReProcess_MissingAlphaChannel},
         {"pre_filter_enabled", ui->checkBox_EnablePreProcessing_Anime4k->isChecked()}, {"pre_filter_flags", pre},
         {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}}, 2147483647,
         [this, allocateGpu, allocations = QMap<qint64, QJsonArray>(),

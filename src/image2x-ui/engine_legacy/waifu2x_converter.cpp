@@ -22,7 +22,6 @@
 #include <QJsonArray>
 #include <QSignalBlocker>
 #include <QUuid>
-#include <limits>
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 
@@ -84,8 +83,6 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         {"force_opencl", ui->checkBox_ForceOpenCL_converter->isChecked()},
         {"tta", ui->checkBox_TTA_converter->isChecked()}};
     const double scale = ui->doubleSpinBox_ScaleRatio_image->value();
-    const int retries = int(qBound<qint64>(0, qint64(ui->spinBox_retry->value()) + ForceRetryCount - 1,
-                                          std::numeric_limits<int>::max()));
     const QString requestId = QStringLiteral("converter-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
@@ -93,10 +90,11 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", scale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
         {"denoise", ui->spinBox_DenoiseLevel_image->value()}, {"settings", settings},
-        {"allocate_gpu", false}, {"timeout_ms", 120000}, {"retry_count", retries},
+        {"allocate_gpu", false}, {"timeout_ms", 120000},
+        {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}, {"scale_text", QString("%1").arg(scale)}},
+        {"check_alpha", !ReProcess_MissingAlphaChannel}},
         2147483647, {});
     const QJsonObject result = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !result.value("cleanup_confirmed").toBool()) {

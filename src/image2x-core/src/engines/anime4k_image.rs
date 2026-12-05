@@ -264,7 +264,58 @@ fn failure(diagnostic: String) -> ProcessResult {
 
 #[cfg(test)]
 mod tests {
-    use super::cuda_unavailable;
+    use super::{cuda_unavailable, plan, GpgpuModel, Gpu, ImageRequest, Settings};
+
+    #[test]
+    fn derives_the_anime4k_argument_list() {
+        let request = ImageRequest {
+            input_path: "/work/input.png".into(),
+            output_path: "/work/scaled.png".into(),
+            scale: 2,
+            denoise: 2,
+            settings: Settings {
+                fast_mode: true,
+                gpu_mode: true,
+                gpgpu_model: GpgpuModel::Opencl,
+                opencl_parallel_io: false,
+                opencl_command_queues: 2,
+                acnet: true,
+                hdn_mode: true,
+                preserve_alpha: true,
+                passes: 2,
+                push_color_count: 0,
+                push_color_strength: 0.0,
+                push_gradient_strength: 0.0,
+                pre_processing_filters: None,
+                post_processing_filters: None,
+                gpu: Some(Gpu {
+                    platform_id: 1,
+                    device_id: 2,
+                }),
+            },
+            timeout_ms: 120000,
+            retry_count: 0,
+        };
+        let stage = plan(&request).expect("valid Anime4K settings");
+        for pair in [
+            ["-z", "2"],
+            ["-f", "-q"],
+            ["-M", "opencl"],
+            ["-Q", "2"],
+            ["-L", "2"],
+            ["-w", "-H"],
+            ["-h", "1"],
+            ["-d", "2"],
+        ] {
+            assert!(stage.args.windows(2).any(|value| value == pair));
+        }
+        assert!(stage.args.contains(&"-A".to_owned()));
+        assert!(plan(&ImageRequest {
+            scale: 0,
+            ..request
+        })
+        .is_err());
+    }
 
     #[test]
     fn reports_only_the_upstream_cuda_unavailable_response() {

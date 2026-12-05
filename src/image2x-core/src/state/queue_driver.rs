@@ -57,7 +57,9 @@ pub enum DriverRequest {
         #[serde(default)]
         stop: bool,
     },
+    /// Stop resolution comes from the queue slot table; confirmation is optional.
     Watch {
+        #[serde(default)]
         confirmed: bool,
         running: i64,
     },

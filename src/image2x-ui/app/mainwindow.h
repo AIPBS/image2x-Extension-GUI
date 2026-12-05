@@ -226,20 +226,12 @@ public:
     void DenoiseLevelSpinboxSetting_Anime4k();
     //=================================
     int Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Converter放大图片线程
-    //Converter放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int Waifu2x_Converter_Video(int rowNum);
-    int Waifu2x_Converter_Video_BySegment(int rowNum);
-    int Waifu2x_Converter_Video_scale(QMap<QString,QString> Sub_Thread_info,int *Sub_video_ThreadNumRunning,bool *Frame_failed);
     QString Waifu2xConverter_ReadSettings();
     //===================================
     int SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//SRMD放大图片线程
     int SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine);
     //=================================
     int Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Caffe放大图片线程
-    //Caffe放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int Waifu2x_Caffe_Video(int rowNum);
-    int Waifu2x_Caffe_Video_BySegment(int rowNum);
-    int Waifu2x_Caffe_Video_scale(QMap<QString,QString> Sub_Thread_info,int *Sub_video_ThreadNumRunning,bool *Frame_failed);
     QString Waifu2x_Caffe_ReadSettings();
     bool isWaifu2xCaffeEnabled();
     void DeleteErrorLog_Waifu2xCaffe();
@@ -248,21 +240,16 @@ public:
     //============= RECONSTRUCTED v3.139.01 ENGINES =============
     // Real-ESRGAN-NCNN-Vulkan
     int RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
-    QMap<QString,int> Calculate_ScaleRatio_RealESRGAN_NCNNVulkan(int ScaleRatio);
     // Real-CUGAN-NCNN-Vulkan
     int RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
     int RealCUGAN_NCNN_Vulkan_GIF(int rowNum);
     int Video_RealNCNN(int rowNum);
-    QString RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
-    QMap<QString,int> Calculate_ScaleRatio_RealCUGAN_NCNNVulkan(int ScaleRatio);
     // IFRNet-NCNN-Vulkan
     std::optional<bool> IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath);
-    QString IFRNet_ReadConfig(bool isUhdInput,int NumOfFrames);
     //====================================
 
     void Wait_waifu2x_stop();//等待waifu2x主线程完全停止所有子线程的看门狗线程
     std::atomic_bool waifu2x_STOP{false};//负责通知waifu2x主线程及其子线程的停止信号
-    std::atomic_bool waifu2x_STOP_confirm{false};//返回给waifu2x停止看门狗的信号
 
     std::atomic_int ThreadNumRunning{0};//正在运行的waifu2x线程数量
 
@@ -348,21 +335,18 @@ public:
     //============================== 多显卡 ==========================================
     //waifu2x-ncnn-vulkan
     int GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU = 0;
-    QMap<QString,QString> Waifu2x_NCNN_Vulkan_MultiGPU();
     QMutex MultiGPU_QMutex_Waifu2xNCNNVulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan;
     void AddGPU_MultiGPU_Waifu2xNCNNVulkan(QString GPUID);
 
     //SRMD-ncnn-vulkan
     int GPU_ID_SrmdNcnnVulkan_MultiGPU = 0;
-    QMap<QString,QString> SrmdNcnnVulkan_MultiGPU();
     QMutex MultiGPU_QMutex_SrmdNcnnVulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_SrmdNcnnVulkan;
     void AddGPU_MultiGPU_SrmdNcnnVulkan(QString GPUID);
 
     //RealsrNcnnVulkan
     int GPU_ID_RealsrNcnnVulkan_MultiGPU = 0;
-    QMap<QString,QString> RealsrNcnnVulkan_MultiGPU();
     QMutex MultiGPU_QMutex_RealsrNcnnVulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_RealsrNcnnVulkan;
     void AddGPU_MultiGPU_RealsrNcnnVulkan(QString GPUID);
@@ -376,19 +360,16 @@ public:
 
     //RealESRGAN
     int GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = 0;
-    QMap<QString,QString> RealESRGAN_NCNN_Vulkan_MultiGPU();
     QMutex MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_RealESRGAN;
 
     //RealCUGAN
     int GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = 0;
-    QMap<QString,QString> RealCUGAN_NCNN_Vulkan_MultiGPU();
     QMutex MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_RealCUGAN;
 
     //Anime4k
     int GPU_ID_Anime4k_GetGPUInfo = 0;
-    QString Anime4k_GetGPUInfo();
     QMutex GetGPUInfo_QMutex_Anime4k;
 
     //Waifu2x-caffe
@@ -407,44 +388,11 @@ public:
     //================================= video ===============================
     bool video_RemoveFromCustResList(int RowNumber);
     std::optional<bool> video_DoubleScaleRatioPrep(int RowNumber);
-    int CalNumDigits(int input_num);
     bool isSuccessiveFailuresDetected_VFI=false;
     int Old_FrameInterpolation_Engine_Index=0;
-    QString FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrames);
-    std::optional<bool> FrameInterpolation(QString SourcePath,QString OutputPath);
     QMap<QString,int> video_get_Resolution(QString VideoFileFullPath);//获取视频的帧率
-    std::optional<QString> video_get_fps(QString videoPath);
-    int video_get_frameNumDigits(QString videoPath);//获取帧数量的位数
-    int video_get_frameNum(QString videoPath);//获取帧数量
-
-    //判断视频是否可变帧率
-    std::optional<bool> video_isVFR(QString videoPath);
-    //拆分视频
-    bool video_video2images(QString VideoPath,QString FrameFolderPath,QString AudioPath);
-    //组装视频
-    // Negative means assembly failed; callers must not trust an existing output.
-    int video_images2video(QString VideoPath,QString video_mp4_scaled_fullpath,QString ScaledFrameFolderPath,QString AudioPath,bool CustRes_isEnabled,int CustRes_height,int CustRes_width,bool isOverScaled);
     //读取输出视频的设定参数
     QString video_ReadSettings_OutputVid(QString AudioPath);
-    //获取视频比特率
-    std::optional<QString> video_get_bitrate(QString videoPath,bool isReturnFullCMD,bool isVidOnly);
-    std::optional<int> video_UseRes2CalculateBitrate(QString VideoFileFullPath);
-    //获取时长(秒)
-    int video_get_duration(QString videoPath);
-    int video_AdvanceSegment(const QString &path, int start, int duration, int clip);
-    QJsonObject video_NextSegment(const QString &path, int duration, int segmentDuration);
-    //转换为mp4
-    QString video_To_CFRMp4(QString VideoPath);
-    //提取音频
-    void video_get_audio(QString VideoPath,QString AudioPath);
-    //拆分视频(分段)
-    bool video_video2images_ProcessBySegment(QString VideoPath,QString FrameFolderPath,int StartTime,int SegmentDuration);
-    //组装视频(mp4片段到成片)
-    bool video_AssembleVideoClips(QString VideoClipsFolderPath,QString VideoClipsFolderName,QString video_mp4_scaled_fullpath,QString AudioPath);
-    //生成视频片段文件夹编号
-    QString video_getClipsFolderNo();
-
-    void DelVfiDir(QString VideoPath);
     //============================   custom res  ====================================
     //自定义分辨率列表
     ResolutionLookup CustRes_lookup(const QString &path);
@@ -614,19 +562,11 @@ public:
     //==================== 预读取引擎设定 ==================
     void PreLoad_Engines_Settings();
     //===
-    QString Waifu2x_NCNN_Vulkan_PreLoad_Settings();
-    //===
-    QString SrmdNcnnVulkan_PreLoad_Settings();
-    //===
-    QString Realsr_NCNN_Vulkan_PreLoad_Settings();
-    //===
     QString Waifu2xCaffe_PreLoad_Settings();
     QString Waifu2xCaffe_PreLoad_Settings_Str = "";
     //===
     QString Waifu2xConverter_PreLoad_Settings();
     QString Waifu2xConverter_PreLoad_Settings_Str = "";
-    //===
-    QString Anime4k_PreLoad_Settings();
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
     std::optional<bool> APNG_isAnimatedPNG(int rowNum);
@@ -1127,8 +1067,6 @@ signals:
     void Send_RealESRGAN_ncnn_vulkan_DetectGPU_finished();
 
     void Send_RealCUGAN_ncnn_vulkan_DetectGPU_finished();
-
-    void Send_IFRNet_DetectGPU_finished();
 
     void Send_CheckUpadte_NewUpdate(QString, QString);
 

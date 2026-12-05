@@ -588,7 +588,6 @@ void MainWindow::Wait_waifu2x_stop()
             {QStringLiteral("type"), QStringLiteral("queue_driver")},
             {QStringLiteral("id"), QStringLiteral("stop-watch")},
             {QStringLiteral("action"), QStringLiteral("watch")},
-            {QStringLiteral("confirmed"), waifu2x_STOP_confirm.load()},
             {QStringLiteral("running"), ThreadNumRunning.load()}
         }, 3000);
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
@@ -597,7 +596,6 @@ void MainWindow::Wait_waifu2x_stop()
             && data.value(QStringLiteral("stopped")).isBool()
             && data.value(QStringLiteral("stopped")).toBool())
         {
-            waifu2x_STOP_confirm = false;
             Waifu2xMain.waitForFinished();
             while(true)
             {

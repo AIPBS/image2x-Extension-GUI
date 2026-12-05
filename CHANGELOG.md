@@ -7,6 +7,8 @@
   binaries and build targets. Linux is the only supported platform.
 
 ### Changed
+- Dead members and empty compatibility handlers removed after the move into the
+  Rust core.
 - Move video planning for the Waifu2x/SRMD, RealSR and Real-ESRGAN upscalers,
   the interpolation paths and the IFRNet frame arguments into the Rust backend.
 - Drop the duplicate Waifu2x Converter and Caffe video pipelines, which the
@@ -89,6 +91,8 @@
 - Derive image options (effective retry count, scale labels, GPU selection normalisation and retry budgets) in the Rust core instead of the Qt builders.
 
 ### Fixed
+- Real-CUGAN video upscaling now runs when selected; the video selector
+  previously offered it while the planner refused it as unavailable.
 - Avoid repeating video preparation for interpolation segments.
 - Handle empty final video interpolation segments.
 - Fix packaged RIFE model selection, interpolation retry settings, and automatic UHD notices when processing fails.

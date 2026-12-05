@@ -21,6 +21,7 @@ pub(crate) mod queue;
 pub mod queue_progress;
 pub mod queue_slots;
 pub mod resolution_state;
+pub mod settings_document;
 pub mod settings_policy;
 pub(crate) mod settings_store;
 pub(crate) mod ui_progress;

@@ -350,8 +350,8 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "storage", data),
             Err(error) => Response::error(id, error.to_string()),
         },
-        Request::SettingsPolicy { id, request } => match settings_policy::load(request) {
-            Ok(data) => Response::ok(id, "settings_policy", data),
+        Request::SettingsDocument { id, request } => match settings_policy::load(request) {
+            Ok(data) => Response::ok(id, "settings_document", data),
             Err(error) => Response::error(id, error.to_string()),
         },
         Request::SettingsFinalize {

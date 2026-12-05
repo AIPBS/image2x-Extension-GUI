@@ -421,7 +421,7 @@ pub enum Request {
         #[serde(flatten)]
         operation: crate::state::settings_store::StorageRequest,
     },
-    SettingsPolicy {
+    SettingsDocument {
         id: String,
         #[serde(flatten)]
         request: crate::state::settings_policy::SettingsPolicy,
@@ -434,7 +434,7 @@ pub enum Request {
     SettingsSave {
         id: String,
         path: String,
-        values: crate::state::qt_ini::IniMap,
+        values: crate::state::settings_document::Values,
         #[serde(default)]
         migration_complete: Option<bool>,
         #[serde(default = "normal_settings_save")]
@@ -897,5 +897,48 @@ mod tests {
             Request::ProcessImage { engine, model, .. }
                 if engine == "waifu2x-ncnn-vulkan" && model == "waifu2x-upconv-anime"
         ));
+    }
+
+    #[test]
+    fn parses_settings_document_requests() {
+        let load: Request = serde_json::from_str(
+            r#"{
+                "type":"settings_document",
+                "id":"load-settings",
+                "path":"/tmp/settings.ini",
+                "legacy_path":"/tmp/legacy.ini",
+                "expected_version":"v1.6.1",
+                "beta":true
+            }"#,
+        )
+        .expect("settings document request should parse");
+        assert!(matches!(
+            load,
+            Request::SettingsDocument { id, .. } if id == "load-settings"
+        ));
+
+        let save: Request = serde_json::from_str(
+            r#"{
+                "type":"settings_save",
+                "id":"save-settings",
+                "path":"/tmp/settings.ini",
+                "values":{
+                    "/settings/TileSize":"128",
+                    "/settings/Available_GPUID_srmd":["0"],
+                    "/settings/CustFont":[0,1]
+                },
+                "migration_complete":true,
+                "intent":"normal"
+            }"#,
+        )
+        .expect("settings save request should parse");
+        let Request::SettingsSave { values, .. } = save else {
+            panic!("settings save request should be a save");
+        };
+        assert_eq!(values.len(), 3);
+        assert_eq!(
+            values["/settings/CustFont"],
+            crate::state::settings_document::Value::Variant(vec![0, 1])
+        );
     }
 }

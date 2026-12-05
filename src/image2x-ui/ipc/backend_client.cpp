@@ -1045,7 +1045,19 @@ void BackendClient::readSocket()
             QSet<QString> seen;
             bool validLayouts = data.value(QStringLiteral("layouts")).isObject()
                 && requiredValue.isArray() && !required.isEmpty()
-                && layouts.size() == required.size();
+                && layouts.size() >= required.size();
+            for (auto it = layouts.constBegin(); it != layouts.constEnd(); ++it)
+            {
+                const QJsonObject layout = it.value().toObject();
+                validLayouts = validLayouts && !it.key().isEmpty() && it.value().isObject()
+                    && layout.value(QStringLiteral("directory")).isString()
+                    && layout.value(QStringLiteral("executable")).isString()
+                    && layout.value(QStringLiteral("runtime_directory")).isString()
+                    && layout.value(QStringLiteral("model_directory")).isString()
+                    && layout.value(QStringLiteral("available")).isBool()
+                    && layout.value(QStringLiteral("missing")).isArray()
+                    && layout.value(QStringLiteral("install_instruction")).isString();
+            }
             for (const QJsonValue &entry : required)
             {
                 const QString engine = entry.toString();

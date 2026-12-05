@@ -363,6 +363,7 @@ void MainWindow::refreshComponentDownloadButtons()
     const bool downloadRunning = componentDownloadRunning;
     ui->pushButton_InstallLinuxRuntime->setVisible(inventory.value(QStringLiteral("missing_distributable")).toBool());
     ui->pushButton_InstallLinuxRuntime->setEnabled(!downloadRunning && !inventory.isEmpty());
+    ui->pushButton_InstallCaffe->setEnabled(!downloadRunning && !inventory.isEmpty());
     ui->pushButton_DownloadProprietaryModels->setVisible(
         inventory.value(QStringLiteral("missing_proprietary")).toBool());
     ui->pushButton_DownloadProprietaryModels->setEnabled(!downloadRunning && !inventory.isEmpty());
@@ -491,11 +492,15 @@ void MainWindow::startComponentPhase(bool proprietary)
     const RuntimeDependencies dependencies(Current_Path, backendClient);
     if (componentDownloadStatus != nullptr)
     {
-        componentDownloadStatus->setText(proprietary
+        componentDownloadStatus->setText(componentDownloadMode == ComponentDownloadMode::Caffe
+            ? tr("Installing optional Caffe runtime...")
+            : proprietary
             ? tr("Downloading proprietary W2xEX models...")
             : tr("Downloading distributable engines and public models..."));
     }
-    const QString mode = componentDownloadMode == ComponentDownloadMode::NonFree
+    const QString mode = componentDownloadMode == ComponentDownloadMode::Caffe
+        ? QStringLiteral("caffe")
+        : componentDownloadMode == ComponentDownloadMode::NonFree
         ? QStringLiteral("non-free")
         : componentDownloadMode == ComponentDownloadMode::DistributableAndNonFree
             ? QStringLiteral("all") : QStringLiteral("distributable");
@@ -548,6 +553,8 @@ void MainWindow::startComponentPhase(bool proprietary)
             componentDownloadStatus->setText(tr("Downloading proprietary W2xEX models..."));
         else if (componentDownloadStatus != nullptr && phase == QStringLiteral("distributable"))
             componentDownloadStatus->setText(tr("Downloading distributable engines and public models..."));
+        else if (componentDownloadStatus != nullptr && phase == QStringLiteral("caffe"))
+            componentDownloadStatus->setText(tr("Installing optional Caffe runtime..."));
         const int total = status.value(QStringLiteral("total")).toInt();
         if (componentDownloadProgress != nullptr && total > 0) {
             componentDownloadProgress->setRange(0, total);
@@ -558,6 +565,19 @@ void MainWindow::startComponentPhase(bool proprietary)
         if (status.value(QStringLiteral("finished")).toBool())
         {
             poller->deleteLater();
+            if (componentDownloadMode == ComponentDownloadMode::Caffe) {
+                const QString outcome = status.value("caffe_outcome").toString();
+                const QString detail = status.value("caffe_detail").toString();
+                if (status.value("success").toBool() && (outcome == "installed" || outcome == "skipped")) {
+                    QMessageBox::information(this, tr("Optional Caffe runtime"), detail);
+                    finishComponentDownload(true, detail);
+                } else {
+                    const QString error = status.value("error").toString();
+                    finishComponentDownload(false, !detail.isEmpty() ? detail
+                        : !error.isEmpty() ? error : tr("The Caffe installation outcome could not be confirmed."));
+                }
+                return;
+            }
             finishComponentDownload(status.value(QStringLiteral("success")).toBool(),
                                     status.value(QStringLiteral("error")).toString());
         }
@@ -586,12 +606,9 @@ void MainWindow::finishComponentDownload(bool success, const QString &message)
     {
         QMessageBox::warning(this, tr("Component download failed"), message);
     }
-    else
-    {
-        backendClient->requestRuntimeSnapshot(Current_Path);
-        backendClient->validateRuntime();
-        backendClient->listModels();
-    }
+    backendClient->requestRuntimeSnapshot(Current_Path);
+    backendClient->validateRuntime();
+    backendClient->listModels();
     refreshComponentDownloadButtons();
     if (componentDownloadDialog != nullptr)
     {
@@ -602,6 +619,31 @@ void MainWindow::finishComponentDownload(bool success, const QString &message)
 void MainWindow::on_pushButton_InstallLinuxRuntime_clicked()
 {
     showComponentProgressDialog(ComponentDownloadMode::Distributable);
+}
+
+void MainWindow::on_pushButton_InstallCaffe_clicked()
+{
+    showComponentProgressDialog(ComponentDownloadMode::Caffe);
+}
+
+void MainWindow::on_pushButton_RefreshRuntimes_clicked()
+{
+    if (!backendClient || !backendClient->isConnected()) {
+        emit Send_TextBrowser_NewMessage(tr("Unable to refresh engine availability: backend unavailable."));
+        return;
+    }
+    runtimeRefreshRequestId = QStringLiteral("runtime-refresh-%1")
+        .arg(QRandomGenerator::global()->generate64());
+    backendClient->requestRuntimeSnapshot(Current_Path);
+    backendClient->sendRequest({{QStringLiteral("type"), QStringLiteral("validate_runtime")},
+                                {QStringLiteral("id"), runtimeRefreshRequestId}});
+    backendClient->listModels();
+    emit Send_TextBrowser_NewMessage(tr("Refreshing engine availability. Wait for discovery to finish before starting processing."));
+}
+
+void MainWindow::on_pushButton_SrmdCudaSetup_clicked()
+{
+    QMessageBox::information(this, tr("SRMD-CUDA setup"), SrmdCudaRuntimeGuidance());
 }
 
 void MainWindow::on_pushButton_DownloadProprietaryModels_clicked()
@@ -757,11 +799,17 @@ int MainWindow::Waifu2x_Compatibility_Test()
     const QJsonObject utilityResults = finalResults.value(QStringLiteral("utilities")).toObject();
     const QJsonObject proprietarySnapshot = finalResults.value(QStringLiteral("proprietary")).toObject();
     const QJsonObject unsupportedSnapshot = finalResults.value(QStringLiteral("unsupported")).toObject();
+#ifdef PLATFORM_LINUX
+    const QJsonObject classicSnapshot = finalResults.value(QStringLiteral("classic")).toObject();
+#endif
     const QMap<QString, bool *> unsupportedTargets = {
         {"waifu_fp16", &isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P},
         {"waifu_old", &isCompatible_Waifu2x_NCNN_Vulkan_OLD},
-        {"srmd_cuda", &isCompatible_SRMD_CUDA}, {"converter", &isCompatible_Waifu2x_Converter},
+        {"srmd_cuda", &isCompatible_SRMD_CUDA},
+#ifndef PLATFORM_LINUX
+        {"converter", &isCompatible_Waifu2x_Converter},
         {"anime_cpu", &isCompatible_Anime4k_CPU}, {"anime_gpu", &isCompatible_Anime4k_GPU},
+#endif
         {"caffe_cpu", &isCompatible_Waifu2x_Caffe_CPU}, {"caffe_gpu", &isCompatible_Waifu2x_Caffe_GPU},
         {"caffe_cudnn", &isCompatible_Waifu2x_Caffe_cuDNN}, {"rtx", &isCompatible_RTXSuperRes},
         {"maxine", &isCompatible_NvidiaMaxine}
@@ -770,6 +818,15 @@ int MainWindow::Waifu2x_Compatibility_Test()
         && finalResults.value(QStringLiteral("utilities")).isObject()
         && finalResults.value(QStringLiteral("proprietary")).isObject()
         && finalResults.value(QStringLiteral("unsupported")).isObject();
+#ifdef PLATFORM_LINUX
+    valid = valid && finalResults.value(QStringLiteral("classic")).isObject();
+    for (const QString &engine : {QStringLiteral("anime4k"), QStringLiteral("waifu2x-converter")}) {
+        const QJsonObject item = classicSnapshot.value(engine).toObject();
+        const QStringList states{QStringLiteral("pass"), QStringLiteral("fail"), QStringLiteral("not_tested")};
+        valid = valid && states.contains(item.value("cpu_state").toString())
+            && states.contains(item.value("gpu_state").toString());
+    }
+#endif
     if (autoWaifu) {
         const QJsonValue engine = autoWaifuSelection.value(QStringLiteral("image_engine"));
         const QJsonValue version = autoWaifuSelection.value(QStringLiteral("waifu_version"));
@@ -791,6 +848,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
         const QJsonObject item = value.toObject();
         valid = valid && value.isObject() && item.value(QStringLiteral("passed")).isBool()
             && item.value(QStringLiteral("name")).isString() && item.value(QStringLiteral("advice_code")).isString();
+        if (it.key() == "srmd_cuda" || it.key().startsWith("caffe_"))
+            valid = valid && item.value(QStringLiteral("tested")).isBool();
     }
     QMap<QString, QJsonObject> proprietaryResults;
     for (auto it = proprietarySnapshot.constBegin(); it != proprietarySnapshot.constEnd(); ++it) {
@@ -810,6 +869,18 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }, Qt::QueuedConnection);
         return 1;
     }
+#ifdef PLATFORM_LINUX
+    const QJsonObject anime = classicSnapshot.value("anime4k").toObject();
+    const QString animeCpu = anime.value("cpu_state").toString();
+    const QString animeGpu = anime.value("gpu_state").toString();
+    if (animeCpu != "not_tested") isCompatible_Anime4k_CPU = animeCpu == "pass";
+    if (animeGpu != "not_tested") isCompatible_Anime4k_GPU = animeGpu == "pass";
+    const QJsonObject converter = classicSnapshot.value("waifu2x-converter").toObject();
+    const QString converterCpu = converter.value("cpu_state").toString();
+    const QString converterGpu = converter.value("gpu_state").toString();
+    if (converterCpu == "pass" || converterGpu == "pass") isCompatible_Waifu2x_Converter = true;
+    else if (converterCpu == "fail" && converterGpu == "fail") isCompatible_Waifu2x_Converter = false;
+#endif
     compatibilityResultRows = resultRows;
     compatibilityShowGpuSupport = showGpuSupport;
     compatibilityAutoWaifuSelection = autoWaifu ? autoWaifuSelection : QJsonObject();
@@ -835,10 +906,16 @@ int MainWindow::Waifu2x_Compatibility_Test()
     }, Qt::QueuedConnection);
     for (auto it = unsupportedTargets.cbegin(); it != unsupportedTargets.cend(); ++it) {
         const QJsonObject option = unsupportedSnapshot.value(it.key()).toObject();
+        if (option.value(QStringLiteral("tested")).isBool() && !option.value(QStringLiteral("tested")).toBool()) {
+            emit Send_TextBrowser_NewMessage(tr("Compatible with %1: Not tested. %2").arg(
+                option.value(QStringLiteral("name")).toString(), option.value(QStringLiteral("advice")).toString()));
+            continue;
+        }
         *it.value() = option.value(QStringLiteral("passed")).toBool();
-        emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(
-            option.value(QStringLiteral("name")).toString(),
-            compatibilityAdvice(QJsonObject{{QStringLiteral("code"), option.value(QStringLiteral("advice_code"))}})));
+        const QString name = option.value(QStringLiteral("name")).toString();
+        if (*it.value()) emit Send_TextBrowser_NewMessage(tr("Compatible with %1: Yes.").arg(name));
+        else emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(
+            name, option.value(QStringLiteral("advice")).toString()));
     }
 
     for (const QString &line : summaryLines) emit Send_TextBrowser_NewMessage(line);
@@ -905,8 +982,10 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
             return;
         }
         gpuCheckbox->setChecked(gpuResult);
+        const QJsonValue enabled = compatibilityPairPolicy.value(pairKeys.value(gpuCheckbox));
+        if (enabled.isNull() || enabled.isUndefined()) return;
         cpuCheckbox->setChecked(cpuResult);
-        cpuCheckbox->setEnabled(compatibilityPairPolicy.value(pairKeys.value(gpuCheckbox)).toBool());
+        cpuCheckbox->setEnabled(enabled.toBool());
     };
     updateGpuCpuCheckboxes(ui->checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW,
                             isCompatible_Waifu2x_NCNN_Vulkan_NEW,

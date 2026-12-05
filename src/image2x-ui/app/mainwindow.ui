@@ -11557,6 +11557,26 @@ https://github.com/MrZihan/Super-resolution-SR-CUDA</string>
             </property>
            </widget>
           </item>
+          <item row="5" column="0">
+           <widget class="QPushButton" name="pushButton_InstallCaffe">
+            <property name="toolTip">
+             <string>Install the prebuilt Flatpak runtime when available, or build it on Linux using installed CUDA, cuDNN and build dependencies.</string>
+            </property>
+            <property name="text"><string>Install optional Caffe runtime</string></property>
+           </widget>
+          </item>
+          <item row="6" column="0">
+           <widget class="QPushButton" name="pushButton_RefreshRuntimes">
+            <property name="toolTip"><string>Refresh engine availability after placing runtime files.</string></property>
+            <property name="text"><string>Refresh engine availability</string></property>
+           </widget>
+          </item>
+          <item row="7" column="0">
+           <widget class="QPushButton" name="pushButton_SrmdCudaSetup">
+            <property name="toolTip"><string>Show where to place your own SRMD-CUDA executable and models.</string></property>
+            <property name="text"><string>SRMD-CUDA setup</string></property>
+           </widget>
+          </item>
          </layout>
         </widget>
       </widget>

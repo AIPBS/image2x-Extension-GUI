@@ -107,6 +107,7 @@ public:
         Distributable,
         DistributableAndNonFree,
         NonFree,
+        Caffe,
     };
     //=======================
     QString VERSION = "v1.6.1";
@@ -126,6 +127,7 @@ public:
     bool componentDownloadStartupDialog = false;
     bool componentDownloadSucceeded = false;
     bool firstRunWaitingForRuntime = false;
+    QString runtimeRefreshRequestId;
     QGroupBox *proprietaryCompatibilityGroup = nullptr;
     QGridLayout *proprietaryCompatibilityLayout = nullptr;
     QLabel *proprietaryCompatibilityStatus = nullptr;
@@ -222,6 +224,8 @@ public:
     QString OutPutFolder_main="";//总输出文件夹
     int Waifu2xMainThread();//waifu2x总线程,负责读取文件列表,调度waifu2x放大线程
     bool ValidateRuntimeDependencies(bool validateVideo);
+    QString SrmdCudaRuntimeGuidance() const;
+    QString EngineRuntimeGuidance(const QString &engine) const;
 #ifdef PLATFORM_LINUX
     void LogEngineProgress(const QString &engineName, QProcess *process,
                            const QString &outputPath, QElapsedTimer *timer);
@@ -284,6 +288,9 @@ public:
     QString Waifu2xConverter_ReadSettings();
     //===================================
     int SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//SRMD放大图片线程
+#ifdef PLATFORM_LINUX
+    int SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine);
+#endif
     //SRMD放大GIF线程:1.主线程,拆分,调度放大子线程,组装&压缩;2.放大子线程,负责放大所有帧以及调整大小
     int SRMD_NCNN_Vulkan_GIF(int rowNum);
     //SRMD放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
@@ -970,6 +977,9 @@ private slots:
     void on_pushButton_compatibilityTest_clicked();
 
     void on_pushButton_InstallLinuxRuntime_clicked();
+    void on_pushButton_InstallCaffe_clicked();
+    void on_pushButton_RefreshRuntimes_clicked();
+    void on_pushButton_SrmdCudaSetup_clicked();
 
     void on_pushButton_DownloadProprietaryModels_clicked();
 

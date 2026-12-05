@@ -113,6 +113,7 @@ SOURCES += \
 
 HEADERS += \
     app/mainwindow.h \
+    app/caffe_settings.h \
     ipc/backend_client.h \
     ipc/cancellable_request.h \
     ipc/gpu_detection_request.h \

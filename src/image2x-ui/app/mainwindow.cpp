@@ -190,6 +190,16 @@ MainWindow::MainWindow(QWidget *parent)
         if (data.value(QStringLiteral("popup")).toBool()) FinishedProcessing_DN();
     });
     connect(backendClient, &BackendClient::eventReceived, this, [this](const QJsonObject &event) {
+        if (!runtimeRefreshRequestId.isEmpty()
+            && event.value(QStringLiteral("id")).toString() == runtimeRefreshRequestId) {
+            runtimeRefreshRequestId.clear();
+            const bool refreshed = event.value(QStringLiteral("ok")).toBool()
+                && event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime")
+                && event.value(QStringLiteral("data")).toObject().value(QStringLiteral("runtimes")).isArray()
+                && backendClient->hasRuntimeRecords();
+            emit Send_TextBrowser_NewMessage(refreshed
+                ? tr("Engine availability refreshed.") : tr("Unable to refresh engine availability."));
+        }
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime"))
         {
             qInfo().noquote() << "[core] runtime discovery completed";
@@ -204,6 +214,9 @@ MainWindow::MainWindow(QWidget *parent)
     InitializeProprietaryCompatibilityModels();
 #ifndef PLATFORM_LINUX
     ui->pushButton_InstallLinuxRuntime->setVisible(false);
+    ui->pushButton_InstallCaffe->setVisible(false);
+    ui->pushButton_RefreshRuntimes->setVisible(false);
+    ui->pushButton_SrmdCudaSetup->setVisible(false);
     ui->pushButton_DownloadProprietaryModels->setVisible(false);
 #endif
     backendClient->start(QDir(QCoreApplication::applicationDirPath())
@@ -1668,7 +1681,9 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     //========
 #ifdef PLATFORM_LINUX
     ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
-    if (ui->comboBox_Engine_Image->currentIndex() == 2) {
+    if (ui->comboBox_Engine_Image->currentIndex() == 2
+        || ui->comboBox_Engine_Image->currentIndex() == 4
+        || ui->comboBox_Engine_Image->currentIndex() == 6) {
         const QString requestId = QStringLiteral("srmd-retry-%1")
             .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
         const QJsonObject result = backendClient->runRequestBlocking({
@@ -1735,7 +1750,7 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
         emit Send_TextBrowser_NewMessage(tr("Force retry."));
         return;
     }
-    if (ui->comboBox_Engine_Image->currentIndex() == 3) {
+    if (ui->comboBox_Engine_Image->currentIndex() == 1 || ui->comboBox_Engine_Image->currentIndex() == 3) {
         backendClient->forceRetryAnime4k();
         ui->pushButton_ForceRetry->setEnabled(1);
         emit Send_TextBrowser_NewMessage(tr("Force retry."));
@@ -2053,6 +2068,33 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int i
 #endif
 }
 
+QString MainWindow::SrmdCudaRuntimeGuidance() const
+{
+    const QString directory = backendClient
+        ? backendClient->runtimeDirectory(QStringLiteral("srmd-cuda")) : QString();
+    if (directory.isEmpty())
+        return tr("SRMD-CUDA runtime discovery is unavailable. Refresh engine availability and try again.");
+    const QDir root(directory);
+    return tr("Place your independently obtained Linux executable at:\n%1\n\n"
+              "Place the model files in:\n%2\n\n"
+              "Use sr_x2.acc, sr_x3.acc or sr_x4.acc for denoising, and "
+              "srnf_x2.acc, srnf_x3.acc or srnf_x4.acc when denoising is disabled, "
+              "as needed for the selected scale. Make the executable executable. "
+              "Compatible CUDA, cuDNN and any shared libraries used by your executable are required. "
+              "Then select Refresh engine availability and choose [BETA] srmd-cuda.")
+        .arg(root.filePath(QStringLiteral("sr-cuda")), root.filePath(QStringLiteral("model")));
+}
+
+QString MainWindow::EngineRuntimeGuidance(const QString &engine) const
+{
+    if (engine == "srmd-cuda") return SrmdCudaRuntimeGuidance();
+    if (engine == "waifu2x-caffe")
+        return tr("Use Install optional Caffe runtime on the Compatibility tab. Compatible CUDA and cuDNN libraries are required; a source build also needs the Caffe build dependencies.");
+    if (engine == "anime4k" || engine == "waifu2x-converter")
+        return tr("Use Install or update distributable components on the Compatibility tab.");
+    return {};
+}
+
 bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
 #ifdef PLATFORM_LINUX
@@ -2100,10 +2142,14 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         if ((hasGif && !backendClient->hasCapability(QStringLiteral("process_gif")))
             || (hasApng && !backendClient->hasCapability(QStringLiteral("process_apng")))
             || !backendClient->runtimeAvailable(engine)
-            || (engine != "realcugan-ncnn-vulkan"
+            || (engine != "realcugan-ncnn-vulkan" && engine != "waifu2x-converter" && engine != "anime4k" && engine != "waifu2x-caffe" && engine != "srmd-cuda"
                 && (!backendClient->hasModelRecords() || !backendClient->modelAvailable(model))))
         {
-            const QString message = tr("The Rust animation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
+            QString message = tr("The Rust animation backend, selected runtime or model is unavailable: %1 / %2").arg(engine, model);
+            if (!backendClient->runtimeAvailable(engine)) {
+                const QString guidance = EngineRuntimeGuidance(engine);
+                if (!guidance.isEmpty()) message += "\n\n" + guidance;
+            }
             emit Send_TextBrowser_NewMessage(message);
             QMessageBox::warning(this, tr("Linux runtime missing"), message);
             return false;
@@ -2148,15 +2194,31 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
                     ? QStringLiteral("waifu2x-upconv-anime")
                     : QStringLiteral("waifu2x-upconv-photo");
             break;
+        case 1:
+            engine = QStringLiteral("waifu2x-converter");
+            model = QStringLiteral("models_rgb");
+            break;
+        case 2:
+            engine = QStringLiteral("anime4k");
+            model = QStringLiteral("anime4k");
+            break;
         case 3:
             engine = QStringLiteral("srmd-ncnn-vulkan");
             model = QStringLiteral("srmd");
             break;
-        case 5:
+         case 4:
+             engine = QStringLiteral("waifu2x-caffe");
+             model = QStringLiteral("caffe");
+             break;
+         case 5:
             engine = QStringLiteral("realsr-ncnn-vulkan");
             model = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
                 ? QStringLiteral("realsr-df2k-jpeg") : QStringLiteral("realsr-df2k");
-            break;
+             break;
+         case 6:
+             engine = QStringLiteral("srmd-cuda");
+             model = QStringLiteral("srmd-cuda");
+             break;
         case 7:
             engine = QStringLiteral("realesrgan-ncnn-vulkan");
             model = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0
@@ -2179,15 +2241,19 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
             QMessageBox::warning(this, tr("Unsupported Linux workload"), message);
             return false;
         }
-        const QString capability = selected == 0 || selected == 3
+        const QString capability = selected == 0 || selected == 1 || selected == 2 || selected == 3 || selected == 4 || selected == 6
             ? QStringLiteral("video_upscale") : QStringLiteral("process_video_real");
         if (!backendClient->hasCapability(capability)
             || !backendClient->runtimeAvailable(engine)
-            || (selected != 8 && (!backendClient->hasModelRecords()
+            || (selected != 8 && selected != 1 && selected != 2 && selected != 4 && selected != 6 && (!backendClient->hasModelRecords()
                                   || !backendClient->modelAvailable(model))))
         {
-            const QString message = tr("The Rust video backend, selected runtime or model is unavailable: %1 / %2")
+            QString message = tr("The Rust video backend, selected runtime or model is unavailable: %1 / %2")
                 .arg(engine, model);
+            if (!backendClient->runtimeAvailable(engine)) {
+                const QString guidance = EngineRuntimeGuidance(engine);
+                if (!guidance.isEmpty()) message += "\n\n" + guidance;
+            }
             emit Send_TextBrowser_NewMessage(message);
             QMessageBox::warning(this, tr("Linux runtime missing"), message);
             return false;
@@ -2216,6 +2282,19 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         return true;
 
     const int imageEngine = ui->comboBox_Engine_Image->currentIndex();
+    if (imageEngine == 1 || imageEngine == 3) {
+        const QString engine = imageEngine == 1
+            ? QStringLiteral("waifu2x-converter") : QStringLiteral("anime4k");
+        if (backendClient->hasCapability(QStringLiteral("anime4k_still"))
+            && backendClient->runtimeAvailable(engine))
+            return true;
+        QString message = tr("The selected Linux image runtime or backend is unavailable: %1").arg(engine);
+        if (!backendClient->runtimeAvailable(engine))
+            message += "\n\n" + EngineRuntimeGuidance(engine);
+        emit Send_TextBrowser_NewMessage(message);
+        QMessageBox::warning(this, tr("Linux runtime missing"), message);
+        return false;
+    }
     RuntimeEngine runtimeEngine = RuntimeEngine::Waifu2xNcnnVulkan;
     QString engineName;
     QString backendEngineName;
@@ -2246,6 +2325,10 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
             modelRecordName = QStringLiteral("srmd");
             engineName = QStringLiteral("srmd-ncnn-vulkan");
             break;
+        case 4:
+            backendEngineName = QStringLiteral("waifu2x-caffe");
+            engineName = backendEngineName;
+            break;
         case 5:
             runtimeEngine = RuntimeEngine::RealSrNcnnVulkan;
             backendEngineName = QStringLiteral("realsr-ncnn-vulkan");
@@ -2253,6 +2336,10 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
                 ? QStringLiteral("realsr-df2k-jpeg")
                 : QStringLiteral("realsr-df2k");
             engineName = QStringLiteral("realsr-ncnn-vulkan");
+            break;
+        case 6:
+            backendEngineName = QStringLiteral("srmd-cuda");
+            engineName = backendEngineName;
             break;
         case 7:
             {
@@ -2301,14 +2388,15 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
     }
 
     QString message;
-    if (!backendClient->hasModelRecords())
+    const bool localEngine = imageEngine == 4 || imageEngine == 6;
+    if (!localEngine && !backendClient->hasModelRecords())
     {
         message = tr("Rust model discovery is not ready. Wait for discovery to finish and try again.");
     }
     else if (!backendClient->runtimeAvailable(backendEngineName))
     {
         const QStringList missing = backendClient->runtimeMissing(backendEngineName);
-        if (runtimeEngine == RuntimeEngine::Waifu2xNcnnVulkan)
+        if (backendEngineName == QStringLiteral("waifu2x-ncnn-vulkan"))
         {
             const RuntimeDependencies dependencies(Current_Path, backendClient);
             message = tr(
@@ -2320,9 +2408,11 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         {
             message = tr("The Linux %1 runtime is missing:\n%2")
                 .arg(engineName, missing.join(QStringLiteral("\n")));
+            const QString guidance = EngineRuntimeGuidance(backendEngineName);
+            if (!guidance.isEmpty()) message += "\n\n" + guidance;
         }
     }
-    else if (!backendClient->modelAvailable(modelRecordName))
+    else if (!localEngine && !backendClient->modelAvailable(modelRecordName))
     {
         message = tr("The selected Linux model is unavailable: %1").arg(modelRecordName);
     }

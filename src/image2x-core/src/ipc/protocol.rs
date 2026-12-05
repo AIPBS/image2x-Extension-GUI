@@ -122,6 +122,7 @@ pub const CAPABILITIES: &[&str] = &[
     "runtime_preflight",
     "runtime_guidance",
     "image_force_retry",
+    "widget_policy",
     "device_control",
     "anime4k_devices",
     "gif_plan",
@@ -417,6 +418,9 @@ pub enum Request {
     ImageForceRetry {
         id: String,
         engine_index: i64,
+    },
+    WidgetPolicy {
+        id: String,
     },
     CurrentProgress {
         id: String,
@@ -1136,6 +1140,14 @@ mod tests {
             Request::EngineIdentity { workload, index, engine, .. }
                 if workload == "video" && index == Some(2) && engine.is_none()
         ));
+    }
+
+    #[test]
+    fn parses_widget_policy_request() {
+        let request: Request =
+            serde_json::from_str(r#"{"type":"widget_policy","id":"widget-policy"}"#)
+                .expect("widget policy request should parse");
+        assert!(matches!(request, Request::WidgetPolicy { id } if id == "widget-policy"));
     }
 
     #[test]

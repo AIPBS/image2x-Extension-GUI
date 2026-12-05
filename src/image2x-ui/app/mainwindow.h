@@ -85,6 +85,7 @@ class QDialog;
 class QLabel;
 class QProgressBar;
 class QGridLayout;
+class QSpinBox;
 
 struct ResolutionLookup {
     enum class Status { Found, Absent, Error };
@@ -380,6 +381,17 @@ public:
     QVariantMap loadedSettings;
     //================================ Other =======================================
     bool isCustomVideoSettingsClicked=true;
+    //============= engine widget policy (fetched once, applied as data) ==========
+    QJsonObject widgetPolicyTable;
+    bool LoadWidgetPolicy();
+    bool AnyEngineSelected(int index) const;
+    QString DenoiseTooltip(const QString &code, int minimum, int maximum) const;
+    void ApplyDenoiseWidgetPolicy(const QString &workload, QSpinBox *spinBox, QLabel *levelLabel,
+                                  int engineIndex, bool resetValues, bool conditionalOnly);
+    void ApplyAnime4kDenoiseWidgetPolicy();
+    void ApplyStyleWidgetPolicy();
+    void ApplyRealCuganDenoiseWidgetPolicy();
+    void ApplyWidgetPolicy(bool resetValues);
 
     void pushButton_Start_setEnabled_self(bool isEnabled);
     void pushButton_Stop_setEnabled_self(bool isEnabled);

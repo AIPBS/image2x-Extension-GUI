@@ -3297,6 +3297,14 @@ Or do not have sufficient permissions to write files to the output path, you mig
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Range:%1(No noise reduction)~%2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Range:%1~%2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <location filename="mainwindow.cpp" line="556"/>
         <location filename="mainwindow.cpp" line="557"/>
         <location filename="mainwindow.cpp" line="589"/>

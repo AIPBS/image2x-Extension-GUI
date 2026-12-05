@@ -210,6 +210,9 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
+        Request::WidgetPolicy { id } => {
+            Response::ok(id, "widget_policy", engines::widget_policy::table())
+        }
         Request::DownloadFile {
             id,
             url,

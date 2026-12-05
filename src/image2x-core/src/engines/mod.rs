@@ -11,3 +11,4 @@ pub(crate) mod force_retry;
 pub(crate) mod frame;
 pub(crate) mod selection;
 pub(crate) mod still;
+pub(crate) mod widget_policy;

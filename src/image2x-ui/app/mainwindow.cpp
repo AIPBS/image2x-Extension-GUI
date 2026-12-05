@@ -25,6 +25,7 @@
 #include "runtime_dependencies.h"
 
 #include <QDebug>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QScrollArea>
@@ -144,6 +145,9 @@ MainWindow::MainWindow(QWidget *parent)
             emit Send_TextBrowser_NewMessage(message);
     });
     connect(backendClient, &BackendClient::ready, this, [this] {
+        // The widget policy is one cached table; no control reaction waits on it.
+        LoadWidgetPolicy();
+        ApplyWidgetPolicy(false);
         backendClient->requestRuntimeSnapshot(Current_Path);
         backendClient->listModels();
         backendClient->validateRuntime();
@@ -216,25 +220,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->pushButton_TileSize_Minus_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Minus_TileSize_RealESRGAN_clicked);
     connect(ui->checkBox_TTA_RealESRGAN, &QCheckBox::clicked, this, &MainWindow::on_checkBox_TTA_RealESRGAN_clicked);
     connect(ui->checkBox_TTA_RealESRGAN, &QCheckBox::stateChanged, this, &MainWindow::on_checkBox_TTA_RealESRGAN_stateChanged);
-    const auto updateRealCUGANDenoiseOptions = [this](int variant) {
-        for (int index = 0; index < ui->comboBox_Denoise_RealCUGAN->count(); ++index)
-        {
-            const bool enabled = variant == 0
-                || (variant == 1 && (index == 0 || index == 3))
-                || (variant == 2 && index == 0);
-            ui->comboBox_Denoise_RealCUGAN->setItemData(index, enabled, Qt::UserRole - 1);
-        }
-        const int currentIndex = ui->comboBox_Denoise_RealCUGAN->currentIndex();
-        if ((variant == 1 && (currentIndex == 1 || currentIndex == 2))
-            || (variant == 2 && currentIndex != 0))
-        {
-            ui->comboBox_Denoise_RealCUGAN->setCurrentIndex(0);
-        }
-    };
     connect(ui->comboBox_ModelVariant_RealCUGAN,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, updateRealCUGANDenoiseOptions);
-    updateRealCUGANDenoiseOptions(ui->comboBox_ModelVariant_RealCUGAN->currentIndex());
+            this, [this](int) { ApplyRealCuganDenoiseWidgetPolicy(); });
     qRegisterMetaTypeStreamOperators<QList_QMap_QStrQStr >("QList_QMap_QStrQStr");
     QThreadPool::globalInstance()->setMaxThreadCount(60);//解除全局线程池的最大线程数量限制
     //==============
@@ -586,8 +574,7 @@ void MainWindow::Wait_waifu2x_stop()
         const QJsonObject response = backendClient->runRequestBlocking({
             {QStringLiteral("type"), QStringLiteral("queue_driver")},
             {QStringLiteral("id"), QStringLiteral("stop-watch")},
-            {QStringLiteral("action"), QStringLiteral("watch")},
-            {QStringLiteral("running"), ThreadNumRunning.load()}
+            {QStringLiteral("action"), QStringLiteral("watch")}
         }, 3000);
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
         if (response.value(QStringLiteral("ok")).toBool()
@@ -730,200 +717,161 @@ void MainWindow::on_pushButton_ReadMe_clicked()
 
 void MainWindow::on_comboBox_Engine_Image_currentIndexChanged(int)
 {
-    switch(ui->comboBox_Engine_Image->currentIndex())
-    {
-        case 0:
-            {
-                ui->spinBox_DenoiseLevel_image->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_image->setValue(2);
-                ui->spinBox_DenoiseLevel_image->setEnabled(1);
-                ui->spinBox_DenoiseLevel_image->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_ImageDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 1:
-            {
-                ui->spinBox_DenoiseLevel_image->setRange(0,3);
-                ui->spinBox_DenoiseLevel_image->setValue(2);
-                ui->spinBox_DenoiseLevel_image->setEnabled(1);
-                ui->spinBox_DenoiseLevel_image->setToolTip(tr("Range:0(No noise reduction)~3"));
-                ui->label_ImageDenoiseLevel->setToolTip(tr("Range:0(No noise reduction)~3"));
-                break;
-            }
-        case 2:
-        case 6:
-            {
-                ui->spinBox_DenoiseLevel_image->setRange(-1,10);
-                ui->spinBox_DenoiseLevel_image->setValue(4);
-                ui->spinBox_DenoiseLevel_image->setEnabled(1);
-                ui->spinBox_DenoiseLevel_image->setToolTip(tr("Range:-1(No noise reduction)~10"));
-                ui->label_ImageDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~10"));
-                break;
-            }
-        case 3:
-            {
-                DenoiseLevelSpinboxSetting_Anime4k();
-                break;
-            }
-        case 4:
-            {
-                ui->spinBox_DenoiseLevel_image->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_image->setValue(2);
-                ui->spinBox_DenoiseLevel_image->setEnabled(1);
-                ui->spinBox_DenoiseLevel_image->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_ImageDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 5:
-            {
-                ui->spinBox_DenoiseLevel_image->setRange(0,1);
-                ui->spinBox_DenoiseLevel_image->setValue(1);
-                ui->spinBox_DenoiseLevel_image->setEnabled(0);
-                ui->spinBox_DenoiseLevel_image->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
-                ui->label_ImageDenoiseLevel->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
-                break;
-            }
-    }
     isShowAnime4kWarning=true;
-    on_comboBox_model_vulkan_currentIndexChanged(0);
-    isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格设定
+    LoadWidgetPolicy();
+    ApplyDenoiseWidgetPolicy(QStringLiteral("image"), ui->spinBox_DenoiseLevel_image,
+        ui->label_ImageDenoiseLevel, ui->comboBox_Engine_Image->currentIndex(), true, false);
+    ApplyStyleWidgetPolicy();
 }
 
 void MainWindow::on_comboBox_Engine_GIF_currentIndexChanged(int)
 {
-    switch(ui->comboBox_Engine_GIF->currentIndex())
-    {
-        case 0:
-            {
-                ui->spinBox_DenoiseLevel_gif->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_gif->setValue(2);
-                ui->spinBox_DenoiseLevel_gif->setEnabled(1);
-                ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_GIFDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 1:
-            {
-                ui->spinBox_DenoiseLevel_gif->setRange(0,3);
-                ui->spinBox_DenoiseLevel_gif->setValue(2);
-                ui->spinBox_DenoiseLevel_gif->setEnabled(1);
-                ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Range:0(No noise reduction)~3"));
-                ui->label_GIFDenoiseLevel->setToolTip(tr("Range:0(No noise reduction)~3"));
-                break;
-            }
-        case 2:
-        case 6:
-            {
-                ui->spinBox_DenoiseLevel_gif->setRange(-1,10);
-                ui->spinBox_DenoiseLevel_gif->setValue(4);
-                ui->spinBox_DenoiseLevel_gif->setEnabled(1);
-                ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Range:-1(No noise reduction)~10"));
-                ui->label_GIFDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~10"));
-                break;
-            }
-        case 3:
-            {
-                DenoiseLevelSpinboxSetting_Anime4k();
-                break;
-            }
-        case 4:
-            {
-                ui->spinBox_DenoiseLevel_gif->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_gif->setValue(2);
-                ui->spinBox_DenoiseLevel_gif->setEnabled(1);
-                ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_GIFDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 5:
-            {
-                ui->spinBox_DenoiseLevel_gif->setRange(0,1);
-                ui->spinBox_DenoiseLevel_gif->setValue(1);
-                ui->spinBox_DenoiseLevel_gif->setEnabled(0);
-                ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
-                ui->label_GIFDenoiseLevel->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
-                break;
-            }
-    }
-    on_comboBox_model_vulkan_currentIndexChanged(0);
-    isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格设定
+    LoadWidgetPolicy();
+    ApplyDenoiseWidgetPolicy(QStringLiteral("gif"), ui->spinBox_DenoiseLevel_gif,
+        ui->label_GIFDenoiseLevel, ui->comboBox_Engine_GIF->currentIndex(), true, false);
+    ApplyStyleWidgetPolicy();
 }
 
 void MainWindow::on_comboBox_Engine_Video_currentIndexChanged(int)
 {
-    switch(ui->comboBox_Engine_Video->currentIndex())
+    LoadWidgetPolicy();
+    ApplyDenoiseWidgetPolicy(QStringLiteral("video"), ui->spinBox_DenoiseLevel_video,
+        ui->label_VideoDenoiseLevel, ui->comboBox_Engine_Video->currentIndex(), true, false);
+    ApplyStyleWidgetPolicy();
+}
+
+bool MainWindow::LoadWidgetPolicy()
+{
+    if (!widgetPolicyTable.isEmpty()) return true;
+    if (!backendClient || !backendClient->isConnected()) return false;
+    const QJsonObject response = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("widget_policy")},
+        {QStringLiteral("id"), QStringLiteral("widget-policy")}
+    }, 3000);
+    if (!response.value(QStringLiteral("ok")).toBool()
+        || response.value(QStringLiteral("event")).toString() != QStringLiteral("widget_policy"))
+        return false;
+    widgetPolicyTable = response.value(QStringLiteral("data")).toObject();
+    return !widgetPolicyTable.isEmpty();
+}
+
+bool MainWindow::AnyEngineSelected(int index) const
+{
+    if (index < 0) return false;
+    return ui->comboBox_Engine_Image->currentIndex() == index
+        || ui->comboBox_Engine_GIF->currentIndex() == index
+        || ui->comboBox_Engine_Video->currentIndex() == index;
+}
+
+QString MainWindow::DenoiseTooltip(const QString &code, int minimum, int maximum) const
+{
+    // The wire only names the tooltip; the text stays here and translatable.
+    const QHash<QString, QString> tooltips{
+        {QStringLiteral("range_no_reduction"), tr("Range:%1(No noise reduction)~%2").arg(minimum).arg(maximum)},
+        {QStringLiteral("range"), tr("Range:%1~%2").arg(minimum).arg(maximum)},
+        {QStringLiteral("auto"), tr("Realsr-ncnn-vulkan engine will denoise automatically.")},
+        {QStringLiteral("locked"), tr("Due to current settings, you can't adjust denoise level.")},
+        {QStringLiteral("realcugan"), tr("Use the Real-CUGAN denoise setting.")},
+    };
+    return tooltips.value(code);
+}
+
+void MainWindow::ApplyDenoiseWidgetPolicy(const QString &workload, QSpinBox *spinBox,
+                                          QLabel *levelLabel, int engineIndex,
+                                          bool resetValues, bool conditionalOnly)
+{
+    if (widgetPolicyTable.isEmpty()) return;
+    const QJsonObject enginePolicy = widgetPolicyTable.value(QStringLiteral("denoise")).toObject()
+        .value(workload).toObject().value(QString::number(engineIndex)).toObject();
+    // A mode toggle only re-applies the policies that depend on the modes.
+    if (enginePolicy.isEmpty()
+        || (conditionalOnly && !enginePolicy.contains(QStringLiteral("acnet_hdn"))))
+        return;
+    const bool acnetHdn = ui->checkBox_ACNet_Anime4K->isChecked()
+        && ui->checkBox_HDNMode_Anime4k->isChecked();
+    const QJsonObject row = (acnetHdn && enginePolicy.contains(QStringLiteral("acnet_hdn"))
+        ? enginePolicy.value(QStringLiteral("acnet_hdn"))
+        : enginePolicy.value(QStringLiteral("default"))).toObject();
+    const QJsonArray range = row.value(QStringLiteral("range")).toArray();
+    const bool hasRange = range.size() == 2;
+    if (hasRange) spinBox->setRange(range.at(0).toInt(), range.at(1).toInt());
+    if (resetValues && row.value(QStringLiteral("value")).isDouble())
+        spinBox->setValue(row.value(QStringLiteral("value")).toInt());
+    spinBox->setEnabled(row.value(QStringLiteral("enabled")).toBool());
+    const QString tip = DenoiseTooltip(row.value(QStringLiteral("tooltip")).toString(),
+        hasRange ? range.at(0).toInt() : spinBox->minimum(),
+        hasRange ? range.at(1).toInt() : spinBox->maximum());
+    spinBox->setToolTip(tip);
+    levelLabel->setToolTip(tip);
+}
+
+void MainWindow::ApplyAnime4kDenoiseWidgetPolicy()
+{
+    ApplyDenoiseWidgetPolicy(QStringLiteral("image"), ui->spinBox_DenoiseLevel_image,
+        ui->label_ImageDenoiseLevel, ui->comboBox_Engine_Image->currentIndex(), true, true);
+    ApplyDenoiseWidgetPolicy(QStringLiteral("gif"), ui->spinBox_DenoiseLevel_gif,
+        ui->label_GIFDenoiseLevel, ui->comboBox_Engine_GIF->currentIndex(), true, true);
+    ApplyDenoiseWidgetPolicy(QStringLiteral("video"), ui->spinBox_DenoiseLevel_video,
+        ui->label_VideoDenoiseLevel, ui->comboBox_Engine_Video->currentIndex(), true, true);
+}
+
+void MainWindow::ApplyStyleWidgetPolicy()
+{
+    if (widgetPolicyTable.isEmpty()) return;
+    const QJsonObject variantRow = widgetPolicyTable.value(QStringLiteral("waifu2x_variant")).toObject()
+        .value(QString::number(ui->comboBox_model_vulkan->currentIndex())).toObject();
+    if (!variantRow.isEmpty())
     {
-        case 0:
-            {
-                ui->spinBox_DenoiseLevel_video->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_video->setValue(2);
-                ui->spinBox_DenoiseLevel_video->setEnabled(1);
-                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_VideoDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 1:
-            {
-                ui->spinBox_DenoiseLevel_video->setRange(0,3);
-                ui->spinBox_DenoiseLevel_video->setValue(2);
-                ui->spinBox_DenoiseLevel_video->setEnabled(1);
-                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:0(No noise reduction)~3"));
-                ui->label_VideoDenoiseLevel->setToolTip(tr("Range:0(No noise reduction)~3"));
-                break;
-            }
-        case 2:
-            {
-                DenoiseLevelSpinboxSetting_Anime4k();
-                break;
-            }
-        case 3:
-        case 6:
-            {
-                ui->spinBox_DenoiseLevel_video->setRange(-1,10);
-                ui->spinBox_DenoiseLevel_video->setValue(4);
-                ui->spinBox_DenoiseLevel_video->setEnabled(1);
-                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:-1(No noise reduction)~10"));
-                ui->label_VideoDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~10"));
-                break;
-            }
-        case 4:
-            {
-                ui->spinBox_DenoiseLevel_video->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_video->setValue(2);
-                ui->spinBox_DenoiseLevel_video->setEnabled(1);
-                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_VideoDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 5:
-            {
-                ui->spinBox_DenoiseLevel_video->setRange(0,1);
-                ui->spinBox_DenoiseLevel_video->setValue(1);
-                ui->spinBox_DenoiseLevel_video->setEnabled(0);
-                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
-                ui->label_VideoDenoiseLevel->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
-                break;
-            }
-        case 7:
-            {
-                ui->spinBox_DenoiseLevel_video->setRange(-1,3);
-                ui->spinBox_DenoiseLevel_video->setValue(2);
-                ui->spinBox_DenoiseLevel_video->setEnabled(true);
-                ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                ui->label_VideoDenoiseLevel->setToolTip(tr("Range:-1(No noise reduction)~3"));
-                break;
-            }
-        case 8:
-            {
-                ui->spinBox_DenoiseLevel_video->setEnabled(false);
-                const QString tip = tr("Use the Real-CUGAN denoise setting.");
-                ui->spinBox_DenoiseLevel_video->setToolTip(tip);
-                ui->label_VideoDenoiseLevel->setToolTip(tip);
-                break;
-            }
+        bool enabled = variantRow.value(QStringLiteral("style_enabled")).toBool();
+        bool visible = variantRow.value(QStringLiteral("style_visible")).toBool();
+        if (variantRow.contains(QStringLiteral("requires_any_engine_index"))
+            && !AnyEngineSelected(variantRow.value(QStringLiteral("requires_any_engine_index")).toInt()))
+        {
+            enabled = false;
+            visible = false;
+        }
+        ui->comboBox_ImageStyle->setEnabled(enabled);
+        ui->comboBox_ImageStyle->setVisible(visible);
+        ui->label_ImageStyle_W2xNCNNVulkan->setVisible(visible);
     }
-    on_comboBox_model_vulkan_currentIndexChanged(0);
-    isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格设定
+    const QJsonObject styleRow = widgetPolicyTable.value(QStringLiteral("image_style")).toObject()
+        .value(QString::number(ui->comboBox_ImageStyle->currentIndex())).toObject();
+    if (!styleRow.isEmpty())
+        ui->comboBox_model_vulkan->setEnabled(styleRow.value(QStringLiteral("model_enabled")).toBool());
+    const QJsonObject caffe = widgetPolicyTable.value(QStringLiteral("caffe_style")).toObject();
+    const bool caffeSelected = AnyEngineSelected(caffe.value(QStringLiteral("engine_index")).toInt(-1));
+    const bool caffeVisible = caffeSelected && caffe.value(QStringLiteral("visible")).toBool();
+    ui->label_ImageStyle_W2xCaffe->setVisible(caffeVisible);
+    ui->comboBox_ImageStyle_Waifu2xCaffe->setVisible(caffeVisible);
+    ui->comboBox_ImageStyle_Waifu2xCaffe->setEnabled(
+        caffeSelected && caffe.value(QStringLiteral("enabled")).toBool());
+}
+
+void MainWindow::ApplyRealCuganDenoiseWidgetPolicy()
+{
+    if (widgetPolicyTable.isEmpty()) return;
+    const QJsonObject row = widgetPolicyTable.value(QStringLiteral("realcugan_denoise")).toObject()
+        .value(QString::number(ui->comboBox_ModelVariant_RealCUGAN->currentIndex())).toObject();
+    if (row.isEmpty()) return;
+    QList<int> allowed;
+    for (const QJsonValue &allowedEntry : row.value(QStringLiteral("allowed")).toArray())
+        allowed.append(allowedEntry.toInt());
+    for (int index = 0; index < ui->comboBox_Denoise_RealCUGAN->count(); ++index)
+        ui->comboBox_Denoise_RealCUGAN->setItemData(index, allowed.contains(index), Qt::UserRole - 1);
+    if (!allowed.contains(ui->comboBox_Denoise_RealCUGAN->currentIndex()))
+        ui->comboBox_Denoise_RealCUGAN->setCurrentIndex(allowed.value(0));
+}
+
+void MainWindow::ApplyWidgetPolicy(bool resetValues)
+{
+    ApplyDenoiseWidgetPolicy(QStringLiteral("image"), ui->spinBox_DenoiseLevel_image,
+        ui->label_ImageDenoiseLevel, ui->comboBox_Engine_Image->currentIndex(), resetValues, false);
+    ApplyDenoiseWidgetPolicy(QStringLiteral("gif"), ui->spinBox_DenoiseLevel_gif,
+        ui->label_GIFDenoiseLevel, ui->comboBox_Engine_GIF->currentIndex(), resetValues, false);
+    ApplyDenoiseWidgetPolicy(QStringLiteral("video"), ui->spinBox_DenoiseLevel_video,
+        ui->label_VideoDenoiseLevel, ui->comboBox_Engine_Video->currentIndex(), resetValues, false);
+    ApplyStyleWidgetPolicy();
+    ApplyRealCuganDenoiseWidgetPolicy();
 }
 
 void MainWindow::on_pushButton_clear_textbrowser_clicked()
@@ -1369,36 +1317,12 @@ void MainWindow::on_Ext_video_textChanged(const QString &)
 
 void MainWindow::on_comboBox_model_vulkan_currentIndexChanged(int)
 {
-    if(ui->comboBox_model_vulkan->currentIndex()==0)
-    {
-        ui->comboBox_ImageStyle->setEnabled(1);
-        ui->label_ImageStyle_W2xNCNNVulkan->setVisible(1);
-        ui->comboBox_ImageStyle->setVisible(1);
-        if(ui->comboBox_Engine_Image->currentIndex()!=0&&ui->comboBox_Engine_GIF->currentIndex()!=0&&ui->comboBox_Engine_Video->currentIndex()!=0)
-        {
-            ui->comboBox_ImageStyle->setEnabled(0);
-            ui->label_ImageStyle_W2xNCNNVulkan->setVisible(0);
-            ui->comboBox_ImageStyle->setVisible(0);
-        }
-    }
-    if(ui->comboBox_model_vulkan->currentIndex()==1)
-    {
-        ui->comboBox_ImageStyle->setEnabled(0);
-        ui->label_ImageStyle_W2xNCNNVulkan->setVisible(0);
-        ui->comboBox_ImageStyle->setVisible(0);
-    }
+    ApplyStyleWidgetPolicy();
 }
 
 void MainWindow::on_comboBox_ImageStyle_currentIndexChanged(int)
 {
-    if(ui->comboBox_ImageStyle->currentIndex()==0)
-    {
-        ui->comboBox_model_vulkan->setEnabled(1);
-    }
-    if(ui->comboBox_ImageStyle->currentIndex()==1)
-    {
-        ui->comboBox_model_vulkan->setEnabled(0);
-    }
+    ApplyStyleWidgetPolicy();
 }
 
 void MainWindow::on_pushButton_ResetVideoSettings_clicked()
@@ -2205,11 +2129,11 @@ void MainWindow::on_checkBox_ACNet_Anime4K_stateChanged(int)
         ui->spinBox_Passes_Anime4K->setEnabled(1);
         ui->spinBox_PushColorCount_Anime4K->setEnabled(1);
     }
-    DenoiseLevelSpinboxSetting_Anime4k();
+    ApplyAnime4kDenoiseWidgetPolicy();
 }
 void MainWindow::on_checkBox_HDNMode_Anime4k_stateChanged(int)
 {
-    DenoiseLevelSpinboxSetting_Anime4k();
+    ApplyAnime4kDenoiseWidgetPolicy();
 }
 void MainWindow::Del_TempBatFile()
 {

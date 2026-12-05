@@ -5389,6 +5389,14 @@ Anime4k 显卡列表(用户配置):
         <translation type="vanished">输入的路径不存在.</translation>
     </message>
     <message>
+        <source>Range:%1(No noise reduction)~%2</source>
+        <translation>范围:%1(不降噪)~%2</translation>
+    </message>
+    <message>
+        <source>Range:%1~%2</source>
+        <translation>范围:%1~%2</translation>
+    </message>
+    <message>
         <location filename="mainwindow.cpp" line="556"/>
         <location filename="mainwindow.cpp" line="557"/>
         <location filename="mainwindow.cpp" line="589"/>

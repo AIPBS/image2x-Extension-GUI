@@ -57,11 +57,10 @@ pub enum DriverRequest {
         #[serde(default)]
         stop: bool,
     },
-    /// Stop resolution comes from the queue slot table; confirmation is optional.
+    /// Stop resolution comes from the queue slot table; the UI holds no count.
     Watch {
         #[serde(default)]
         confirmed: bool,
-        running: i64,
     },
     Reset,
 }
@@ -618,9 +617,7 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
             stop,
         } => report(phase, row, outcome, stop),
         DriverRequest::Settle { stop } => settle(stop),
-        DriverRequest::Watch { confirmed, running } => {
-            Ok(json!({"stopped": confirmed || running == 0}))
-        }
+        DriverRequest::Watch { confirmed } => Ok(json!({"stopped": confirmed || drained()?})),
         DriverRequest::Reset => reset(),
     }
 }
@@ -737,20 +734,34 @@ mod tests {
     }
 
     #[test]
-    fn stop_watch_waits_for_confirmation_or_zero_workers() {
-        let stopped = |confirmed, running| {
-            execute(
-                DriverRequest::Watch { confirmed, running },
-                &work_directory(),
-            )
-            .expect("stop watch")
-            .get("stopped")
-            .and_then(Value::as_bool)
-            .expect("stopped flag")
+    fn stop_watch_follows_the_slot_table() {
+        let watch = |confirmed| {
+            execute(DriverRequest::Watch { confirmed }, &work_directory())
+                .expect("stop watch")
+                .get("stopped")
+                .and_then(Value::as_bool)
+                .expect("stopped flag")
         };
-        assert!(stopped(true, 3));
-        assert!(stopped(false, 0));
-        assert!(!stopped(false, 2));
+        // An idle queue has no slot held.
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        assert!(watch(false));
+        let directory = work_directory();
+        start(
+            1,
+            &["Waiting"],
+            [1, 0, 0],
+            vec![vec![source(&directory, "one.png")], Vec::new(), Vec::new()],
+        );
+        let (events, _) = poll(false);
+        assert_eq!(dispatch_of(&events), Some((0, 0)));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
+        // The held slot keeps the watch waiting until the row is reported.
+        assert!(!watch(false));
+        assert!(watch(true));
+        report(0, 0, RowOutcome::Finished, false);
+        assert!(watch(false));
+        reset();
     }
 
     #[test]

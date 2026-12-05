@@ -149,6 +149,30 @@ mod tests {
     }
 
     #[test]
+    fn a_fully_skipped_list_is_not_still() {
+        // The owner no longer decides whether a scan is needed; this is its answer
+        // when the video validation leaves no row to inspect.
+        let scan = scan(&Request {
+            enabled: true,
+            rows: vec![
+                Row {
+                    path: "skipped.png".into(),
+                    present: true,
+                    run: false,
+                },
+                Row {
+                    path: "also-skipped.png".into(),
+                    present: true,
+                    run: false,
+                },
+            ],
+        });
+        assert!(scan.rows.is_empty());
+        assert!(!scan.any_animated);
+        assert!(!scan.any_still);
+    }
+
+    #[test]
     fn animation_runs_until_the_first_still_row() {
         let root = directory("order");
         let first = root.join("first.png");

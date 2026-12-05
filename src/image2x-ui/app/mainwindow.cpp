@@ -1997,33 +1997,30 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         return true;
 
     bool hasStillImage = false;
-    bool scheduledImage = false;
     QJsonArray imageRows;
     for (int row = 0; row < Table_model_image->rowCount(); ++row)
     {
-        const bool run = queuePhases[0].at(row).toObject().value(QStringLiteral("run")).toBool();
-        if (!validateVideo || run) scheduledImage = true;
         const QStandardItem *item = Table_model_image->item(row, 2);
         imageRows.append(QJsonObject{
             {QStringLiteral("path"), item ? item->text() : QString()},
             {QStringLiteral("present"), item != nullptr},
-            {QStringLiteral("run"), run}});
+            {QStringLiteral("run"),
+             queuePhases[0].at(row).toObject().value(QStringLiteral("run")).toBool()}});
     }
-    if (scheduledImage) {
-        const QJsonObject scan = scanAnimatedPngs(backendClient, validateVideo, imageRows,
-                                                  &waifu2x_STOP);
-        if (scan.isEmpty()) {
-            // A failed scan is reported like the failed per-row check it replaces.
-            emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
-            hasStillImage = true;
-        } else {
-            for (const QJsonValue &row : scan.value(QStringLiteral("rows")).toArray())
-                if (row.toObject().value(QStringLiteral("error")).toBool()) {
-                    emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
-                    break;
-                }
-            hasStillImage = scan.value(QStringLiteral("any_still")).toBool();
-        }
+    // The core skips the rows this run will not touch and answers for the rest.
+    const QJsonObject scan = scanAnimatedPngs(backendClient, validateVideo, imageRows,
+                                              &waifu2x_STOP);
+    if (scan.isEmpty()) {
+        // A failed scan is reported like the failed per-row check it replaces.
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
+        hasStillImage = true;
+    } else {
+        for (const QJsonValue &row : scan.value(QStringLiteral("rows")).toArray())
+            if (row.toObject().value(QStringLiteral("error")).toBool()) {
+                emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
+                break;
+            }
+        hasStillImage = scan.value(QStringLiteral("any_still")).toBool();
     }
     addImageFacts(hasStillImage);
     return evaluate(backendClient->runRequestBlocking(request, 30000), &imageRequired);

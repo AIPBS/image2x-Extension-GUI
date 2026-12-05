@@ -7,8 +7,9 @@
   binaries and build targets. Linux is the only supported platform.
 
 ### Changed
-- Split the Rust core into grouped modules for IPC, runtime, engines, media,
-  image, compatibility, state, files, install and platform.
+- Split the Rust core into a nested module tree for IPC, runtime, engines,
+  media, image, compatibility, state, files, install and platform, with no
+  directory holding more than six source files.
 - Add optional Linux Caffe source installation and parallel multi-GPU frame processing.
 - Add Linux Anime4K processing for images, animations, and video.
 - Add Linux Waifu2x Converter processing for images, animations, and video.

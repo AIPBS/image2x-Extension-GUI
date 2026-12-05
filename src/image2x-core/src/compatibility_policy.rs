@@ -45,37 +45,22 @@ pub(crate) fn unsupported() -> Vec<Value> {
         (
             "srmd_cuda",
             "SRMD-CUDA",
-            "This requires an upstream CUDA runtime; it is not an apt package.",
-        ),
-        (
-            "converter",
-            "waifu2x-converter",
-            "No Linux runtime is bundled for this option.",
-        ),
-        (
-            "anime_cpu",
-            "Anime4K (CPU)",
-            "No Linux runtime is bundled for this option.",
-        ),
-        (
-            "anime_gpu",
-            "Anime4K (GPU)",
-            "No Linux runtime is bundled for this option.",
+            "Install an independently obtained Linux SRMD CUDA executable and its models; GPU compatibility has not been tested.",
         ),
         (
             "caffe_cpu",
             "waifu2x-caffe (CPU)",
-            "No Linux runtime is bundled for this option.",
+            "Install the Linux Caffe executable and models; CPU compatibility has not been tested.",
         ),
         (
             "caffe_gpu",
             "waifu2x-caffe (GPU)",
-            "No Linux runtime is bundled for this option.",
+            "Install the Linux Caffe executable, models and compatible CUDA libraries; GPU compatibility has not been tested.",
         ),
         (
             "caffe_cudnn",
             "waifu2x-caffe (cuDNN)",
-            "No Linux runtime is bundled for this option.",
+            "Install the Linux Caffe executable, models and compatible CUDA and cuDNN libraries; GPU compatibility has not been tested.",
         ),
         (
             "rtx",
@@ -97,7 +82,8 @@ pub(crate) fn unsupported() -> Vec<Value> {
             "maxine" => "nvidia_sdk",
             _ => "no_runtime",
         };
-        json!({"key":key, "name":name, "advice":advice, "advice_code":code, "passed":false})
+        let tested = !matches!(key, "srmd_cuda" | "caffe_cpu" | "caffe_gpu" | "caffe_cudnn");
+        json!({"key":key, "name":name, "advice":advice, "advice_code":code, "passed":false, "tested":tested})
     })
     .collect()
 }
@@ -163,20 +149,30 @@ pub(crate) fn pair_policy(events: &[Value]) -> Value {
     let mut enabled = serde_json::Map::new();
     for key in keys {
         let not_tested = events.iter().any(|event| {
-            event["kind"] == "not_tested"
+            (event["kind"] == "unsupported" && event["options"].as_array().is_some_and(|options|
+                options.iter().any(|option| option["key"] == key && option["tested"] == false)))
+            || (event["kind"] == "classic"
+                && ((key == "anime_gpu" && event["key"] == "anime4k")
+                    || (key == "converter" && event["key"] == "waifu2x-converter"))
+                && event["gpu_state"] == "not_tested")
+            || event["kind"] == "not_tested"
                 && event["keys"]
                     .as_array()
                     .is_some_and(|keys| keys.iter().any(|entry| entry == key))
         });
         let gpu_passed = events.iter().any(|event| {
-            event["key"] == key
-                && match event["kind"].as_str() {
-                    Some("engine") => event["result"]["gpu_passed"] == true,
-                    Some("windows") => event["passed"] == true,
+            match event["kind"].as_str() {
+                Some("classic") => ((key == "anime_gpu" && event["key"] == "anime4k")
+                    || (key == "converter" && event["key"] == "waifu2x-converter"))
+                    && event["gpu_state"] == "pass",
+                Some("engine") => event["key"] == key && event["result"]["gpu_passed"] == true,
+                Some("windows") => event["key"] == key && event["passed"] == true,
+                Some("unsupported") => event["options"].as_array().is_some_and(|options|
+                    options.iter().any(|option| option["key"] == key && option["passed"] == true)),
                     _ => false,
                 }
         });
-        enabled.insert(key.into(), Value::Bool(!gpu_passed && !not_tested));
+        enabled.insert(key.into(), if not_tested { Value::Null } else { Value::Bool(!gpu_passed) });
     }
     Value::Object(enabled)
 }
@@ -221,6 +217,15 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
             if !gpu && !cpu {
                 details.push(format!("  Action: Install the {name} runtime and models."));
             }
+        } else if kind == "classic" {
+            let name = if event["key"] == "anime4k" { "Anime4K" } else { "waifu2x-converter" };
+            for (label, key) in [("GPU", "gpu_state"), ("CPU", "cpu_state")] {
+                let status = match event[key].as_str() {
+                    Some("pass") => "Compatible", Some("fail") => "Not compatible", _ => "Not tested",
+                };
+                summary.push(format!("{name} ({label}): {status}"));
+                details.push(format!("{name} ({label}): {status}"));
+            }
         } else if kind == "utility" {
             let key = event["key"].as_str().unwrap_or("");
             let name = match key {
@@ -261,9 +266,11 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
                 for option in options {
                     let name = option["name"].as_str().unwrap_or("");
                     let advice = option["advice"].as_str().unwrap_or("");
-                    summary.push(format!("{name}: No"));
-                    details.push(format!("{name}: Not compatible"));
-                    details.push(format!("  Action: {advice}"));
+                    let passed = option["passed"].as_bool().unwrap_or(false);
+                    let tested = option["tested"].as_bool().unwrap_or(true);
+                    summary.push(format!("{name}: {}", if !tested { "Not tested" } else if passed { "Yes" } else { "No" }));
+                    details.push(format!("{name}: {}", if !tested { "Not tested" } else if passed { "Compatible" } else { "Not compatible" }));
+                    if !passed { details.push(format!("  Action: {advice}")); }
                 }
             }
         }

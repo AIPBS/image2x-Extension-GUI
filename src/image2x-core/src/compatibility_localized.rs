@@ -29,6 +29,17 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
             if !gpu && !cpu {
                 details.push(json!({"kind":"advice", "code":crate::compatibility_policy::engine_advice(key)}));
             }
+        } else if kind == "classic" {
+            let name = if event["key"] == "anime4k" { "Anime4K" } else { "waifu2x-converter" };
+            let status = |key: &str| match event[key].as_str() {
+                Some("pass") => "yes", Some("fail") => "no", _ => "not_tested",
+            };
+            let gpu = status("gpu_state");
+            let cpu = status("cpu_state");
+            summary.push(json!({"kind":"summary", "name":name, "status":gpu}));
+            summary.push(json!({"kind":"summary_cpu", "name":name, "status":cpu}));
+            details.push(json!({"kind":"gpu", "name":name, "status":gpu}));
+            details.push(json!({"kind":"cpu", "name":name, "status":cpu}));
         } else if kind == "utility" {
             let key = event["key"].as_str().unwrap_or("");
             let name = match key {
@@ -58,9 +69,12 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
         } else if kind == "unsupported" {
             if let Some(options) = event["options"].as_array() {
                 for option in options {
-                    summary.push(json!({"kind":"summary", "name":option["name"], "status":"no"}));
-                    details.push(json!({"kind":"single", "name":option["name"], "status":"no"}));
-                    details.push(json!({"kind":"advice", "code":option["advice_code"]}));
+                    let passed = option["passed"].as_bool().unwrap_or(false);
+                    let tested = option["tested"].as_bool().unwrap_or(true);
+                    let status = if !tested { "not_tested" } else if passed { "yes" } else { "no" };
+                    summary.push(json!({"kind":"summary", "name":option["name"], "status":status}));
+                    details.push(json!({"kind":"single", "name":option["name"], "status":status}));
+                    if !passed { details.push(json!({"kind":"advice", "code":option["advice_code"]})); }
                 }
             }
         }

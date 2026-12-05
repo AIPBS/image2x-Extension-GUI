@@ -161,6 +161,10 @@ fn run(application: &str, parent: &str, cancel: &Cancellation) -> Result<(), Str
     } else {
         Err("Compatibility checks are not available on this platform.".into())
     };
+    if outcome.as_ref().err().is_some_and(|error| error.contains("cleanup unconfirmed")) {
+        return Err(format!("{}; compatibility workspace retained at {}",
+            outcome.err().unwrap_or_default(), directory.display()));
+    }
     let cleanup = cleanup(&directory);
     match (outcome, cleanup) {
         (Err(a), Err(b)) => Err(format!("{a}; cleanup failed: {b}")),
@@ -175,7 +179,7 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
     let probes = crate::compatibility_plan::plan(Path::new(application), directory);
     {
         let mut state = lock()?;
-        state.total = probes.len() + 6;
+        state.total = probes.len() + 8;
         state.planned_models = probes
             .iter()
             .filter(|probe| probe.proprietary)
@@ -224,6 +228,9 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
                        "proprietary":probe.proprietary,
                        "result":crate::compatibility_policy::engine(&result)}))?;
     }
+    for event in crate::compatibility_classic::run(Path::new(application), directory, cancel)? {
+        publish(event)?;
+    }
     let input = directory.join("Compatibility_Test.png");
     for utility in [
         "apng",
@@ -260,7 +267,53 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
                        "guidance_policy":crate::utility_probe::guidance_policy(utility)}),
         )?;
     }
-    let event = json!({"kind":"unsupported", "options":crate::compatibility_policy::unsupported()});
+    let mut options = crate::compatibility_policy::unsupported();
+    for option in &mut options {
+        let key = option["key"].as_str().unwrap_or("");
+        let (engine, program, args) = match key {
+            "caffe_cpu" | "caffe_gpu" | "caffe_cudnn" => {
+                let mode = match key { "caffe_cpu" => "cpu", "caffe_gpu" => "gpu", _ => "cudnn" };
+                ("waifu2x-caffe", "waifu2x-caffe", vec!["-m", "noise_scale", "-s", "2",
+                    "-n", "1", "-p", mode, "-c", "32", "-b", "1",
+                    "--model_dir", "models/upconv_7_anime_style_art_rgb"])
+            }
+            "srmd_cuda" => ("srmd-cuda", "sr-cuda", vec!["-s", "2", "-n", "0", "-m", "model"]),
+            _ => continue,
+        };
+        if cancel.is_cancelled() { return Err("Compatibility suite cancelled.".into()); }
+        let root = crate::runtime::runtime_root(Path::new(application)).join(engine);
+        if engine == "srmd-cuda" && !root.join("model/sr_x2.acc").is_file() {
+            option["advice"] = "SRMD CUDA model sr_x2.acc is missing.".into();
+            continue;
+        }
+        if engine == "waifu2x-caffe" && !root.join("models/upconv_7_anime_style_art_rgb").is_dir() {
+            option["advice"] = "Caffe compatibility model is missing.".into();
+            continue;
+        }
+        let output = directory.join(format!("{key}.png"));
+        let mut arguments = vec!["-i".to_owned(), input.to_string_lossy().into_owned(),
+            "-o".to_owned(), output.to_string_lossy().into_owned()];
+        arguments.extend(args.into_iter().map(str::to_owned));
+        let deadline = Instant::now().checked_add(Duration::from_secs(60)).ok_or("probe deadline overflow")?;
+        let result = crate::frame_process::run(&root.join(program), &arguments, &root, deadline, cancel);
+        if cancel.is_cancelled() { return Err("Compatibility suite cancelled.".into()); }
+        if result.started && !result.finished {
+            return Err("compatibility process cleanup unconfirmed".into());
+        }
+        option["tested"] = result.started.into();
+        let passed = result.started && result.finished && result.exit_code == Some(0)
+            && !result.timed_out && result.diagnostic.is_empty()
+            && crate::engine_probe::decode_png(&output).is_ok()
+            && std::fs::File::open(&output).ok()
+                .and_then(|file| png::Decoder::new(file).read_info().ok())
+                .is_some_and(|reader| reader.info().width == 64 && reader.info().height == 64);
+        option["passed"] = passed.into();
+        if !passed {
+            let diagnostic = format!("{} {}", result.diagnostic, result.stderr).trim().to_owned();
+            if !diagnostic.is_empty() { option["advice"] = diagnostic.into(); }
+        }
+    }
+    let event = json!({"kind":"unsupported", "options":options});
     let mut state = lock()?;
     state.results.push(event.clone());
     state.events.push(event);

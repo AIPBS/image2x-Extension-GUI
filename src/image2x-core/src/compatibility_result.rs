@@ -25,9 +25,6 @@ const UNSUPPORTED: &[&str] = &[
     "waifu_fp16",
     "waifu_old",
     "srmd_cuda",
-    "converter",
-    "anime_cpu",
-    "anime_gpu",
     "caffe_cpu",
     "caffe_gpu",
     "caffe_cudnn",
@@ -141,6 +138,7 @@ pub(crate) fn snapshot(
     let mut actual_models = BTreeSet::new();
     let mut unsupported = BTreeMap::new();
     let mut windows = BTreeMap::new();
+    let mut classic = BTreeMap::new();
     let mut not_tested = BTreeSet::new();
     let mut seen_not_tested = false;
     for event in events {
@@ -186,8 +184,14 @@ pub(crate) fn snapshot(
                     .ok_or("missing unsupported options")?;
                 for option in options {
                     let key = string(option, "key")?;
-                    if !UNSUPPORTED.contains(&key) || flag(option, "passed")? {
+                    if !UNSUPPORTED.contains(&key) || (flag(option, "passed")?
+                        && !matches!(key, "caffe_cpu" | "caffe_gpu" | "caffe_cudnn" | "srmd_cuda")) {
                         return Err(format!("invalid unsupported option: {key}"));
+                    }
+                    if matches!(key, "caffe_cpu" | "caffe_gpu" | "caffe_cudnn" | "srmd_cuda")
+                        && (!option["tested"].is_boolean()
+                            || (option["passed"] == true && option["tested"] != true)) {
+                        return Err(format!("invalid compatibility test state: {key}"));
                     }
                     string(option, "name")?;
                     string(option, "advice_code")?;
@@ -200,6 +204,16 @@ pub(crate) fn snapshot(
                     return Err(format!("unknown compatibility check: {key}"));
                 }
                 insert_unique(&mut windows, key, Value::Bool(flag(event, "passed")?))?;
+            }
+            Some("classic") => {
+                let key = string(event, "key")?;
+                if !["waifu2x-converter", "anime4k"].contains(&key)
+                    || !["pass", "fail", "not_tested"].contains(&string(event, "cpu_state")?)
+                    || !["pass", "fail", "not_tested"].contains(&string(event, "gpu_state")?)
+                    || !event["diagnostic"].is_string() {
+                    return Err(format!("invalid classic compatibility result: {key}"));
+                }
+                insert_unique(&mut classic, key, event.clone())?;
             }
             Some("not_tested") => {
                 if seen_not_tested {
@@ -237,6 +251,7 @@ pub(crate) fn snapshot(
         required(ENGINES, &engines)?;
         required(UTILITIES, &utilities)?;
         required(UNSUPPORTED, &unsupported)?;
+        required(&["waifu2x-converter", "anime4k"], &classic)?;
     } else {
         return Err("compatibility checks are unavailable on this platform".into());
     }
@@ -245,6 +260,6 @@ pub(crate) fn snapshot(
     }
     Ok(
         json!({"engines":engines, "utilities":utilities, "proprietary":proprietary,
-              "unsupported":unsupported, "windows":windows, "not_tested":not_tested}),
+              "unsupported":unsupported, "windows":windows, "not_tested":not_tested, "classic":classic}),
     )
 }

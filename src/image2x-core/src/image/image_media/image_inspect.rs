@@ -10,14 +10,6 @@ impl Context<'_> {
         args: &[String],
         writes_output: bool,
     ) -> Result<String, String> {
-        #[cfg(windows)]
-        let program = self
-            .application_directory
-            .join(format!("{program}_waifu2xEX.exe"));
-        #[cfg(windows)]
-        let program = program
-            .to_str()
-            .ok_or("media executable path is not UTF-8")?;
         let (result, cleanup_confirmed) = if writes_output {
             crate::engines::frame_process::run_image_conversion(
                 Path::new(program),

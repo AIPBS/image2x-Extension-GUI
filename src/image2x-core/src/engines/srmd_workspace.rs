@@ -24,7 +24,6 @@ impl Workspace {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(".image2x-srmd-{}-{number}", std::process::id()));
             let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
@@ -47,7 +46,6 @@ impl Workspace {
         &self.path
     }
 
-    #[cfg(unix)]
     pub(crate) fn cleanup(&self) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt;
         let current = fs::symlink_metadata(&self.path).map_err(|error| {
@@ -64,14 +62,5 @@ impl Workspace {
         }
         fs::remove_dir_all(&self.path)
             .map_err(|error| format!("image staging retained at {}: {error}", self.path.display()))
-    }
-
-    #[cfg(not(unix))]
-    pub(crate) fn cleanup(&self) -> Result<(), String> {
-        let _ = &self.metadata;
-        Err(format!(
-            "image staging ownership is unconfirmed; retained at {}",
-            self.path.display()
-        ))
     }
 }

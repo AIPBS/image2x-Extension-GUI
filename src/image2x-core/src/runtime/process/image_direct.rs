@@ -34,7 +34,6 @@ fn private_directory(parent: &Path) -> Result<PathBuf, String> {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!(".image2x-stage-{}-{n}", std::process::id()));
         let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);

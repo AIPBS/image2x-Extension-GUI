@@ -51,12 +51,8 @@ pub enum Request {
     },
 }
 
-fn media(
-    cancel: &Cancellation,
-    request: ImageMediaRequest,
-    application: &Path,
-) -> Result<Value, String> {
-    crate::image::image_media::run_in_scope(request, application, cancel)
+fn media(cancel: &Cancellation, request: ImageMediaRequest) -> Result<Value, String> {
+    crate::image::image_media::run_in_scope(request, cancel)
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -70,21 +66,16 @@ pub fn run(id: &str, request: Request, application: &Path) -> Result<Value, Stri
     let cancel = Cancellation::register(id)?;
     match request {
         Request::Run { job } => crate::engines::waifu2x_job::run(id, job, application, &cancel),
-        other => run_in_scope(other, application, &cancel),
+        other => run_in_scope(other, &cancel),
     }
 }
 
-pub(crate) fn run_in_scope(
-    request: Request,
-    application: &Path,
-    cancel: &Cancellation,
-) -> Result<Value, String> {
-    run_real_in_scope(request, application, cancel, false)
+pub(crate) fn run_in_scope(request: Request, cancel: &Cancellation) -> Result<Value, String> {
+    run_real_in_scope(request, cancel, false)
 }
 
 pub(crate) fn run_real_in_scope(
     request: Request,
-    application: &Path,
     cancel: &Cancellation,
     omit_denoise: bool,
 ) -> Result<Value, String> {
@@ -136,7 +127,6 @@ pub(crate) fn run_real_in_scope(
                     alpha,
                     enabled: preprocess,
                 },
-                application,
             )?;
             let source = field(&prepared, "output_path")?.to_owned();
             let (height, width, ratio, custom_enabled) = if custom.is_some() || scale.fract() != 0.0
@@ -146,7 +136,6 @@ pub(crate) fn run_real_in_scope(
                     ImageMediaRequest::Inspect {
                         input_path: source.clone(),
                     },
-                    application,
                 )?;
                 let h = info["height"]
                     .as_i64()
@@ -211,11 +200,8 @@ pub(crate) fn run_real_in_scope(
                 let [width, height] = match custom {
                     Some(size) => size,
                     None => {
-                        let info = media(
-                            cancel,
-                            ImageMediaRequest::Inspect { input_path: source },
-                            application,
-                        )?;
+                        let info =
+                            media(cancel, ImageMediaRequest::Inspect { input_path: source })?;
                         let w = info["width"]
                             .as_u64()
                             .and_then(|n| u32::try_from(n).ok())
@@ -247,7 +233,6 @@ pub(crate) fn run_real_in_scope(
                         height: u32::try_from(height).map_err(|_| "invalid resize height")?,
                         aspect,
                     },
-                    application,
                 )?;
                 input = resized;
             }
@@ -268,7 +253,6 @@ pub(crate) fn run_real_in_scope(
                     scale_label,
                     denoise: if omit_denoise { None } else { Some(denoise) },
                 },
-                application,
             )?;
             let input = field(&prepared, "input_path")?.to_owned();
             let output = field(&prepared, "output_path")?.to_owned();
@@ -279,7 +263,6 @@ pub(crate) fn run_real_in_scope(
                         original_path: original.clone(),
                         output_path: input.clone(),
                     },
-                    application,
                 )?;
                 if alpha["alpha_lost"]
                     .as_bool()
@@ -295,7 +278,6 @@ pub(crate) fn run_real_in_scope(
                     output_path: output.clone(),
                     original_path: original,
                 },
-                application,
             )?;
             Ok(json!({"retry_alpha": false, "output_path": output}))
         }

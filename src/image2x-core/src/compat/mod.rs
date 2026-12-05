@@ -8,7 +8,6 @@
 //! Compatibility suites, probes, planning and result reporting.
 
 pub(crate) mod compatibility_classic;
-pub(crate) mod compatibility_image;
 pub(crate) mod compatibility_localized;
 pub(crate) mod compatibility_plan;
 pub(crate) mod compatibility_policy;

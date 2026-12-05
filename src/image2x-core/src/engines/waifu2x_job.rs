@@ -111,7 +111,6 @@ pub(crate) fn run(
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            application,
             cancel,
         )?;
         let source = string(&prepared, "source")?.to_owned();
@@ -275,7 +274,6 @@ pub(crate) fn run(
                 denoise: job.denoise,
                 source_has_alpha: None,
             },
-            application,
             cancel,
         )?;
         if finished["retry_alpha"]

@@ -219,7 +219,6 @@ fn run_in_workspace(
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            application,
             &cancel,
         )?;
         let source = field(&prepared, "source")?.to_owned();
@@ -502,7 +501,6 @@ fn run_in_workspace(
                 denoise: job.denoise,
                 source_has_alpha: job.source_has_alpha,
             },
-            application,
             &cancel,
         )?;
         if finished["retry_alpha"]

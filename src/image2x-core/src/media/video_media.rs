@@ -86,17 +86,6 @@ pub(crate) fn output_path(path: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn text(path: &Path) -> Result<String, String> {
     let value = path.to_str().ok_or("path is not UTF-8")?;
-    #[cfg(windows)]
-    {
-        // Restore the drive/UNC syntax used by the existing Qt callers after
-        // canonicalization has added the Windows verbatim-path prefix.
-        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            return Ok(format!(r"\\{unc}"));
-        }
-        if let Some(drive) = value.strip_prefix(r"\\?\") {
-            return Ok(drive.to_owned());
-        }
-    }
     Ok(value.to_owned())
 }
 
@@ -109,24 +98,6 @@ pub(crate) fn execute(
 ) -> Result<String, String> {
     // The supervisor retains and reaps the child process group and both pipe
     // readers until it has finished, including cancellation and timeout paths.
-    #[cfg(windows)]
-    let executable = {
-        let relative = match program {
-            "ffprobe" => Some("ffprobe_waifu2xEX.exe"),
-            "ffmpeg" => Some("ffmpeg_waifu2xEX.exe"),
-            "sox" => Some("SoX/sox_waifu2xEX.exe"),
-            _ => None,
-        };
-        match relative {
-            Some(relative) => std::env::current_exe()
-                .map_err(|e| format!("backend executable: {e}"))?
-                .parent()
-                .ok_or("backend directory unavailable")?
-                .join(relative),
-            None => PathBuf::from(program),
-        }
-    };
-    #[cfg(not(windows))]
     let executable = PathBuf::from(program);
     let result = frame_process::run(&executable, args, cwd, deadline, cancel);
     if result.started && !result.finished {

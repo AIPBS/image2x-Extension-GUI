@@ -130,7 +130,6 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
         ImageMediaRequest::Inspect {
             input_path: job.original.clone()
         },
-        application,
         &cancel,
     ));
     if let EngineSettings::Anime(settings) = &mut job.settings {
@@ -160,7 +159,6 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            application,
             &cancel
         ));
         let source = field(&prepared, "source")?.to_owned();
@@ -290,7 +288,6 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     height: u32::try_from(height).map_err(|_| "invalid height")?,
                     aspect: job.aspect.clone(),
                 },
-                application,
                 &cancel,
             )?;
             resized
@@ -312,7 +309,6 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     Some(job.denoise)
                 },
             },
-            application,
             &cancel,
         )?;
         let input = field(&finished, "input_path")?.to_owned();
@@ -323,7 +319,6 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     original_path: job.original.clone(),
                     output_path: input.clone(),
                 },
-                application,
                 &cancel,
             )?;
             if alpha["alpha_lost"]
@@ -339,7 +334,6 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 output_path: output.clone(),
                 original_path: job.original.clone(),
             },
-            application,
             &cancel,
         )?;
         return Ok(json!({"succeeded": true, "cleanup_confirmed": true,

@@ -142,30 +142,7 @@ fn run(application: &str, parent: &str, cancel: &Cancellation) -> Result<(), Str
             Err(e) => return Err(format!("cannot create fixture directory: {e}")),
         }
     };
-    let outcome = if cfg!(target_os = "windows") {
-        crate::platform::compatibility_windows::run(
-            Path::new(application),
-            &directory,
-            cancel,
-            |event| {
-                match event["kind"].as_str() {
-                    Some("total") => lock()?.total = event["total"].as_u64().unwrap_or(0) as usize,
-                    Some("starting") => lock()?.events.push(event),
-                    Some("not_tested") => {
-                        let mut state = lock()?;
-                        state.results.push(event.clone());
-                        state.events.push(event);
-                    }
-                    _ => publish(event)?,
-                }
-                Ok(())
-            },
-        )
-    } else if cfg!(target_os = "linux") {
-        run_in(application, &directory, cancel)
-    } else {
-        Err("Compatibility checks are not available on this platform.".into())
-    };
+    let outcome = run_in(application, &directory, cancel);
     if outcome
         .as_ref()
         .err()
@@ -400,8 +377,6 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
     let (summary, details) = crate::compat::compatibility_policy::lines(&state.results);
     let (localized_summary, localized_details) =
         crate::compat::compatibility_localized::lines(&state.results);
-    let recommendation =
-        crate::compat::compatibility_policy::windows_recommendation(&state.results);
     let pair_policy = crate::compat::compatibility_policy::pair_policy(&state.results);
     let auto_waifu = state.results.iter().any(|event| {
         event["kind"] == "engine"
@@ -442,7 +417,7 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
                "incomplete_reason":incomplete_reason, "done":state.done, "total":state.total, "poll_after_ms":150,
                "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
                "localized_summary":localized_summary, "localized_details":localized_details,
-               "recommendation":recommendation, "auto_waifu":auto_waifu,
+               "auto_waifu":auto_waifu,
                "auto_waifu_selection":auto_waifu_selection, "pair_policy":pair_policy,
                "events":std::mem::take(&mut state.events)}),
     )

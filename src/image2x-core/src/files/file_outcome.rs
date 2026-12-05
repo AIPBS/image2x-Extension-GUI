@@ -133,7 +133,6 @@ pub(crate) fn animation(
     id: Option<&str>,
     request_id: &str,
     operation: crate::media::animation_flow::AnimationFlow,
-    application: &Path,
 ) -> io::Result<Value> {
     if let crate::media::animation_flow::AnimationFlow::Finish {
         source,
@@ -161,18 +160,16 @@ pub(crate) fn animation(
                 fs::hard_link(&source, &recovery)?;
                 fs::File::open(&recovery)?.sync_all()?;
                 fs::File::open(&parent)?.sync_all()?;
-                crate::media::animation_flow::run(request_id, operation, application).map_err(
-                    |error| {
-                        io::Error::other(format!(
-                            "{error}; recovery retained at {}",
-                            recovery.display()
-                        ))
-                    },
-                )
+                crate::media::animation_flow::run(request_id, operation).map_err(|error| {
+                    io::Error::other(format!(
+                        "{error}; recovery retained at {}",
+                        recovery.display()
+                    ))
+                })
             });
         }
     }
-    crate::media::animation_flow::run(request_id, operation, application).map_err(io::Error::other)
+    crate::media::animation_flow::run(request_id, operation).map_err(io::Error::other)
 }
 
 fn receipt(path: &Path, expected: &Value) -> io::Result<Option<io::Result<Value>>> {

@@ -31,39 +31,6 @@ const UNSUPPORTED: &[&str] = &[
     "rtx",
     "maxine",
 ];
-const WINDOWS: &[&str] = &[
-    "waifu",
-    "waifu_old",
-    "waifu_fp16",
-    "srmd",
-    "converter",
-    "anime_cpu",
-    "anime_gpu",
-    "caffe_cpu",
-    "caffe_gpu",
-    "caffe_cudnn",
-    "realsr",
-    "srmd_cuda",
-    "rife",
-    "cain",
-    "dain",
-    "ffmpeg",
-    "ffprobe",
-    "imagemagick",
-    "gifsicle",
-    "sox",
-];
-const WINDOWS_UNTESTED: &[&str] = &[
-    "realesrgan",
-    "realesrgan_cpu",
-    "realcugan",
-    "realcugan_cpu",
-    "ifrnet",
-    "ifrnet_cpu",
-    "rtx",
-    "maxine",
-    "apng",
-];
 
 fn string<'a>(object: &'a Value, key: &str) -> Result<&'a str, String> {
     object[key]
@@ -137,10 +104,7 @@ pub(crate) fn snapshot(
     let mut proprietary = BTreeMap::new();
     let mut actual_models = BTreeSet::new();
     let mut unsupported = BTreeMap::new();
-    let mut windows = BTreeMap::new();
     let mut classic = BTreeMap::new();
-    let mut not_tested = BTreeSet::new();
-    let mut seen_not_tested = false;
     for event in events {
         match event["kind"].as_str() {
             Some("engine") => {
@@ -204,13 +168,6 @@ pub(crate) fn snapshot(
                     insert_unique(&mut unsupported, key, option.clone())?;
                 }
             }
-            Some("windows") => {
-                let key = string(event, "key")?;
-                if !WINDOWS.contains(&key) {
-                    return Err(format!("unknown compatibility check: {key}"));
-                }
-                insert_unique(&mut windows, key, Value::Bool(flag(event, "passed")?))?;
-            }
             Some("classic") => {
                 let key = string(event, "key")?;
                 if !["waifu2x-converter", "anime4k"].contains(&key)
@@ -222,51 +179,22 @@ pub(crate) fn snapshot(
                 }
                 insert_unique(&mut classic, key, event.clone())?;
             }
-            Some("not_tested") => {
-                if seen_not_tested {
-                    return Err("duplicate not-tested result".into());
-                }
-                seen_not_tested = true;
-                for entry in event["keys"]
-                    .as_array()
-                    .ok_or("missing not-tested results")?
-                {
-                    let key = entry
-                        .as_str()
-                        .filter(|key| WINDOWS_UNTESTED.contains(key))
-                        .ok_or("invalid not-tested result")?;
-                    if !not_tested.insert(key.to_owned()) {
-                        return Err(format!("duplicate not-tested result: {key}"));
-                    }
-                }
-            }
             _ => return Err("invalid compatibility event".into()),
         }
     }
-    if cfg!(target_os = "windows") {
-        required(WINDOWS, &windows)?;
-        for key in WINDOWS_UNTESTED {
-            if !not_tested.contains(*key) {
-                return Err(format!("not-tested result not reported: {key}"));
-            }
-        }
-    } else if cfg!(target_os = "linux") {
-        let expected_models: BTreeSet<_> = planned_models.iter().cloned().collect();
-        if expected_models.len() != planned_models.len() || actual_models != expected_models {
-            return Err("compatibility model results do not match the plan".into());
-        }
-        required(ENGINES, &engines)?;
-        required(UTILITIES, &utilities)?;
-        required(UNSUPPORTED, &unsupported)?;
-        required(&["waifu2x-converter", "anime4k"], &classic)?;
-    } else {
-        return Err("compatibility checks are unavailable on this platform".into());
+    let expected_models: BTreeSet<_> = planned_models.iter().cloned().collect();
+    if expected_models.len() != planned_models.len() || actual_models != expected_models {
+        return Err("compatibility model results do not match the plan".into());
     }
+    required(ENGINES, &engines)?;
+    required(UTILITIES, &utilities)?;
+    required(UNSUPPORTED, &unsupported)?;
+    required(&["waifu2x-converter", "anime4k"], &classic)?;
     if total == 0 || done != total {
         return Err(format!("compatibility suite incomplete: {done}/{total}"));
     }
     Ok(
         json!({"engines":engines, "utilities":utilities, "proprietary":proprietary,
-              "unsupported":unsupported, "windows":windows, "not_tested":not_tested, "classic":classic}),
+              "unsupported":unsupported, "classic":classic}),
     )
 }

@@ -1,7 +1,6 @@
 //! SoX postprocessing and its owned temporary files.
 
 use std::fs::{self, DirBuilder};
-#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,10 +22,7 @@ impl Workspace {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
             let path = std::env::temp_dir().join(name);
-            #[cfg(unix)]
             let created = DirBuilder::new().mode(0o700).create(&path);
-            #[cfg(not(unix))]
-            let created = DirBuilder::new().create(&path);
             match created {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

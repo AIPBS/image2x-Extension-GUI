@@ -271,12 +271,10 @@ pub fn handle_line_with_disconnect(
             }
             hello
         }),
-        Request::ImageMedia { id, operation } => {
-            match image_media::run(&id, operation, application_directory) {
-                Ok(data) => Response::ok(id, "image_media_result", data),
-                Err(message) => Response::error(id, message),
-            }
-        }
+        Request::ImageMedia { id, operation } => match image_media::run(&id, operation) {
+            Ok(data) => Response::ok(id, "image_media_result", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::Ping { id } => Response::ok(id, "pong", serde_json::json!({})),
         Request::VideoWorkflowStart { id, workflow } => match video_workflow::start(workflow) {
             Ok(()) => Response::ok(id, "video_workflow_started", serde_json::json!({})),
@@ -499,17 +497,10 @@ pub fn handle_line_with_disconnect(
             id,
             operation_id,
             operation,
-        } => {
-            match file_outcome::animation(
-                operation_id.as_deref(),
-                &id,
-                operation,
-                application_directory,
-            ) {
-                Ok(data) => Response::ok(id, "animation_flow_result", data),
-                Err(message) => Response::error(id, message.to_string()),
-            }
-        }
+        } => match file_outcome::animation(operation_id.as_deref(), &id, operation) {
+            Ok(data) => Response::ok(id, "animation_flow_result", data),
+            Err(message) => Response::error(id, message.to_string()),
+        },
         Request::Animation { id, operation } => match animation::run(&id, operation) {
             Ok(data) => Response::ok(id, "animation_result", data),
             Err(message) => Response::error(id, message),

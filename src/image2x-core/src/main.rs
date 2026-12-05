@@ -5,20 +5,14 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-#[cfg(unix)]
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
-#[cfg(unix)]
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::thread;
 
 #[path = "platform/finish_disconnect.rs"]
 mod finish_disconnect;
-#[cfg(windows)]
-#[path = "platform/transport_windows.rs"]
-mod transport_windows;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -48,9 +42,6 @@ struct Arguments {
     runtime_directory: Option<PathBuf>,
     #[arg(long)]
     model_directory: Option<PathBuf>,
-    #[cfg(windows)]
-    #[arg(long)]
-    parent_pid: Option<u32>,
 }
 
 fn main() -> Result<()> {
@@ -116,10 +107,6 @@ fn main() -> Result<()> {
     if arguments.watch_ui_pipe {
         watch_ui_pipe()?;
     }
-    #[cfg(windows)]
-    if let Some(parent) = arguments.parent_pid {
-        transport_windows::watch_parent(parent)?;
-    }
     serve(&socket, &arguments.application_directory)
 }
 
@@ -150,7 +137,6 @@ fn watch_ui_pipe() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn serve(socket: &Path, application_directory: &Path) -> Result<()> {
     if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent)?;
@@ -191,11 +177,6 @@ fn serve(socket: &Path, application_directory: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn serve(socket: &Path, application_directory: &Path) -> Result<()> {
-    transport_windows::serve(socket, application_directory)
 }
 
 fn handle_connection(

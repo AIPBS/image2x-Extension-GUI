@@ -7,6 +7,17 @@
   binaries and build targets. Linux is the only supported platform.
 
 ### Changed
+- Move video planning for the Waifu2x/SRMD, RealSR and Real-ESRGAN upscalers,
+  the interpolation paths and the IFRNet frame arguments into the Rust backend.
+- Drop the duplicate Waifu2x Converter and Caffe video pipelines, which the
+  Rust upscale job already owns.
+- Move compatibility result decisions, including validated snapshot states,
+  classic-engine rules, unsupported-option states and probe event messages,
+  into the Rust backend.
+- Move runtime preflight, force-retry routing, the stop watchdog decision and
+  the finish-action countdown into the Rust backend.
+- Move queue row preparation, including auto-skip, animated PNG availability,
+  custom-resolution records and worker selection, into the Rust backend.
 - Move multi-GPU device rules, Anime4K device parsing, GIF engine choice and
   still-image alpha probes into the Rust backend.
 - Move queue worker choice, per-row thread counting, force-retry windows, and

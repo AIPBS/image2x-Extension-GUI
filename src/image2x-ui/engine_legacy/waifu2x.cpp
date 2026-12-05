@@ -918,18 +918,6 @@ int MainWindow::Waifu2xMainThread()
                         }
                         break;
                     }
-                case 5://realsr ncnn vulkan
-                    {
-                        if(*segmentDecision)
-                        {
-                            Realsr_NCNN_Vulkan_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            Realsr_NCNN_Vulkan_Video(currentRowNumber);
-                        }
-                        break;
-                    }
                 case 6://srmd cuda
                     {
                         if(*segmentDecision)

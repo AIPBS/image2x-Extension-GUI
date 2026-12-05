@@ -420,7 +420,8 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
         None => (false, None, None),
     };
     Ok(
-        json!({"running":state.running, "complete":complete, "decisions":decisions,
+        json!({"running":state.running, "complete":complete, "succeeded":complete && !state.failed,
+               "decisions":decisions,
                "incomplete_reason":incomplete_reason, "done":state.done, "total":state.total, "poll_after_ms":150,
                "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
                "localized_summary":localized_summary, "localized_details":localized_details,

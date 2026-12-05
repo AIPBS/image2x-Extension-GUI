@@ -34,6 +34,8 @@ pub struct InstallStatus {
     pub status_text: String,
     pub poll_after_ms: u64,
     pub status_timeout_ms: u64,
+    /// A finished installation whose outcome the presentation may report as success.
+    pub accepted: bool,
 }
 
 static ACTIVE: OnceLock<Mutex<Option<Arc<Mutex<InstallStatus>>>>> = OnceLock::new();
@@ -284,9 +286,17 @@ pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
             .to_owned(),
             poll_after_ms: 250,
             status_timeout_ms: 30000,
+            accepted: accepted(state.phase.as_str(), state.success, &state.caffe_outcome),
         }
     };
     Ok(result)
+}
+
+/// A finished installer counts when it succeeded. An optional Caffe build that
+/// skipped itself is still an accepted outcome, because every other engine
+/// remains usable and the skip message explains what was preserved.
+fn accepted(phase: &str, success: bool, caffe_outcome: &str) -> bool {
+    success && (phase != "caffe" || matches!(caffe_outcome, "installed" | "skipped"))
 }
 
 pub fn install_optional_caffe(runtime: &Path) -> io::Result<()> {
@@ -336,5 +346,28 @@ pub fn inventory(runtime: &Path, models: &Path) -> Inventory {
     Inventory {
         missing_distributable: still || frames,
         missing_proprietary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepted;
+
+    #[test]
+    fn optional_caffe_skips_count_as_an_accepted_outcome() {
+        assert!(accepted("caffe", true, "installed"));
+        assert!(accepted("caffe", true, "skipped"));
+        // A failed build or a missing outcome is reported as a failed download.
+        assert!(!accepted("caffe", true, "failed"));
+        assert!(!accepted("caffe", true, ""));
+        assert!(!accepted("caffe", false, "installed"));
+    }
+
+    #[test]
+    fn other_phases_count_only_when_the_installer_succeeded() {
+        for phase in ["distributable", "non-free", ""] {
+            assert!(accepted(phase, true, ""));
+            assert!(!accepted(phase, false, ""));
+        }
     }
 }

@@ -585,10 +585,11 @@ void MainWindow::startComponentPhase(bool proprietary)
         if (status.value(QStringLiteral("finished")).toBool())
         {
             poller->deleteLater();
+            // The core decides whether a finished installation counts as a success.
+            const bool accepted = status.value(QStringLiteral("accepted")).toBool();
             if (componentDownloadMode == ComponentDownloadMode::Caffe) {
-                const QString outcome = status.value("caffe_outcome").toString();
                 const QString detail = status.value("caffe_detail").toString();
-                if (status.value("success").toBool() && (outcome == "installed" || outcome == "skipped")) {
+                if (accepted) {
                     QMessageBox::information(this, tr("Optional Caffe runtime"), detail);
                     finishComponentDownload(true, detail);
                 } else {
@@ -598,8 +599,7 @@ void MainWindow::startComponentPhase(bool proprietary)
                 }
                 return;
             }
-            finishComponentDownload(status.value(QStringLiteral("success")).toBool(),
-                                    status.value(QStringLiteral("error")).toString());
+            finishComponentDownload(accepted, status.value(QStringLiteral("error")).toString());
         }
     });
     backendClient->sendRequest({
@@ -712,7 +712,8 @@ int MainWindow::Waifu2x_Compatibility_Test()
         {QStringLiteral("test_directory"), appDataDirectory.isEmpty() ? QString() : testDirectory}
     }, 30000);
     bool running = started.value(QStringLiteral("ok")).toBool();
-    bool suiteSucceeded = running;
+    bool suiteSucceeded = false;
+    bool failureReported = false;
     if (!running)
         emit Send_TextBrowser_NewMessage(tr("Unable to start compatibility checks: %1").arg(
             started.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
@@ -726,7 +727,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
         if (!response.value(QStringLiteral("ok")).toBool()) {
             emit Send_TextBrowser_NewMessage(tr("Compatibility progress failed: %1").arg(
                 response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString()));
-            suiteSucceeded = false;
+            failureReported = true;
             break;
         }
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
@@ -751,7 +752,7 @@ int MainWindow::Waifu2x_Compatibility_Test()
                 emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. Install the Linux runtime supplied with this application.").arg(name));
             } else if (kind == QStringLiteral("failure")) {
                 emit Send_TextBrowser_NewMessage(suiteFailure(message));
-                suiteSucceeded = false;
+                failureReported = true;
             } else if (kind == QStringLiteral("utility")) {
                 const QString diagnostic = message.value(QStringLiteral("guidance_applies")).toBool()
                     ? compatibilityGuidance(message.value(QStringLiteral("guidance_policy")).toObject())
@@ -774,20 +775,16 @@ int MainWindow::Waifu2x_Compatibility_Test()
             }
         }
         running = data.value(QStringLiteral("running")).toBool();
-        if (!running && !data.value(QStringLiteral("complete")).toBool()) {
-            if (suiteSucceeded) emit Send_TextBrowser_NewMessage(incompleteSuiteReason(
-                data.value(QStringLiteral("incomplete_reason")).toObject()));
-            suiteSucceeded = false;
-        }
         if (running) QThread::msleep(data.value(QStringLiteral("poll_after_ms")).toInt(150));
         else {
             for (const QJsonValue &line : data.value(QStringLiteral("localized_summary")).toArray()) summaryLines.append(compatibilityReportRow(line.toObject()));
             resultRows = data.value(QStringLiteral("localized_details")).toArray();
             decisions = data.value(QStringLiteral("decisions")).toObject();
-            if (suiteSucceeded && decisions.isEmpty()) {
-                emit Send_TextBrowser_NewMessage(tr("Compatibility suite did not complete."));
-                suiteSucceeded = false;
-            }
+            // The core decides whether a finished suite may be applied.
+            suiteSucceeded = data.value(QStringLiteral("succeeded")).toBool();
+            if (!suiteSucceeded && !failureReported)
+                emit Send_TextBrowser_NewMessage(incompleteSuiteReason(
+                    data.value(QStringLiteral("incomplete_reason")).toObject()));
         }
     }
     if (!suiteSucceeded)
@@ -1013,92 +1010,6 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
             on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(version);
         }
     }
-    return 0;
-    QtConcurrent::run(this, &MainWindow::Play_NFSound);//兼容性测试完成,播放提示音
-    /*
-    判断是否有必要部件不兼容,如果有则弹出提示
-    */
-    if (compatibilityRecommendation.value(QStringLiteral("warn_tools")).toBool())
-    {
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Notification"));
-        MSG->setText(tr("One of the essential plugins is not compatible with your PC, the software may not work normally on your PC.\n\nYou can try to re-install this software, this might solve the problem."));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
-    /*
-    判断插帧引擎是否全部不兼容
-    */
-    if (compatibilityRecommendation.value(QStringLiteral("warn_frames")).toBool())
-    {
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Notification"));
-        MSG->setText(tr("All of the Frame Interpolation engines are not compatible with your PC, so you will not be able to use the Frame Interpolation function."));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
-    //========== 提示是否需要自动调整引擎设定 ==========
-    QMessageBox Msg(QMessageBox::Question, QString(tr("Notification")), QString(tr("Do you need the software to automatically adjust the engine settings for you based on the compatibility test results?")));
-    Msg.setIcon(QMessageBox::Information);
-    QAbstractButton *pYesBtn = Msg.addButton(QString(tr("Yes")), QMessageBox::YesRole);
-    QAbstractButton *pNoBtn = Msg.addButton(QString(tr("No")), QMessageBox::NoRole);
-    Msg.exec();
-    if (Msg.clickedButton() == pYesBtn)
-    {
-        const QJsonValue frame = compatibilityRecommendation.value(QStringLiteral("frame"));
-        if (frame.isDouble()) {
-            ui->comboBox_Engine_VFI->setCurrentIndex(frame.toInt());
-            on_comboBox_Engine_VFI_currentIndexChanged(0);
-        }
-        const QJsonValue selected = compatibilityRecommendation.value(QStringLiteral("selection"));
-        if (selected.isObject()) {
-            const QJsonObject choice = selected.toObject();
-            const QJsonValue anime = choice.value(QStringLiteral("anime_gpu"));
-            if (anime.isBool()) isShowAnime4kWarning = false;
-            const int image = choice.value(QStringLiteral("image")).toInt();
-            ui->comboBox_Engine_Image->setCurrentIndex(image);
-            ui->comboBox_Engine_GIF->setCurrentIndex(image);
-            ui->comboBox_Engine_Video->setCurrentIndex(choice.value(QStringLiteral("video")).toInt());
-            on_comboBox_Engine_Image_currentIndexChanged(0);
-            on_comboBox_Engine_GIF_currentIndexChanged(0);
-            on_comboBox_Engine_Video_currentIndexChanged(0);
-            const QJsonValue version = choice.value(QStringLiteral("version"));
-            if (version.isDouble()) {
-                ui->comboBox_version_Waifu2xNCNNVulkan->setCurrentIndex(version.toInt());
-                on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(0);
-            }
-            const QJsonValue caffe = choice.value(QStringLiteral("caffe"));
-            if (caffe.isDouble()) ui->comboBox_ProcessMode_Waifu2xCaffe->setCurrentIndex(caffe.toInt());
-            if (anime.isBool()) {
-                ui->checkBox_GPUMode_Anime4K->setChecked(anime.toBool());
-                on_checkBox_GPUMode_Anime4K_stateChanged(0);
-            }
-            ui->tabWidget->setCurrentIndex(1);
-            return 0;
-        }
-        //啥引擎都不兼容,提示用户自行修复兼容性问题
-        QMessageBox *MSG_ = new QMessageBox();
-        MSG_->setWindowTitle(tr("Notification"));
-        MSG_->setText(tr("According to the compatibility test results, all engines are not compatible with your computer. Please try to fix the compatibility issue according to the following tutorial:\n\nFirst, try to update your graphics card driver. For the specific update method, please google it. After updating the graphics card driver, open the graphics card driver to see if the current driver supports vulkan (that is, see if can you check the vulkan Driver version and vulkan API version).\n\nIf the current driver supports vulkan but still can't use waifu2x-ncnn-vulkan normally, then manually download the latest version of the beta driver and install it. And then test again to see if your PC is compatible with waifu2x-ncnn-vulkan.\n\nIf it is still not compatible, please uninstall and reinstall the graphics driver and update the Windows OS."));
-        MSG_->setIcon(QMessageBox::Warning);
-        MSG_->setModal(true);
-        MSG_->show();
-        return 0;
-    }
-    if (Msg.clickedButton() == pNoBtn)
-    {
-        //提醒用户检查测试结果
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Notification"));
-        MSG->setText(tr("The compatibility test has been completed. Please check the test results and configure the engine settings based on the test results."));
-        MSG->setIcon(QMessageBox::Information);
-        MSG->setModal(true);
-        MSG->show();
-        return 0;
-    }
-    //===============
     return 0;
 }
 

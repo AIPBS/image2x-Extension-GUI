@@ -18,6 +18,8 @@
   the finish-action countdown into the Rust backend.
 - Move queue row preparation, including auto-skip, animated PNG availability,
   custom-resolution records and worker selection, into the Rust backend.
+- Move component-install acceptance and compatibility suite success decisions,
+  and drop the unreachable recommendation block, in the compatibility view.
 - Move multi-GPU device rules, Anime4K device parsing, GIF engine choice and
   still-image alpha probes into the Rust backend.
 - Move queue worker choice, per-row thread counting, force-retry windows, and

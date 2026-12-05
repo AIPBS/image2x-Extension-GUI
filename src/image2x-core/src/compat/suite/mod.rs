@@ -1,5 +1,6 @@
 //! Background Linux compatibility suite and incremental snapshots.
 mod classic;
+mod decisions;
 mod localized;
 mod result;
 use crate::ipc::cancel::frames::Cancellation;
@@ -374,9 +375,11 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
         return Err("Compatibility suite not found.".into());
     }
     state.last_poll = Some(Instant::now());
+    let events = std::mem::take(&mut state.events);
     let (summary, details) = crate::compat::policy::lines(&state.results);
     let (localized_summary, localized_details) =
         crate::compat::suite::localized::lines(&state.results);
+    let messages = crate::compat::suite::localized::messages(&events);
     let pair_policy = crate::compat::policy::pair_policy(&state.results);
     let auto_waifu = state.results.iter().any(|event| {
         event["kind"] == "engine"
@@ -395,8 +398,12 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
             &state.planned_models,
         ))
     };
-    let (complete, final_results, incomplete_reason) = match final_result {
-        Some(Ok(results)) => (true, Some(results), None),
+    let (complete, decisions, incomplete_reason) = match final_result {
+        Some(Ok(results)) => (
+            true,
+            Some(crate::compat::suite::decisions::applied(&results)),
+            None,
+        ),
         Some(Err(reason)) => {
             let (key, detail) =
                 if let Some(name) = reason.strip_prefix("compatibility check not reported: ") {
@@ -413,13 +420,13 @@ pub(crate) fn poll(suite_id: &str) -> Result<Value, String> {
         None => (false, None, None),
     };
     Ok(
-        json!({"running":state.running, "complete":complete, "final_results":final_results,
+        json!({"running":state.running, "complete":complete, "decisions":decisions,
                "incomplete_reason":incomplete_reason, "done":state.done, "total":state.total, "poll_after_ms":150,
                "show_gpu_support":state.show_gpu_support, "summary":summary, "details":details,
                "localized_summary":localized_summary, "localized_details":localized_details,
                "auto_waifu":auto_waifu,
                "auto_waifu_selection":auto_waifu_selection, "pair_policy":pair_policy,
-               "events":std::mem::take(&mut state.events)}),
+               "messages":messages}),
     )
 }
 

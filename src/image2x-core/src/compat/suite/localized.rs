@@ -1,4 +1,4 @@
-//! Structured report rows; wording is translated by the presentation.
+//! Structured report rows and log messages; wording is translated by the presentation.
 use serde_json::{json, Value};
 
 fn outcome(passed: bool) -> &'static str {
@@ -7,6 +7,67 @@ fn outcome(passed: bool) -> &'static str {
     } else {
         "no"
     }
+}
+
+fn utility_name(key: &str) -> &str {
+    match key {
+        "apng" => "APNG Tools",
+        "ffmpeg" => "FFmpeg",
+        "ffprobe" => "FFprobe",
+        "imagemagick" => "ImageMagick",
+        "gifsicle" => "Gifsicle",
+        "sox" => "SoX",
+        _ => key,
+    }
+}
+
+/// Rewrite recorded probe events as the log messages the UI displays.
+pub(crate) fn messages(events: &[Value]) -> Vec<Value> {
+    let mut messages = Vec::new();
+    for event in events {
+        match event["kind"].as_str().unwrap_or("") {
+            "starting" => messages.push(json!({"kind":"starting", "name":event["name"]})),
+            "unavailable" => messages.push(json!({"kind":"unavailable", "name":event["name"]})),
+            "error" => messages.push(json!({"kind":"failure",
+                "cancelled":event["key"] == "cancelled", "detail":event["detail"]})),
+            "utility" => messages.push(json!({"kind":"utility",
+                "name":utility_name(event["key"].as_str().unwrap_or("")),
+                "state":outcome(event["passed"].as_bool().unwrap_or(false)),
+                "diagnostic":event["diagnostic"], "guidance_applies":event["guidance_applies"],
+                "guidance_policy":event["guidance_policy"]})),
+            "engine" => {
+                let result = &event["result"];
+                messages.push(
+                    json!({"kind":"engine", "channel":"gpu", "name":event["name"],
+                    "state":outcome(result["gpu_passed"].as_bool().unwrap_or(false)),
+                    "diagnostic":result["gpu_diagnostic"],
+                    "diagnostic_code":result["gpu_diagnostic_code"],
+                    "device_name":result["gpu_device_name"]}),
+                );
+                if result["cpu_tested"].as_bool().unwrap_or(false) {
+                    messages.push(
+                        json!({"kind":"engine", "channel":"cpu", "name":event["name"],
+                        "state":outcome(result["cpu_passed"].as_bool().unwrap_or(false)),
+                        "diagnostic":result["cpu_diagnostic"]}),
+                    );
+                }
+            }
+            "unsupported" => {
+                let mut options = event["options"].as_array().cloned().unwrap_or_default();
+                // The UI lists these options by key; keep the same order.
+                options.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
+                for option in options {
+                    let tested = option["tested"].as_bool().unwrap_or(true);
+                    let passed = option["passed"].as_bool().unwrap_or(false);
+                    messages.push(json!({"kind":"unsupported", "name":option["name"],
+                        "advice":option["advice"],
+                        "state":if !tested {"not_tested"} else if passed {"yes"} else {"no"}}));
+                }
+            }
+            _ => {}
+        }
+    }
+    messages
 }
 
 pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
@@ -50,15 +111,7 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
             details.push(json!({"kind":"cpu", "name":name, "status":cpu}));
         } else if kind == "utility" {
             let key = event["key"].as_str().unwrap_or("");
-            let name = match key {
-                "apng" => "APNG Tools",
-                "ffmpeg" => "FFmpeg",
-                "ffprobe" => "FFprobe",
-                "imagemagick" => "ImageMagick",
-                "gifsicle" => "Gifsicle",
-                "sox" => "SoX",
-                _ => key,
-            };
+            let name = utility_name(key);
             let passed = event["passed"].as_bool().unwrap_or(false);
             summary.push(json!({"kind":"summary", "name":name, "status":outcome(passed)}));
             details.push(json!({"kind":"single", "name":name, "status":outcome(passed)}));

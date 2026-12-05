@@ -46,14 +46,34 @@ static QString incompleteSuiteReason(const QJsonObject &reason)
     return MainWindow::tr("Compatibility suite did not complete.");
 }
 
-static QString suiteFailure(const QJsonObject &event)
+static QString suiteFailure(const QJsonObject &message)
 {
-    const QString detail = event.value(QStringLiteral("detail")).toString();
+    const QString detail = message.value(QStringLiteral("detail")).toString();
     if (!detail.isEmpty())
         qWarning() << "Compatibility suite diagnostic:" << detail;
-    return event.value(QStringLiteral("key")).toString() == QStringLiteral("cancelled")
+    return message.value(QStringLiteral("cancelled")).toBool()
         ? MainWindow::tr("Compatibility suite was cancelled.")
         : MainWindow::tr("Compatibility suite failed. See the diagnostic log for details.");
+}
+
+static QString compatibilityAnswer(const QString &state)
+{
+    return state == QStringLiteral("yes") ? MainWindow::tr("Yes")
+         : state == QStringLiteral("no") ? MainWindow::tr("No")
+         : MainWindow::tr("Not tested");
+}
+
+static void applyIfSet(const QJsonValue &value, bool &target)
+{
+    if (value.isBool()) target = value.toBool();
+}
+
+static QString compatibilityDiagnostic(const QJsonObject &message)
+{
+    return message.value(QStringLiteral("diagnostic_code")).toString() == QStringLiteral("software_device")
+        ? MainWindow::tr("Vulkan selected the software renderer '%1'. Install the hardware Vulkan driver for this machine with the system package manager, then run the test again.")
+              .arg(message.value(QStringLiteral("device_name")).toString())
+        : message.value(QStringLiteral("diagnostic")).toString();
 }
 
 static QString compatibilityState(const QString &state)
@@ -669,19 +689,18 @@ int MainWindow::Waifu2x_Compatibility_Test()
         {QStringLiteral("dain"), {&isCompatible_DainNcnnVulkan, &isCompatible_DainNcnnVulkan_CPU}},
         {QStringLiteral("ifrnet"), {&isCompatible_IFRNetNcnnVulkan, &isCompatible_IFRNetNcnnVulkan_CPU}}
     };
-    const QMap<QString, QPair<QString, bool *>> utilities = {
-        {QStringLiteral("apng"), {QStringLiteral("APNG Tools"), &isCompatible_APNG}},
-        {QStringLiteral("ffmpeg"), {QStringLiteral("FFmpeg"), &isCompatible_FFmpeg}},
-        {QStringLiteral("ffprobe"), {QStringLiteral("FFprobe"), &isCompatible_FFprobe}},
-        {QStringLiteral("imagemagick"), {QStringLiteral("ImageMagick"), &isCompatible_ImageMagick}},
-        {QStringLiteral("gifsicle"), {QStringLiteral("Gifsicle"), &isCompatible_Gifsicle}},
-        {QStringLiteral("sox"), {QStringLiteral("SoX"), &isCompatible_SoX}}
+    const QMap<QString, bool *> utilities = {
+        {QStringLiteral("apng"), &isCompatible_APNG},
+        {QStringLiteral("ffmpeg"), &isCompatible_FFmpeg},
+        {QStringLiteral("ffprobe"), &isCompatible_FFprobe},
+        {QStringLiteral("imagemagick"), &isCompatible_ImageMagick},
+        {QStringLiteral("gifsicle"), &isCompatible_Gifsicle},
+        {QStringLiteral("sox"), &isCompatible_SoX}
     };
-    QJsonObject finalResults;
     QStringList summaryLines;
     QJsonArray resultRows;
+    QJsonObject decisions;
     bool showGpuSupport = false;
-    bool autoWaifu = false;
     QJsonObject autoWaifuSelection;
     QJsonObject pairPolicy;
     const QString suiteId = QString::number(QRandomGenerator::global()->generate64());
@@ -712,7 +731,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
         showGpuSupport = data.value(QStringLiteral("show_gpu_support")).toBool();
-        autoWaifu = data.value(QStringLiteral("auto_waifu")).toBool();
         autoWaifuSelection = data.value(QStringLiteral("auto_waifu_selection")).toObject();
         pairPolicy = data.value(QStringLiteral("pair_policy")).toObject();
         const int done = data.value(QStringLiteral("done")).toInt();
@@ -721,40 +739,38 @@ int MainWindow::Waifu2x_Compatibility_Test()
             ui->progressBar_CompatibilityTest->setRange(0, total);
             ui->progressBar_CompatibilityTest->setValue(done);
         }, Qt::QueuedConnection);
-        for (const QJsonValue &value : data.value(QStringLiteral("events")).toArray()) {
-            const QJsonObject event = value.toObject();
-            const QString kind = event.value(QStringLiteral("kind")).toString();
-            const QString key = event.value(QStringLiteral("key")).toString();
+        for (const QJsonValue &value : data.value(QStringLiteral("messages")).toArray()) {
+            const QJsonObject message = value.toObject();
+            const QString kind = message.value(QStringLiteral("kind")).toString();
+            const QString name = message.value(QStringLiteral("name")).toString();
+            const QString state = message.value(QStringLiteral("state")).toString();
+            const QString answer = compatibilityAnswer(state);
             if (kind == QStringLiteral("starting")) {
-                emit Send_TextBrowser_NewMessage(tr("Testing %1, please wait.").arg(event.value(QStringLiteral("name")).toString()));
+                emit Send_TextBrowser_NewMessage(tr("Testing %1, please wait.").arg(name));
             } else if (kind == QStringLiteral("unavailable")) {
-                emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. Install the Linux runtime supplied with this application.")
-                    .arg(event.value(QStringLiteral("name")).toString()));
-            } else if (kind == QStringLiteral("error")) {
-                emit Send_TextBrowser_NewMessage(suiteFailure(event));
+                emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. Install the Linux runtime supplied with this application.").arg(name));
+            } else if (kind == QStringLiteral("failure")) {
+                emit Send_TextBrowser_NewMessage(suiteFailure(message));
                 suiteSucceeded = false;
-            } else if (kind == QStringLiteral("utility") && utilities.contains(key)) {
-                const auto utility = utilities.value(key);
-                const QJsonValue passed = event.value(QStringLiteral("passed"));
-                QString diagnostic = event.value(QStringLiteral("diagnostic")).toString();
-                if (event.value(QStringLiteral("guidance_applies")).toBool())
-                    diagnostic = compatibilityGuidance(event.value(QStringLiteral("guidance_policy")).toObject());
-                emit Send_TextBrowser_NewMessage(tr("Compatible with %1: %2. %3").arg(
-                    utility.first, !passed.isBool() ? tr("Not tested") : passed.toBool() ? tr("Yes") : tr("No"), diagnostic));
+            } else if (kind == QStringLiteral("utility")) {
+                const QString diagnostic = message.value(QStringLiteral("guidance_applies")).toBool()
+                    ? compatibilityGuidance(message.value(QStringLiteral("guidance_policy")).toObject())
+                    : message.value(QStringLiteral("diagnostic")).toString();
+                emit Send_TextBrowser_NewMessage(tr("Compatible with %1: %2. %3").arg(name, answer, diagnostic));
             } else if (kind == QStringLiteral("engine")) {
-                const QString name = event.value(QStringLiteral("name")).toString();
-                const QJsonObject result = event.value(QStringLiteral("result")).toObject();
-                const QJsonValue gpu = result.value(QStringLiteral("gpu_passed"));
-                const QJsonValue cpu = result.value(QStringLiteral("cpu_passed"));
-                QString gpuDiagnostic = result.value(QStringLiteral("gpu_diagnostic")).toString();
-                if (result.value(QStringLiteral("gpu_diagnostic_code")).toString() == QStringLiteral("software_device"))
-                    gpuDiagnostic = tr("Vulkan selected the software renderer '%1'. Install the hardware Vulkan driver for this machine with the system package manager, then run the test again.")
-                        .arg(result.value(QStringLiteral("gpu_device_name")).toString());
-                emit Send_TextBrowser_NewMessage(tr("Compatible with %1 (GPU): %2. %3").arg(
-                    name, !gpu.isBool() ? tr("Not tested") : gpu.toBool() ? tr("Yes") : tr("No"), gpuDiagnostic));
-                if (result.value(QStringLiteral("cpu_tested")).toBool())
-                    emit Send_TextBrowser_NewMessage(tr("Compatible with %1 (CPU): %2. %3").arg(
-                        name, !cpu.isBool() ? tr("Not tested") : cpu.toBool() ? tr("Yes") : tr("No"), result.value(QStringLiteral("cpu_diagnostic")).toString()));
+                const QString channel = message.value(QStringLiteral("channel")).toString();
+                emit Send_TextBrowser_NewMessage(
+                    (channel == QStringLiteral("gpu")
+                        ? tr("Compatible with %1 (GPU): %2. %3")
+                        : tr("Compatible with %1 (CPU): %2. %3"))
+                        .arg(name, answer, compatibilityDiagnostic(message)));
+            } else if (kind == QStringLiteral("unsupported")) {
+                const QString advice = message.value(QStringLiteral("advice")).toString();
+                const QString text = state == QStringLiteral("not_tested")
+                    ? tr("Compatible with %1: Not tested. %2").arg(name, advice)
+                    : state == QStringLiteral("yes") ? tr("Compatible with %1: Yes.").arg(name)
+                    : tr("Compatible with %1: No. %2").arg(name, advice);
+                emit Send_TextBrowser_NewMessage(text);
             }
         }
         running = data.value(QStringLiteral("running")).toBool();
@@ -767,15 +783,11 @@ int MainWindow::Waifu2x_Compatibility_Test()
         else {
             for (const QJsonValue &line : data.value(QStringLiteral("localized_summary")).toArray()) summaryLines.append(compatibilityReportRow(line.toObject()));
             resultRows = data.value(QStringLiteral("localized_details")).toArray();
-            const QJsonValue selection = data.value(QStringLiteral("auto_waifu_selection"));
-            if (autoWaifu && selection.isUndefined())
-                autoWaifuSelection = QJsonObject{{QStringLiteral("image_engine"), 0}, {QStringLiteral("waifu_version"), 0}};
-            if (!data.value(QStringLiteral("auto_waifu")).isBool()
-                || (autoWaifu && !selection.isObject() && !selection.isUndefined())
-                || (!autoWaifu && !selection.isNull() && !selection.isUndefined()))
+            decisions = data.value(QStringLiteral("decisions")).toObject();
+            if (suiteSucceeded && decisions.isEmpty()) {
+                emit Send_TextBrowser_NewMessage(tr("Compatibility suite did not complete."));
                 suiteSucceeded = false;
-            if (!data.value(QStringLiteral("final_results")).isObject()) suiteSucceeded = false;
-            else finalResults = data.value(QStringLiteral("final_results")).toObject();
+            }
         }
     }
     if (!suiteSucceeded)
@@ -795,11 +807,10 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }, Qt::QueuedConnection);
         return 1;
     }
-    const QJsonObject engineResults = finalResults.value(QStringLiteral("engines")).toObject();
-    const QJsonObject utilityResults = finalResults.value(QStringLiteral("utilities")).toObject();
-    const QJsonObject proprietarySnapshot = finalResults.value(QStringLiteral("proprietary")).toObject();
-    const QJsonObject unsupportedSnapshot = finalResults.value(QStringLiteral("unsupported")).toObject();
-    const QJsonObject classicSnapshot = finalResults.value(QStringLiteral("classic")).toObject();
+    const QJsonObject engineResults = decisions.value(QStringLiteral("engines")).toObject();
+    const QJsonObject utilityResults = decisions.value(QStringLiteral("utilities")).toObject();
+    const QJsonObject unsupportedResults = decisions.value(QStringLiteral("unsupported")).toObject();
+    const QJsonObject classicResults = decisions.value(QStringLiteral("classic")).toObject();
     const QMap<QString, bool *> unsupportedTargets = {
         {"waifu_fp16", &isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P},
         {"waifu_old", &isCompatible_Waifu2x_NCNN_Vulkan_OLD},
@@ -808,72 +819,12 @@ int MainWindow::Waifu2x_Compatibility_Test()
         {"caffe_cudnn", &isCompatible_Waifu2x_Caffe_cuDNN}, {"rtx", &isCompatible_RTXSuperRes},
         {"maxine", &isCompatible_NvidiaMaxine}
     };
-    bool valid = finalResults.value(QStringLiteral("engines")).isObject()
-        && finalResults.value(QStringLiteral("utilities")).isObject()
-        && finalResults.value(QStringLiteral("proprietary")).isObject()
-        && finalResults.value(QStringLiteral("unsupported")).isObject();
-    valid = valid && finalResults.value(QStringLiteral("classic")).isObject();
-    for (const QString &engine : {QStringLiteral("anime4k"), QStringLiteral("waifu2x-converter")}) {
-        const QJsonObject item = classicSnapshot.value(engine).toObject();
-        const QStringList states{QStringLiteral("pass"), QStringLiteral("fail"), QStringLiteral("not_tested")};
-        valid = valid && states.contains(item.value("cpu_state").toString())
-            && states.contains(item.value("gpu_state").toString());
-    }
-    if (autoWaifu) {
-        const QJsonValue engine = autoWaifuSelection.value(QStringLiteral("image_engine"));
-        const QJsonValue version = autoWaifuSelection.value(QStringLiteral("waifu_version"));
-        valid = valid && engine.isDouble() && version.isDouble()
-            && engine.toDouble() == double(engine.toInt(-1))
-            && version.toDouble() == double(version.toInt(-1))
-            && engine.toInt(-1) >= 0 && version.toInt(-1) >= 0;
-    }
-    for (auto it = results.cbegin(); it != results.cend(); ++it) {
-        const QJsonValue value = engineResults.value(it.key());
-        const QJsonObject item = value.toObject();
-        valid = valid && value.isObject() && item.value(QStringLiteral("gpu_passed")).isBool()
-            && item.value(QStringLiteral("cpu_passed")).isBool() && item.value(QStringLiteral("cpu_tested")).isBool();
-    }
-    for (auto it = utilities.cbegin(); it != utilities.cend(); ++it)
-        valid = valid && utilityResults.value(it.key()).isBool();
-    for (auto it = unsupportedTargets.cbegin(); it != unsupportedTargets.cend(); ++it) {
-        const QJsonValue value = unsupportedSnapshot.value(it.key());
-        const QJsonObject item = value.toObject();
-        valid = valid && value.isObject() && item.value(QStringLiteral("passed")).isBool()
-            && item.value(QStringLiteral("name")).isString() && item.value(QStringLiteral("advice_code")).isString();
-        if (it.key() == "srmd_cuda" || it.key().startsWith("caffe_"))
-            valid = valid && item.value(QStringLiteral("tested")).isBool();
-    }
-    QMap<QString, QJsonObject> proprietaryResults;
-    for (auto it = proprietarySnapshot.constBegin(); it != proprietarySnapshot.constEnd(); ++it) {
-        const QJsonObject item = it.value().toObject();
-        valid = valid && it.value().isObject() && item.value(QStringLiteral("compatible")).isBool()
-            && item.value(QStringLiteral("gpu_state")).isString() && item.value(QStringLiteral("cpu_state")).isString();
-        proprietaryResults.insert(it.key(), item);
-    }
-    if (!valid) {
-        emit Send_TextBrowser_NewMessage(tr("Compatibility suite did not complete."));
-        QMetaObject::invokeMethod(this, [this] {
-            Finish_progressBar_CompatibilityTest();
-            ui->tab_Home->setEnabled(true); Start_SystemTrayIcon->setEnabled(true);
-            ui->tab_EngineSettings->setEnabled(true); ui->tab_VideoSettings->setEnabled(true);
-            ui->tab_AdditionalSettings->setEnabled(true); ui->pushButton_compatibilityTest->setEnabled(true);
-            ui->pushButton_compatibilityTest->setText(tr("Start compatibility test"));
-        }, Qt::QueuedConnection);
-        return 1;
-    }
-    const QJsonObject anime = classicSnapshot.value("anime4k").toObject();
-    const QString animeCpu = anime.value("cpu_state").toString();
-    const QString animeGpu = anime.value("gpu_state").toString();
-    if (animeCpu != "not_tested") isCompatible_Anime4k_CPU = animeCpu == "pass";
-    if (animeGpu != "not_tested") isCompatible_Anime4k_GPU = animeGpu == "pass";
-    const QJsonObject converter = classicSnapshot.value("waifu2x-converter").toObject();
-    const QString converterCpu = converter.value("cpu_state").toString();
-    const QString converterGpu = converter.value("gpu_state").toString();
-    if (converterCpu == "pass" || converterGpu == "pass") isCompatible_Waifu2x_Converter = true;
-    else if (converterCpu == "fail" && converterGpu == "fail") isCompatible_Waifu2x_Converter = false;
+    applyIfSet(classicResults.value(QStringLiteral("anime_cpu")), isCompatible_Anime4k_CPU);
+    applyIfSet(classicResults.value(QStringLiteral("anime_gpu")), isCompatible_Anime4k_GPU);
+    applyIfSet(classicResults.value(QStringLiteral("converter")), isCompatible_Waifu2x_Converter);
     compatibilityResultRows = resultRows;
     compatibilityShowGpuSupport = showGpuSupport;
-    compatibilityAutoWaifuSelection = autoWaifu ? autoWaifuSelection : QJsonObject();
+    compatibilityAutoWaifuSelection = autoWaifuSelection;
     compatibilityPairPolicy = pairPolicy;
     for (auto it = results.cbegin(); it != results.cend(); ++it) {
         const QJsonObject value = engineResults.value(it.key()).toObject();
@@ -881,12 +832,13 @@ int MainWindow::Waifu2x_Compatibility_Test()
         *it.value().second = value.value(QStringLiteral("cpu_passed")).toBool();
     }
     for (auto it = utilities.cbegin(); it != utilities.cend(); ++it)
-        *it.value().second = utilityResults.value(it.key()).toBool();
-    QMetaObject::invokeMethod(this, [this, proprietaryResults] {
-        for (auto it = proprietaryResults.cbegin(); it != proprietaryResults.cend(); ++it) {
+        *it.value() = utilityResults.value(it.key()).toBool();
+    QMetaObject::invokeMethod(this, [this, decisions] {
+        const QJsonObject proprietaryResults = decisions.value(QStringLiteral("proprietary")).toObject();
+        for (auto it = proprietaryResults.constBegin(); it != proprietaryResults.constEnd(); ++it) {
             QCheckBox *checkbox = proprietaryCompatibilityCheckboxes.value(it.key(), nullptr);
             if (!checkbox || !checkbox->isEnabledTo(proprietaryCompatibilityGroup)) continue;
-            const QJsonObject result = it.value();
+            const QJsonObject result = it.value().toObject();
             checkbox->setChecked(result.value(QStringLiteral("compatible")).toBool());
             checkbox->setProperty("compatibilityResult", result.toVariantMap());
             checkbox->setToolTip(tr("GPU: %1; CPU fallback: %2").arg(
@@ -895,17 +847,9 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }
     }, Qt::QueuedConnection);
     for (auto it = unsupportedTargets.cbegin(); it != unsupportedTargets.cend(); ++it) {
-        const QJsonObject option = unsupportedSnapshot.value(it.key()).toObject();
-        if (option.value(QStringLiteral("tested")).isBool() && !option.value(QStringLiteral("tested")).toBool()) {
-            emit Send_TextBrowser_NewMessage(tr("Compatible with %1: Not tested. %2").arg(
-                option.value(QStringLiteral("name")).toString(), option.value(QStringLiteral("advice")).toString()));
-            continue;
-        }
-        *it.value() = option.value(QStringLiteral("passed")).toBool();
-        const QString name = option.value(QStringLiteral("name")).toString();
-        if (*it.value()) emit Send_TextBrowser_NewMessage(tr("Compatible with %1: Yes.").arg(name));
-        else emit Send_TextBrowser_NewMessage(tr("Compatible with %1: No. %2").arg(
-            name, option.value(QStringLiteral("advice")).toString()));
+        const QJsonObject option = unsupportedResults.value(it.key()).toObject();
+        if (option.value(QStringLiteral("checked")).toBool())
+            *it.value() = option.value(QStringLiteral("passed")).toBool();
     }
 
     for (const QString &line : summaryLines) emit Send_TextBrowser_NewMessage(line);

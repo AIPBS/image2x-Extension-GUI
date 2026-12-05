@@ -149,7 +149,7 @@ pub(crate) fn execute_with_connection(
             {
                 return Err("invalid recovery paths".into());
             }
-            return crate::state::finish_recovery::inspect(Path::new(&marker), Path::new(&queue));
+            return super::recovery::inspect(Path::new(&marker), Path::new(&queue));
         }
     };
     if !(1..=4).contains(&action) {

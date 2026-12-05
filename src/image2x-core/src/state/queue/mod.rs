@@ -1,5 +1,8 @@
 //! Queue state transitions shared by all media types.
 
+pub mod progress;
+pub mod slots;
+
 use serde::{Deserialize, Serialize};
 
 /// Plan a category removal without modifying the caller's queue snapshot.

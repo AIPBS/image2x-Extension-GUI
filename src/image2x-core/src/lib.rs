@@ -35,11 +35,7 @@ use files::{file_discovery, file_outcome};
 use image::{image_media, resolution};
 use install::network;
 use ipc::{cancel::discovery as discovery_cancel, frame_cancel};
-use media::{
-    animation, apng_job, apng_progress, gif_job, gif_progress, video_assembly,
-    video_interpolation_job, video_job_progress, video_media, video_orchestration, video_policy,
-    video_prepare, video_progress, video_real_job, video_upscale_job, video_workflow,
-};
+use media::{animation, apng, gif, video};
 use runtime::engine_identity;
 use runtime::gpu::{detection as engine_gpu_detection, support as gpu_support};
 use state::{
@@ -284,27 +280,33 @@ pub fn handle_line_with_disconnect(
             Err(message) => Response::error(id, message),
         },
         Request::Ping { id } => Response::ok(id, "pong", serde_json::json!({})),
-        Request::VideoWorkflowStart { id, workflow } => match video_workflow::start(workflow) {
-            Ok(()) => Response::ok(id, "video_workflow_started", serde_json::json!({})),
-            Err(message) => Response::error(id, message),
-        },
-        Request::VideoWorkflowPoll { id, job_id } => match video_workflow::poll(&job_id) {
-            Ok(data) => Response::ok(id, "video_workflow_action", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::VideoWorkflowStart { id, workflow } => {
+            match video::interpolation::workflow::start(workflow) {
+                Ok(()) => Response::ok(id, "video_workflow_started", serde_json::json!({})),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::VideoWorkflowPoll { id, job_id } => {
+            match video::interpolation::workflow::poll(&job_id) {
+                Ok(data) => Response::ok(id, "video_workflow_action", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::VideoWorkflowRespond {
             id,
             job_id,
             sequence,
             error,
-        } => match video_workflow::respond(&job_id, sequence, error) {
+        } => match video::interpolation::workflow::respond(&job_id, sequence, error) {
             Ok(()) => Response::ok(id, "video_workflow_acknowledged", serde_json::json!({})),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoWorkflowCancel { id, job_id } => match video_workflow::cancel(&job_id) {
-            Ok(()) => Response::ok(id, "video_workflow_cancelled", serde_json::json!({})),
-            Err(message) => Response::error(id, message),
-        },
+        Request::VideoWorkflowCancel { id, job_id } => {
+            match video::interpolation::workflow::cancel(&job_id) {
+                Ok(()) => Response::ok(id, "video_workflow_cancelled", serde_json::json!({})),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::DiscoverFiles { id, request } => match discovery_cancel::register(&id) {
             Ok(reservation) => {
                 let result = file_discovery::discover(&request, &reservation.cancellation);
@@ -517,78 +519,85 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "animation_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoMedia { id, job } => match video_media::run_request(&id, &job) {
+        Request::VideoMedia { id, job } => match video::media::run_request(&id, &job) {
             Ok(data) => Response::ok(id, "video_media_result", data),
             Err(message) => Response::error(id, message),
         },
         Request::VideoUpscale { id, job } => {
             video_response(id, "video_upscale_result", |id, notice| {
-                video_upscale_job::run(application_directory, id, &job, notice)
+                video::upscale::job::run(application_directory, id, &job, notice)
             })
         }
-        Request::VideoAssembly { id, job } => match video_assembly::run(&id, &job) {
+        Request::VideoAssembly { id, job } => match video::output::assembly::run(&id, &job) {
             Ok(data) => Response::ok(id, "video_assembly_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoPrepare { id, job } => match video_prepare::run(&id, &job) {
+        Request::VideoPrepare { id, job } => match video::prepare::job::run(&id, &job) {
             Ok(data) => Response::ok(id, "video_prepare_result", data),
             Err(message) => Response::error(id, message),
         },
         Request::ProcessVideoReal { id, job } => {
             video_response(id, "video_real_result", |id, notice| {
-                video_real_job::run(application_directory, id, &job, notice)
+                video::real::job::run(application_directory, id, &job, notice)
             })
         }
         Request::ProcessVideoInterpolation { id, job } => {
             video_response(id, "video_interpolation_result", |id, notice| {
-                video_interpolation_job::run(application_directory, id, &job.into(), notice)
+                video::interpolation::job::run(application_directory, id, &job.into(), notice)
             })
         }
-        Request::VideoJobProgress { id, target_id } => match video_job_progress::poll(&target_id) {
-            Ok(data) => Response::ok(id, "video_job_progress", data),
-            Err(message) => Response::error(id, message),
-        },
-        Request::VideoPolicy { id, policy } => match video_policy::run(&policy) {
+        Request::VideoJobProgress { id, target_id } => {
+            match video::job_progress::poll(&target_id) {
+                Ok(data) => Response::ok(id, "video_job_progress", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::VideoPolicy { id, policy } => match video::policy::run(&policy) {
             Ok(data) => Response::ok(id, "video_policy_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoProgress { id, progress } => match video_progress::write(&progress) {
+        Request::VideoProgress { id, progress } => match video::segment::progress::write(&progress)
+        {
             Ok(()) => Response::ok(id, "video_progress_result", serde_json::json!({})),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoInitialize { id, config } => match video_progress::initialize(&config) {
-            Ok(()) => Response::ok(id, "video_initialize_result", serde_json::json!({})),
-            Err(message) => Response::error(id, message),
-        },
-        Request::VideoAdvance { id, segment } => match video_progress::advance(&segment) {
-            Ok(start_time) => Response::ok(
-                id,
-                "video_advance_result",
-                serde_json::json!({"start_time": start_time}),
-            ),
-            Err(message) => Response::error(id, message),
-        },
-        Request::VideoNext { id, segment } => match video_orchestration::next(&segment) {
+        Request::VideoInitialize { id, config } => {
+            match video::segment::progress::initialize(&config) {
+                Ok(()) => Response::ok(id, "video_initialize_result", serde_json::json!({})),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::VideoAdvance { id, segment } => {
+            match video::segment::progress::advance(&segment) {
+                Ok(start_time) => Response::ok(
+                    id,
+                    "video_advance_result",
+                    serde_json::json!({"start_time": start_time}),
+                ),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::VideoNext { id, segment } => match video::orchestration::next(&segment) {
             Ok(data) => Response::ok(id, "video_next_result", data),
             Err(message) => Response::error(id, message),
         },
         Request::ProcessGif { id, job } => {
-            match gif_job::run_request(application_directory, &id, &job) {
+            match gif::job::run_request(application_directory, &id, &job) {
                 Ok(data) => Response::ok(id, "gif_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
         Request::ProcessApng { id, job } => {
-            match apng_job::run_request(application_directory, &id, &job) {
+            match apng::job::run_request(application_directory, &id, &job) {
                 Ok(data) => Response::ok(id, "apng_result", data),
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::ApngProgress { id, target_id } => match apng_progress::poll(&target_id) {
+        Request::ApngProgress { id, target_id } => match apng::progress::poll(&target_id) {
             Ok(data) => Response::ok(id, "apng_progress", data),
             Err(message) => Response::error(id, message),
         },
-        Request::GifProgress { id, target_id } => match gif_progress::poll(&target_id) {
+        Request::GifProgress { id, target_id } => match gif::progress::poll(&target_id) {
             Ok(data) => Response::ok(id, "gif_progress", data),
             Err(message) => Response::error(id, message),
         },

@@ -233,12 +233,14 @@ impl Stages for Adapter<'_> {
         if names.iter().all(|name| scaled.join(name).is_file()) {
             let identity = self.independent_identity()?;
             if crate::media::video_segment_evidence::check(
-                &self.root,
-                segment.start,
-                segment.duration,
-                &identity,
-                self.width,
-                self.height,
+                &crate::media::video_segment_evidence::Snapshot {
+                    root: &self.root,
+                    start: segment.start,
+                    duration: segment.duration,
+                    identity: &identity,
+                    width: self.width,
+                    height: self.height,
+                },
                 scaled,
                 names,
                 self.cancel,
@@ -333,12 +335,14 @@ impl Stages for Adapter<'_> {
         }
         let identity = self.independent_identity()?;
         crate::media::video_segment_evidence::write(
-            &self.root,
-            segment.start,
-            segment.duration,
-            &identity,
-            self.width,
-            self.height,
+            &crate::media::video_segment_evidence::Snapshot {
+                root: &self.root,
+                start: segment.start,
+                duration: segment.duration,
+                identity: &identity,
+                width: self.width,
+                height: self.height,
+            },
             output,
             self.cancel,
         )?;

@@ -515,12 +515,14 @@ pub(crate) fn run(
                     };
                 let result = if let Some(source_size) = source_size {
                     crate::media::video_recovery::reconstruct(
-                        application,
+                        &crate::media::video_recovery::Scope {
+                            application,
+                            deadline,
+                            cancellation,
+                        },
                         &engine,
                         &names,
                         source_size,
-                        deadline,
-                        cancellation,
                         &mut select,
                         &mut progress,
                     )?

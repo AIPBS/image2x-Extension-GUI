@@ -242,10 +242,12 @@ fn matching_preparation(root: &Path, child: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     // Fresh jobs have no digest attestation; they must identify this exact fresh cache.
-    if parent_version.is_none() && child_version.is_none() && parent_source == child_source {
-        if fresh_identity(root, key) {
-            return Ok(true);
-        }
+    if parent_version.is_none()
+        && child_version.is_none()
+        && parent_source == child_source
+        && fresh_identity(root, key)
+    {
+        return Ok(true);
     }
     // Different snapshot/original marker generations are safe only with the exact
     // completed content attestation shared by both cache keys.
@@ -352,13 +354,11 @@ fn inspect(
                     path.display()
                 ));
             }
-            if name.starts_with("segment-") {
-                if !matching_preparation(root, &path)? {
-                    return Err(format!(
-                        "video cache ownership is unconfirmed at {}",
-                        path.display()
-                    ));
-                }
+            if name.starts_with("segment-") && !matching_preparation(root, &path)? {
+                return Err(format!(
+                    "video cache ownership is unconfirmed at {}",
+                    path.display()
+                ));
             }
             if name == "segments" && !path.join(".owner").is_file() {
                 return Err(format!(

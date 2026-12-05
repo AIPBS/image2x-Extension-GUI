@@ -42,6 +42,17 @@ fn same(left: &Path, right: &Path, cancel: &Cancellation) -> Result<bool, String
     }
 }
 
+/// One segment's owned snapshot: the root that holds its proofs and the values
+/// that identify it.
+pub(crate) struct Snapshot<'a> {
+    pub root: &'a Path,
+    pub start: i32,
+    pub duration: i32,
+    pub identity: &'a str,
+    pub width: u32,
+    pub height: u32,
+}
+
 fn manifest(
     start: i32,
     duration: i32,
@@ -66,24 +77,28 @@ fn manifest(
 
 /// Keep a private byte-for-byte snapshot; a final marker publishes its completeness.
 pub(crate) fn write(
-    root: &Path,
-    start: i32,
-    duration: i32,
-    identity: &str,
-    width: u32,
-    height: u32,
+    snapshot: &Snapshot<'_>,
     frames: &Path,
     cancel: &Cancellation,
 ) -> Result<(), String> {
+    let start = snapshot.start;
+    let duration = snapshot.duration;
     let mut names = fs::read_dir(frames)
         .map_err(|e| format!("video evidence: {e}"))?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("video evidence: {e}"))?;
     names.sort();
-    let data = manifest(start, duration, identity, width, height, &names)?;
+    let data = manifest(
+        start,
+        duration,
+        snapshot.identity,
+        snapshot.width,
+        snapshot.height,
+        &names,
+    )?;
     for _ in 0..128 {
-        let directory = root.join(format!(
+        let directory = snapshot.root.join(format!(
             "proof-{start}-{duration}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -136,19 +151,21 @@ pub(crate) fn write(
 
 /// A cache is proven only if every byte matches a complete owned snapshot.
 pub(crate) fn check(
-    root: &Path,
-    start: i32,
-    duration: i32,
-    identity: &str,
-    width: u32,
-    height: u32,
+    snapshot: &Snapshot<'_>,
     frames: &Path,
     names: &[OsString],
     cancel: &Cancellation,
 ) -> Result<bool, String> {
-    let expected = manifest(start, duration, identity, width, height, names)?;
-    let prefix = format!("proof-{start}-{duration}-");
-    for entry in fs::read_dir(root).map_err(|e| format!("video evidence: {e}"))? {
+    let expected = manifest(
+        snapshot.start,
+        snapshot.duration,
+        snapshot.identity,
+        snapshot.width,
+        snapshot.height,
+        names,
+    )?;
+    let prefix = format!("proof-{}-{}-", snapshot.start, snapshot.duration);
+    for entry in fs::read_dir(snapshot.root).map_err(|e| format!("video evidence: {e}"))? {
         let entry = entry.map_err(|e| format!("video evidence: {e}"))?;
         if !entry.file_name().to_string_lossy().starts_with(&prefix)
             || !entry

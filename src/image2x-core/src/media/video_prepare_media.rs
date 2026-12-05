@@ -368,22 +368,49 @@ pub(crate) fn validate_saved_split(folder: &Path) -> Result<(), String> {
     frame_count(folder, stem.len(), false).map(|_| ())
 }
 
-pub(crate) fn run(
-    request: &Request,
-    media: &MediaSettings,
-    metadata: &Value,
-    vfr: bool,
-    legacy: Option<&Path>,
-    legacy_configuration: &Path,
-    original_source: Option<&Path>,
-    reuse_cache: bool,
-    deadline: Instant,
-    cancel: &Cancellation,
-    progress: Option<&crate::media::video_job_progress::Lease>,
-    allow_empty: bool,
-    protect_split: bool,
-    prepared_input: Option<(&Path, &str)>,
-) -> Result<Value, String> {
+/// Everything the caller already knows about one preparation attempt.
+#[derive(Clone, Copy)]
+pub(crate) struct Input<'a> {
+    pub request: &'a Request,
+    pub media: &'a MediaSettings,
+    pub metadata: &'a Value,
+    pub variable_frame_rate: bool,
+    pub legacy: Option<&'a Path>,
+    pub legacy_configuration: &'a Path,
+    pub original_source: Option<&'a Path>,
+    pub prepared_input: Option<(&'a Path, &'a str)>,
+}
+
+/// The coordinator's deadline, cancellation and reuse policy for that attempt.
+#[derive(Clone, Copy)]
+pub(crate) struct Scope<'a> {
+    pub deadline: Instant,
+    pub cancel: &'a Cancellation,
+    pub progress: Option<&'a crate::media::video_job_progress::Lease>,
+    pub reuse_cache: bool,
+    pub allow_empty: bool,
+    pub protect_split: bool,
+}
+
+pub(crate) fn run(inputs: &Input<'_>, scope: &Scope<'_>) -> Result<Value, String> {
+    let Input {
+        request,
+        media,
+        metadata,
+        variable_frame_rate: vfr,
+        legacy,
+        legacy_configuration,
+        original_source,
+        prepared_input,
+    } = *inputs;
+    let Scope {
+        deadline,
+        cancel,
+        progress,
+        reuse_cache,
+        allow_empty,
+        protect_split,
+    } = *scope;
     if !matches!(
         (media.start_seconds, media.duration_seconds),
         (None, None) | (Some(_), Some(1..))

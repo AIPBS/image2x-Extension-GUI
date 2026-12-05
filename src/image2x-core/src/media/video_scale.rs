@@ -9,6 +9,11 @@ use crate::media::animation_engine;
 
 pub(crate) use crate::media::animation_engine::{Device, EngineRequest, EngineResult};
 
+/// One engine pass report: pass, pass count, attempt, input frames, output
+/// frames and whether the pass completed.
+pub(crate) type Progress<'a> =
+    &'a mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>;
+
 /// One enabled GPU and its tile size, in the order selected by the user.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct VideoGpu {
@@ -180,7 +185,7 @@ pub(crate) fn run(
     deadline: Instant,
     cancellation: &Cancellation,
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: Progress<'_>,
 ) -> Result<EngineResult, String> {
     if matches!(request.engine.as_str(), "waifu2x-converter" | "anime4k")
         && !request.converter_devices.is_empty()
@@ -216,7 +221,7 @@ fn converter_batches(
     request: &EngineRequest,
     deadline: Instant,
     cancellation: &Cancellation,
-    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+    progress: Progress<'_>,
 ) -> Result<EngineResult, String> {
     let root = fs::canonicalize(&request.workspace).map_err(|e| format!("video workspace: {e}"))?;
     let input = fs::canonicalize(&request.input).map_err(|e| format!("video input: {e}"))?;

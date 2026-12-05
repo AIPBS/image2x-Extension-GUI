@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::queue;
+use super::queue::output::OutputRequest;
 use super::queue::prepare::{self, Decision, Notice, Preparation, Temporary};
 use super::queue::progress::{self, PreflightOutcome, ProgressRequest};
 use super::queue::slots::{self, PlannedRow, SlotRequest};
@@ -32,6 +33,9 @@ pub enum DriverRequest {
         reprocess_finished: bool,
         phase_counts: Vec<usize>,
         paths: Vec<Vec<String>>,
+        /// The output directory the owner typed, when its toggle is on.
+        #[serde(default)]
+        output: OutputRequest,
         #[serde(default)]
         preparation: Preparation,
     },
@@ -221,15 +225,37 @@ fn planned_rows(phases: &[Vec<Value>]) -> Result<Vec<Vec<PlannedRow>>, String> {
         .collect()
 }
 
-fn start(
+/// The facts a start needs; the owner sends them, this module decides.
+struct Start<'a> {
     limit: usize,
-    statuses: &[String],
+    statuses: &'a [String],
     reprocess_finished: bool,
-    phase_counts: &[usize],
-    paths: &[Vec<String>],
+    phase_counts: &'a [usize],
+    paths: &'a [Vec<String>],
+    output: &'a OutputRequest,
     preparation: Preparation,
-    application: &Path,
-) -> Result<Value, String> {
+    application: &'a Path,
+}
+
+fn start(request: Start<'_>) -> Result<Value, String> {
+    let Start {
+        limit,
+        statuses,
+        reprocess_finished,
+        phase_counts,
+        paths,
+        output,
+        preparation,
+        application,
+    } = request;
+    // A refused start names every reason in display order and changes nothing.
+    let issues = output.issues(phase_counts);
+    if !issues.is_empty() {
+        return Ok(json!({
+            "issues": issues,
+            "output_directory": output.directory(),
+        }));
+    }
     if limit == 0 {
         return Err("queue worker limit must be positive".into());
     }
@@ -266,6 +292,9 @@ fn start(
         // Force retry is available until the queue leaves the image phase.
         "force_retry": true,
         "statuses": queue::waiting_statuses(statuses, reprocess_finished),
+        // The owner runs with the directory this module normalised.
+        "issues": [],
+        "output_directory": output.directory(),
     }))
 }
 
@@ -598,16 +627,18 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
             reprocess_finished,
             phase_counts,
             paths,
+            output,
             preparation,
-        } => start(
+        } => start(Start {
             limit,
-            &statuses,
+            statuses: &statuses,
             reprocess_finished,
-            &phase_counts,
-            &paths,
+            phase_counts: &phase_counts,
+            paths: &paths,
+            output: &output,
             preparation,
-            application_directory,
-        ),
+            application: application_directory,
+        }),
         DriverRequest::Poll { stop } => poll(stop),
         DriverRequest::Run { phase, row, stop } => run(phase, row, stop),
         DriverRequest::Result {
@@ -629,6 +660,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{execute, DriverRequest, RowOutcome};
+    use crate::state::queue::output::OutputRequest;
     use crate::state::queue::prepare::Preparation;
     use crate::state::queue::slots;
 
@@ -653,6 +685,27 @@ mod tests {
         Preparation::default()
     }
 
+    fn start_output(output: OutputRequest, counts: [usize; 3], paths: Vec<Vec<String>>) -> Value {
+        let statuses = paths
+            .iter()
+            .flatten()
+            .map(|_| "Waiting".to_owned())
+            .collect();
+        execute(
+            DriverRequest::Start {
+                limit: 2,
+                statuses,
+                reprocess_finished: false,
+                phase_counts: counts.to_vec(),
+                paths,
+                output,
+                preparation: preparation(),
+            },
+            &work_directory(),
+        )
+        .expect("queue start")
+    }
+
     fn start(
         limit: usize,
         statuses: &[&str],
@@ -666,6 +719,7 @@ mod tests {
                 reprocess_finished: false,
                 phase_counts: counts.to_vec(),
                 paths,
+                output: super::OutputRequest::default(),
                 preparation: preparation(),
             },
             &work_directory(),
@@ -1105,6 +1159,75 @@ mod tests {
             .expect("phase event");
         assert_eq!(phase["phase"], json!(1));
         assert_eq!(phase["force_retry"], json!(false));
+        reset();
+    }
+
+    #[test]
+    fn refused_start_names_the_issues_in_display_order_and_changes_nothing() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let refused = start_output(
+            OutputRequest {
+                enabled: true,
+                path: "   ".into(),
+            },
+            [0, 0, 0],
+            vec![Vec::new(), Vec::new(), Vec::new()],
+        );
+        assert_eq!(
+            refused["issues"],
+            json!([{"code": "empty_output_path"}, {"code": "empty_file_list"}])
+        );
+        assert!(refused["output_directory"].is_null());
+        // Nothing was taken: the driver still reports an idle queue.
+        assert!(execute(DriverRequest::Poll { stop: false }, &work_directory()).is_err());
+    }
+
+    #[test]
+    fn refused_directory_precedes_the_file_list_issue() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let refused = start_output(
+            OutputRequest {
+                enabled: true,
+                path: work_directory()
+                    .join("missing-output")
+                    .to_string_lossy()
+                    .into_owned(),
+            },
+            [0, 0, 0],
+            vec![Vec::new(), Vec::new(), Vec::new()],
+        );
+        assert_eq!(refused["issues"][0], json!({"code": "invalid_output_path"}));
+        assert_eq!(refused["issues"][1], json!({"code": "empty_file_list"}));
+    }
+
+    #[test]
+    fn start_returns_the_directory_the_core_normalised() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let directory = work_directory();
+        let output = directory.join("out");
+        std::fs::create_dir_all(&output).expect("output directory");
+        let typed = format!("  {}//", output.display());
+        let started = start_output(
+            OutputRequest {
+                enabled: true,
+                path: typed,
+            },
+            [1, 0, 0],
+            vec![vec![source(&directory, "one.png")], Vec::new(), Vec::new()],
+        );
+        assert_eq!(started["issues"], json!([]));
+        assert_eq!(started["output_directory"], json!(output.to_string_lossy()));
+        reset();
+        // The toggle off leaves the owner's previous directory alone.
+        let off = start_output(
+            OutputRequest::default(),
+            [1, 0, 0],
+            vec![vec![source(&directory, "two.png")], Vec::new(), Vec::new()],
+        );
+        assert!(off["output_directory"].is_null());
         reset();
     }
 }

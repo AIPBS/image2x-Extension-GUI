@@ -117,7 +117,6 @@ struct NoticeRenderer
     const char *code;
     QStringList (*render)(const QJsonObject &event, const RuntimeGuidance &guidance);
 };
-
 const QList<NoticeRenderer> &noticeRenderers()
 {
     static const QList<NoticeRenderer> renderers{
@@ -136,72 +135,31 @@ const QList<NoticeRenderer> &noticeRenderers()
     return renderers;
 }
 
+// The dialog text of one refused start, then the line the text browser shows.
+QStringList startIssueText(const QJsonObject &issue)
+{
+    const QString code = issue.value(QStringLiteral("code")).toString();
+    if (code == QLatin1String("empty_output_path"))
+        return {MainWindow::tr("Output path is empty."),
+                MainWindow::tr("Output path is empty.")};
+    if (code == QLatin1String("invalid_output_path"))
+        return {
+            MainWindow::tr(
+                "Invalid output path.\n\nOr do not have sufficient permissions to write files to the output path, you might need to grant administrator permissions to this software."),
+            MainWindow::tr("Invalid output path.")};
+    if (code == QLatin1String("empty_file_list"))
+        return {MainWindow::tr("Unable to start processing files: The file list is empty."),
+                QString()};
+    // A refusal this owner does not know still names itself instead of staying silent.
+    return {MainWindow::tr("Unable to start file queue: ") + code, QString()};
+}
+
 }
 /*
 开始处理文件的按钮
 */
 void MainWindow::on_pushButton_Start_clicked()
 {
-    /*
-     * 判断是否启用自定义输出路径
-     * 判断输出路径是否合法
-    */
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
-    {
-        QString tmp = ui->lineEdit_outputPath->text();
-        tmp = tmp.trimmed();
-        if(tmp=="")
-        {
-            //=====
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Output path is empty."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            //=====
-            emit Send_TextBrowser_NewMessage(tr("Output path is empty."));
-            return;
-        }
-        tmp = tmp.replace("\\","/");
-        tmp = tmp.replace("\\\\","/");
-        tmp = tmp.replace("//","/");
-        if(tmp.right(1)=="/")
-        {
-            tmp = tmp.left(tmp.length() - 1);
-        }
-        QFileInfo fileinfo_tmp(tmp);
-        if(file_isDirExist(tmp)&&fileinfo_tmp.isDir()&&file_isDirWritable(tmp))
-        {
-            OutPutFolder_main = tmp;
-        }
-        else
-        {
-            //=====
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Invalid output path.\n\nOr do not have sufficient permissions to write files to the output path, you might need to grant administrator permissions to this software."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            //=====
-            emit Send_TextBrowser_NewMessage(tr("Invalid output path."));
-            return;
-        }
-    }
-    //=============================
-    //      判断文件列表是否为空
-    //=============================
-    if(Table_model_image->rowCount()==0&&Table_model_gif->rowCount()==0&&Table_model_video->rowCount()==0)
-    {
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Error"));
-        MSG->setText(tr("Unable to start processing files: The file list is empty."));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-        return;
-    }
     //======================================
     //      判断文件列表是否全部处理完成
     //======================================
@@ -229,6 +187,9 @@ void MainWindow::on_pushButton_Start_clicked()
         {QStringLiteral("reprocess_finished"), ui->checkBox_ReProcFinFiles->isChecked()},
         {QStringLiteral("phase_counts"), phaseCounts},
         {QStringLiteral("paths"), QJsonArray{paths[0], paths[1], paths[2]}},
+        {QStringLiteral("output"), QJsonObject{
+            {QStringLiteral("enabled"), ui->checkBox_OutPath_isEnabled->isChecked()},
+            {QStringLiteral("path"), ui->lineEdit_outputPath->text()}}},
         {QStringLiteral("preparation"), QJsonObject{
             {QStringLiteral("auto_skip"), ui->checkBox_AutoSkip_CustomRes->isChecked()},
             {QStringLiteral("video_only"), ui->checkBox_FrameInterpolationOnly_Video->isChecked()},
@@ -242,8 +203,27 @@ void MainWindow::on_pushButton_Start_clicked()
     }, 30000);
     const QJsonObject plan = planResponse.value(QStringLiteral("data")).toObject();
     const QJsonArray phases = plan.value(QStringLiteral("phases")).toArray();
-    if (!planResponse.value(QStringLiteral("ok")).toBool()
-        || !plan.value(QStringLiteral("initial_count")).isDouble()
+    if (!planResponse.value(QStringLiteral("ok")).toBool())
+    {
+        emit Send_TextBrowser_NewMessage(tr("Unable to start file queue: ")
+            + plan.value(QStringLiteral("message")).toString());
+        return;
+    }
+    // The core refuses a start with its reasons in display order; the first one is shown.
+    const QJsonArray issues = plan.value(QStringLiteral("issues")).toArray();
+    if (!issues.isEmpty())
+    {
+        const QStringList texts = startIssueText(issues.first().toObject());
+        QMessageBox *message = new QMessageBox();
+        message->setWindowTitle(tr("Error"));
+        message->setText(texts.first());
+        message->setIcon(QMessageBox::Warning);
+        message->setModal(true);
+        message->show();
+        if (!texts.at(1).isEmpty()) emit Send_TextBrowser_NewMessage(texts.at(1));
+        return;
+    }
+    if (!plan.value(QStringLiteral("initial_count")).isDouble()
         || plan.value(QStringLiteral("progress_max")).toInt(-1) != statuses.size()
         || phases.size() != 3)
     {
@@ -251,6 +231,9 @@ void MainWindow::on_pushButton_Start_clicked()
             + plan.value(QStringLiteral("message")).toString());
         return;
     }
+    // The output directory is stored exactly as the core normalised it.
+    if (plan.value(QStringLiteral("output_directory")).isString())
+        OutPutFolder_main = plan.value(QStringLiteral("output_directory")).toString();
     for (int phase = 0; phase < 3; ++phase)
     {
         if (!phases.at(phase).isArray()

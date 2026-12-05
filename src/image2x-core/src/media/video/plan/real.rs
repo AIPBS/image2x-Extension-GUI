@@ -5,10 +5,7 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-//! Whole-video RealSR and Real-ESRGAN request planning.
-//!
-//! The video selector table has no Real-CUGAN entry, so a Real-CUGAN index is
-//! refused as an unavailable engine before any model mapping applies.
+//! Whole-video RealSR, Real-ESRGAN and Real-CUGAN request planning.
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -40,6 +37,18 @@ pub struct RealPlan {
     pub realesrgan_gpu: String,
     pub realesrgan_tile: u32,
     pub realesrgan_tta: bool,
+    #[serde(default)]
+    pub realcugan_variant: i64,
+    #[serde(default)]
+    pub realcugan_denoise: i64,
+    #[serde(default)]
+    pub realcugan_gpu: String,
+    #[serde(default)]
+    pub realcugan_tile: u32,
+    #[serde(default)]
+    pub realcugan_tta: bool,
+    #[serde(default)]
+    pub realcugan_always_use_2x: bool,
     #[serde(default)]
     pub devices_realsr: Vec<Device>,
     #[serde(default)]
@@ -81,6 +90,19 @@ pub(crate) fn plan(request: &RealPlan) -> Result<Value, Rejection> {
             request.realesrgan_tta,
             request.denoise,
         ),
+        8 => (
+            match request.realcugan_variant {
+                0 => "models-se".to_owned(),
+                1 => "models-pro".to_owned(),
+                2 => "models-nose".to_owned(),
+                _ => return Err("engine"),
+            },
+            request.realcugan_gpu.clone(),
+            request.realcugan_tile,
+            request.realcugan_tta,
+            false,
+            request.realcugan_denoise,
+        ),
         _ => return Err("engine"),
     };
 
@@ -107,7 +129,7 @@ pub(crate) fn plan(request: &RealPlan) -> Result<Value, Rejection> {
             "threads": format!("{}:{}:{}", request.threads, request.threads, request.threads),
             "tta": tta,
             "gpu_on_demand": multi,
-            "always_use_2x": false,
+            "always_use_2x": request.engine_index == 8 && request.realcugan_always_use_2x,
         }),
     );
     body.insert("requested_scale".into(), json!(request.scale));
@@ -203,6 +225,9 @@ mod tests {
             "realesrgan_style_2d": false, "realesrgan_model_2d": "2d",
             "realesrgan_model_3d": "3d", "realesrgan_gpu": "auto",
             "realesrgan_tile": 64, "realesrgan_tta": true,
+            "realcugan_variant": 1, "realcugan_denoise": 3,
+            "realcugan_gpu": "1", "realcugan_tile": 96,
+            "realcugan_tta": true, "realcugan_always_use_2x": true,
             "devices_realsr": [], "devices_realesrgan": [],
             "completion": completion
         })
@@ -238,9 +263,21 @@ mod tests {
     }
 
     #[test]
+    fn maps_realcugan_variant_denoise_and_options() {
+        let realcugan = plan_at(8).expect("realcugan plan");
+        assert_eq!(realcugan["engine"], "realcugan-ncnn-vulkan");
+        assert_eq!(realcugan["settings"]["model"], "models-pro");
+        assert_eq!(realcugan["settings"]["gpu"], json!("1"));
+        assert_eq!(realcugan["settings"]["tile"], json!(96));
+        assert_eq!(realcugan["settings"]["tta"], json!(true));
+        assert_eq!(realcugan["settings"]["gpu_on_demand"], json!(false));
+        assert_eq!(realcugan["settings"]["always_use_2x"], json!(true));
+        assert_eq!(realcugan["denoise"], json!(3));
+    }
+
+    #[test]
     fn refuses_unknown_engines() {
         assert_eq!(plan_at(0), Err("engine"));
-        assert_eq!(plan_at(8), Err("engine"));
         assert_eq!(plan_at(9), Err("engine"));
     }
 }

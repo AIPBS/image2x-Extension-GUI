@@ -29,60 +29,6 @@ void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
     --ThreadNumRunning;
 }
 /*
-多线程调整文件夹内图片大小
-*/
-
-/*
-根据分辨率判断是否跳过
-true = 跳过
-*/
-std::optional<bool> MainWindow::Image_Gif_AutoSkip_CustRes(int rowNum,bool isGif)
-{
-    if(ui->checkBox_AutoSkip_CustomRes->isChecked()==false)return false;
-    QString SourceFile_fullPath = "";
-    if(isGif)
-    {
-        SourceFile_fullPath = Table_model_gif->item(rowNum,2)->text();
-    }
-    else
-    {
-        SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    }
-    const auto resolution = CustRes_lookup(SourceFile_fullPath);
-    if (resolution.status == ResolutionLookup::Status::Error) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
-        return std::nullopt;
-    }
-    if(resolution.status == ResolutionLookup::Status::Found)
-    {
-        QMap<QString, QString> Res_map = resolution.record;
-        int CustRes_height=Res_map["height"].toInt();
-        int CustRes_width=Res_map["width"].toInt();
-        //=========================
-        const auto res_map = Image_Gif_Read_Resolution(SourceFile_fullPath);
-        if (!res_map) return std::nullopt;
-        int original_height = res_map->value("height");
-        int original_width = res_map->value("width");
-        if(original_height<=0||original_width<=0)//判断是否读取失败
-        {
-            return std::nullopt;
-        }
-        //==========================
-        if((CustRes_height*CustRes_width) <= (original_height*original_width))
-        {
-            return true;
-        }
-        else
-        {
-            return false;
-        }
-    }
-    else
-    {
-        return false;
-    }
-}
-/*
 读取图片和GIF的分辨率
 */
 /*
@@ -100,6 +46,3 @@ void MainWindow::on_comboBox_ImageSaveFormat_currentIndexChanged(int)
         ui->spinBox_ImageQualityLevel->setEnabled(1);
     }
 }
-/*
-判断图片是否含有透明通道
-*/

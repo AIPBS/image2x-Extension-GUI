@@ -142,12 +142,3 @@ void MainWindow::SystemTray_showNormal_self()
     this->setWindowState((this->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
     pContextMenu->hide();
 }
-
-void MainWindow::SystemTray_showDonate()
-{
-    this->showNormal();
-    this->activateWindow();
-    this->setWindowState((this->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
-    pContextMenu->hide();
-    ui->tabWidget->setCurrentIndex(0);
-}

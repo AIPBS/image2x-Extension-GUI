@@ -24,29 +24,6 @@
     Reconstructed for v3.139.01
 */
 
-#include "mainwindow.h"
-#include "ui_mainwindow.h"
-
-// ===================== CAIN Frame Interpolation =====================
-
-int MainWindow::Cain_FrameInterpolation(int) {
-    /*
-    CAIN-NCNN-Vulkan frame interpolation.
-    Model: cain.bin (82MB, single largest model in the bundle)
-    Follows the exact pattern from Frame_Interpolation.cpp.
-
-    Engine path: "<appdir>/cain-ncnn-vulkan/cain-ncnn-vulkan"
-
-    Command: <exe> -i <input_frames> -o <output_frames> -m <model_dir> -g <gpu> -j <threads>
-    */
-    return 0;
-}
-
-QString MainWindow::Cain_ReadConfig() {
-    QString cmd;
-    return cmd;
-}
-
-int MainWindow::Cain_DetectGPU() {
-    return 0;
-}
+/*
+    CAIN-NCNN-Vulkan frame interpolation runs in the Rust backend.
+*/

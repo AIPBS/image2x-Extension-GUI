@@ -168,27 +168,6 @@ void MainWindow::file_mkDir(QString SourceFile_fullPath)
 {
     fileOperation(backendClient, QStringLiteral("make_directory"), SourceFile_fullPath);
 }
-/*
-文件夹是为空
-*/
-bool MainWindow::file_isDirEmpty(QString FolderPath)
-{
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("file_operation")},
-        {QStringLiteral("id"), QStringLiteral("directory-empty")},
-        {QStringLiteral("operation"), QStringLiteral("directory_empty")},
-        {QStringLiteral("path"), FolderPath}
-    }, 30000);
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || !data.value(QStringLiteral("empty")).isBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to inspect directory: ")
-            + data.value(QStringLiteral("message")).toString());
-        return false;
-    }
-    return data.value(QStringLiteral("empty")).toBool();
-}
 
 /*
 删除文件夹
@@ -216,22 +195,6 @@ QString MainWindow::file_getBaseName(QString path)
         file_basename = file_basename.left(file_basename.length() - 1);
     }
     return file_basename;
-}
-/*
-移动文件到回收站
-*/
-bool MainWindow::file_MoveToTrash( QString file )
-{
-    if (!backendClient) return false;
-    const QJsonObject response = backendClient->runDestructiveBlocking({
-        {"type", "file_operation"}, {"operation", "trash"}, {"path", file}
-    }, 120000);
-    const bool success = response.value("ok").toBool()
-        && response.value("event").toString() == "file_operation";
-    if (!success)
-        emit Send_TextBrowser_NewMessage(tr("Unable to move the original file to the recycle bin: ") + file
-            + " " + response.value("data").toObject().value("message").toString());
-    return success;
 }
 
 bool MainWindow::file_RemoveOriginal(const QString &file, const QString &output)

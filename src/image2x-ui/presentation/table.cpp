@@ -333,28 +333,6 @@ void MainWindow::Table_video_CustRes_rowNumInt_HeightQString_WidthQString(int ro
     ui->tableView_video->setUpdatesEnabled(true);
 }
 
-void MainWindow::Table_image_CustRes_Cancel_rowNumInt(int rowNum)
-{
-    ui->tableView_image->setUpdatesEnabled(false);
-    Table_model_image->setItem(rowNum, 3, new QStandardItem(""));
-    ui->tableView_image->setUpdatesEnabled(true);
-}
-
-void MainWindow::Table_gif_CustRes_Cancel_rowNumInt(int rowNum)
-{
-    ui->tableView_gif->setUpdatesEnabled(false);
-    Table_model_gif->setItem(rowNum, 3, new QStandardItem(""));
-    ui->tableView_gif->setUpdatesEnabled(true);
-}
-
-void MainWindow::Table_video_CustRes_Cancel_rowNumInt(int rowNum)
-{
-    ui->tableView_video->setUpdatesEnabled(false);
-    Table_model_video->setItem(rowNum, 3, new QStandardItem(""));
-    ui->tableView_video->setUpdatesEnabled(true);
-}
-
-
 bool MainWindow::Table_ChangeAllStatusToWaiting()
 {
     // Keep the queue stable until the backend decision is applied to every model.
@@ -406,24 +384,6 @@ void MainWindow::Table_Clear()
     curRow_video = -1;
     //=====
     ui_tableViews_setUpdatesEnabled(true);
-}
-
-int MainWindow::Table_image_get_rowNum()
-{
-    int rowNum = Table_model_image->rowCount();
-    return rowNum;
-}
-
-int MainWindow::Table_gif_get_rowNum()
-{
-    int rowNum = Table_model_gif->rowCount();
-    return rowNum;
-}
-
-int MainWindow::Table_video_get_rowNum()
-{
-    int rowNum = Table_model_video->rowCount();
-    return rowNum;
 }
 //保存当前文件列表
 QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)

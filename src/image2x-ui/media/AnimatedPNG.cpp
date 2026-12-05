@@ -20,44 +20,6 @@
 #include "ui_mainwindow.h"
 #include "animation_request.h"
 /*
-处理apng的主函数
-*/
-
-/*
-拆分apng
-*/
-bool MainWindow::APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder, bool *workspaceOwned)
-{
-    if (workspaceOwned) *workspaceOwned = false;
-    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "split"}, {"input", sourceFileFullPath}, {"folder", splitFramesFolder}, {"format", "apng"}}, [this] { return waifu2x_STOP || QProcess_stop; });
-    if (!response.value("ok").toBool()) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to split APNG: ") + response.value("data").toObject().value("message").toString());
-        return false;
-    }
-    return !waifu2x_STOP && !QProcess_stop;
-}
-/*
-组装apng
-*/
-bool MainWindow::APNG_Frames2APNG(QString sourceFileFullPath,QString scaledFramesFolder,QString resultFileFullPath,bool isOverScaled)
-{
-    const auto resolution = CustRes_lookup(sourceFileFullPath);
-    if (resolution.status == ResolutionLookup::Status::Error) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
-        return false;
-    }
-    const bool custom = resolution.status == ResolutionLookup::Status::Found;
-    const QMap<QString, QString> size = resolution.record;
-    const QJsonObject policy = AnimationRequest::flow(backendClient, {{"action", "geometry"}, {"source", sourceFileFullPath},
-        {"scale", int(ui->doubleSpinBox_ScaleRatio_gif->value())}, {"overscaled", isOverScaled}, {"gif", false}, {"aspect", "ignore"},
-        {"custom_width", custom ? QJsonValue(size.value("width").toInt()) : QJsonValue()},
-        {"custom_height", custom ? QJsonValue(size.value("height").toInt()) : QJsonValue()}});
-    if (!policy.value("ok").toBool()) return false;
-    const QString geometry = policy.value("data").toObject().value("geometry").toString();
-    const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "assemble_apng"}, {"input", sourceFileFullPath}, {"folder", scaledFramesFolder}, {"output", resultFileFullPath}, {"geometry", geometry}}, [this] { return waifu2x_STOP || QProcess_stop; });
-    return response.value("ok").toBool();
-}
-/*
 识别是否是apng
 */
 std::optional<bool> MainWindow::APNG_isAnimatedPNG(int rowNum)

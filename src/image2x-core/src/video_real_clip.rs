@@ -142,7 +142,11 @@ pub(crate) fn assemble(context: Clip<'_>) -> Result<Option<String>, String> {
     crate::video_media::run_scoped(&crate::video_media::VideoMediaRequest::AssembleFrames {
         frame_directory: context.frames.to_str().ok_or("video frame path is not UTF-8")?.into(),
         output_path: staging.to_str().ok_or("video clip path is not UTF-8")?.into(),
-        audio_path: None, denoise_level: None, fps: job.fps.into(), digits: context.digits,
+        audio_path: None, denoise_level: None,
+        fps: match &job.request.interpolation {
+            Some(settings) => crate::video_real_job::output_fps(job.fps, settings.fps_multiple)?,
+            None => job.fps.into(),
+        }, digits: context.digits,
         options: context.options, timeout_ms: job.request.timeout_ms,
     }, job.deadline, job.cancellation)?;
     let metadata = crate::video_media::run_scoped(&crate::video_media::VideoMediaRequest::Probe {

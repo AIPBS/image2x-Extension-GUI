@@ -3,108 +3,11 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::frame_cancel::Cancellation;
-use crate::protocol::{GifEngineSettings, GifFinish};
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct OutputSettings {
-    pub enabled: bool,
-    pub video_encoder: Vec<String>,
-    pub audio_encoder: Vec<String>,
-    pub audio_bitrate_kbps: u32,
-    pub pixel_format: Vec<String>,
-    pub extra_options: Vec<String>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Request {
-    pub input_path: String,
-    pub engine: String,
-    pub settings: GifEngineSettings,
-    pub requested_scale: f64,
-    pub custom_width: Option<u32>,
-    pub custom_height: Option<u32>,
-    pub aspect: String,
-    pub denoise: i32,
-    pub retry_count: u32,
-    pub timeout_ms: u64,
-    pub bitrate_kbps: i32,
-    pub options: Vec<String>,
-    #[serde(default)]
-    pub output_settings: Option<OutputSettings>,
-    pub audio_denoise: Option<f64>,
-    pub keep_cache: bool,
-    pub finish: GifFinish,
-    pub conversion: crate::video_prepare_media::Conversion,
-    pub segment_enabled: bool,
-    pub segment_duration: i32,
-    #[serde(default)]
-    pub gpu_devices: Option<Vec<crate::video_scale::VideoGpu>>,
-    #[serde(default)]
-    pub gpu_threads: Option<u32>,
-}
-
-// Keep existing cache identities stable when equivalent typed options replace argv.
-impl std::fmt::Debug for Request {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Request")
-            .field("input_path", &self.input_path)
-            .field("engine", &self.engine)
-            .field("settings", &self.settings)
-            .field("requested_scale", &self.requested_scale)
-            .field("custom_width", &self.custom_width)
-            .field("custom_height", &self.custom_height)
-            .field("aspect", &self.aspect)
-            .field("denoise", &self.denoise)
-            .field("retry_count", &self.retry_count)
-            .field("timeout_ms", &self.timeout_ms)
-            .field("bitrate_kbps", &self.bitrate_kbps)
-            .field("options", &self.output_options(true))
-            .field("audio_denoise", &self.audio_denoise)
-            .field("keep_cache", &self.keep_cache)
-            .field("finish", &self.finish)
-            .field("conversion", &self.conversion)
-            .field("segment_enabled", &self.segment_enabled)
-            .field("segment_duration", &self.segment_duration)
-            .field("gpu_devices", &self.gpu_devices)
-            .field("gpu_threads", &self.gpu_threads)
-            .finish()
-    }
-}
-
-impl Request {
-    pub(crate) fn output_options(&self, audio_available: bool) -> Vec<String> {
-        let Some(settings) = &self.output_settings else {
-            return self.options.clone();
-        };
-        let mut options = Vec::new();
-        if settings.enabled {
-            if !settings.video_encoder.is_empty() {
-                options.push("-c:v".into());
-                options.extend(settings.video_encoder.iter().cloned());
-            }
-            if audio_available && !settings.audio_encoder.is_empty() {
-                options.push("-c:a".into());
-                options.extend(settings.audio_encoder.iter().cloned());
-            }
-            if audio_available && settings.audio_bitrate_kbps > 0 {
-                options.extend(["-b:a".into(), format!("{}k", settings.audio_bitrate_kbps)]);
-            }
-        }
-        options.push("-pix_fmt".into());
-        if settings.enabled && !settings.pixel_format.is_empty() {
-            options.extend(settings.pixel_format.iter().cloned());
-        } else {
-            options.push("yuv420p".into());
-        }
-        if settings.enabled { options.extend(settings.extra_options.iter().cloned()); }
-        options.extend(self.options.iter().cloned());
-        options
-    }
-}
+mod request;
+pub use request::Request;
 
 fn text(path: &Path) -> Result<String, String> {
     path.to_str().map(str::to_owned).ok_or_else(|| "video path is not UTF-8".into())
@@ -121,6 +24,37 @@ fn checked_rate(rate: &str) -> bool {
     })
 }
 
+pub(crate) fn output_fps(fps: &str, multiple: u32) -> Result<String, String> {
+    let value = crate::video_policy::run(&crate::video_policy::VideoPolicy::MultiplyFps {
+        fps: fps.into(), multiple: u64::from(multiple),
+    })?;
+    value["fps"].as_str().map(str::to_owned).ok_or_else(|| "video output frame rate unavailable".into())
+}
+
+pub(crate) fn interpolate(application: &Path, settings: &crate::frame_workflow::Settings,
+    input: &Path, workspace: &Path, deadline: Instant, cancel: &Cancellation,
+    progress: &crate::video_job_progress::Lease, state: &std::sync::atomic::AtomicBool)
+    -> Result<crate::frame_workflow::Output, crate::frame_workflow::Error> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = workspace.parent().ok_or_else(||
+        crate::frame_workflow::Error::Fatal("interpolation workspace parent missing".into()))?;
+    let prefix = workspace.file_name().ok_or_else(||
+        crate::frame_workflow::Error::Fatal("interpolation workspace name missing".into()))?;
+    for _ in 0..128 {
+        let mut name = prefix.to_os_string();
+        name.push(format!("-{}-{}", std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let reserved = parent.join(name);
+        match std::fs::create_dir(&reserved) {
+            Ok(()) => return crate::frame_workflow::run(application, settings, input, &reserved, deadline, cancel, progress, state),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(crate::frame_workflow::Error::Fatal(
+                format!("reserve interpolation workspace: {error}"))),
+        }
+    }
+    Err(crate::frame_workflow::Error::Fatal("unable to reserve interpolation workspace".into()))
+}
+
 struct OwnedContext<'a> {
     application: &'a Path,
     id: &'a str,
@@ -134,6 +68,7 @@ struct OwnedContext<'a> {
     source_stamp: crate::video_real_identity::SourceStamp,
     source_snapshot: &'a Path,
     deadline: Instant,
+    interpolation_state: &'a std::sync::atomic::AtomicBool,
 }
 
 struct VideoGeometry<'a> {
@@ -156,6 +91,7 @@ struct JobScope<'a> {
     progress: &'a crate::video_job_progress::Lease,
     group: Option<&'a (crate::video_scale::Device, String)>,
     deadline: Instant,
+    interpolation_state: &'a std::sync::atomic::AtomicBool,
 }
 
 /// The cancellation registration and GPU lease outlive preparation, every
@@ -177,6 +113,10 @@ pub(crate) fn run(application: &Path, id: &str, request: &Request) -> Result<Val
         .ok_or("video timeout is too large")?;
     let cancel = Cancellation::register(id)?;
     let progress = crate::video_job_progress::Lease::register(id)?;
+    let interpolation_state = match request.queue_row {
+        Some(row) => crate::queue_slots::interpolation_state(row)?,
+        None => std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
     let group = request.gpu_devices.as_ref().map(|devices| {
         let threads = request.gpu_threads.ok_or("missing video GPU thread count")?;
         crate::video_scale::multi_gpu(devices, threads)
@@ -192,12 +132,15 @@ pub(crate) fn run(application: &Path, id: &str, request: &Request) -> Result<Val
         return Err("video source changed while establishing its identity".into());
     }
     let scope = JobScope { application, id, request, source: &source, source_stamp, cancel: &cancel,
-        gpu: gpu.as_ref(), progress: &progress, group: group.as_ref(), deadline };
-    run_attempt(&scope, source_digest.as_deref())
+        gpu: gpu.as_ref(), progress: &progress, group: group.as_ref(), deadline,
+        interpolation_state: &interpolation_state };
+    let mut outcome = run_attempt(&scope, source_digest.as_deref())?;
+    if progress.automatic_uhd()? { outcome["automatic_uhd"] = json!(true); }
+    Ok(outcome)
 }
 
 fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Value, String> {
-    let JobScope { application, id, request, source, source_stamp, cancel, gpu, progress, group, deadline } = *scope;
+    let JobScope { application, id, request, source, source_stamp, cancel, gpu, progress, group, deadline, interpolation_state } = *scope;
     let work = crate::gif_media::workspace()?;
     progress.stage("snapshotting")?;
     let source_snapshot = crate::video_real_identity::snapshot(source, &work, source_stamp, deadline, cancel)
@@ -266,11 +209,11 @@ fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Valu
             application, id, request, source: &source, work: &work,
             cancellation: cancel, gpu, group, progress, source_digest, source_stamp, source_snapshot: &source_snapshot,
             cache_identity: &cache_identity, deadline, prepared: &prepared,
-            width, height, fps: &fps, requested_scale: requested, target,
+            width, height, fps: &fps, requested_scale: requested, target, interpolation_state,
         }, &plan)
     } else {
         run_owned(OwnedContext { application, id, request, source: &source,
-            work: &work, cancel, gpu, group, progress, source_stamp, source_snapshot: &source_snapshot, deadline },
+            work: &work, cancel, gpu, group, progress, source_stamp, source_snapshot: &source_snapshot, deadline, interpolation_state },
             VideoGeometry { width, height, fps: &fps, requested, target, artifacts })
     }
     })();
@@ -314,13 +257,25 @@ fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Valu
 }
 
 fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<Value, String> {
-    let OwnedContext { application, id, request, source, work, cancel, gpu, progress, group, source_stamp, source_snapshot, deadline } = context;
+    let OwnedContext { application, id, request, source, work, cancel, gpu, progress, group, source_stamp, source_snapshot, deadline, interpolation_state } = context;
     let VideoGeometry { width, height, fps, requested, target, artifacts } = geometry;
-    let input = std::path::PathBuf::from(artifacts["frame_directory"].as_str()
+    let mut input = std::path::PathBuf::from(artifacts["frame_directory"].as_str()
         .ok_or("prepared video frames are unavailable")?);
-    let count = artifacts["frame_count"].as_u64().and_then(|n| usize::try_from(n).ok())
+    let mut count = artifacts["frame_count"].as_u64().and_then(|n| usize::try_from(n).ok())
         .ok_or("prepared video frame count is unavailable")?;
     if count == 0 { return Err("video contains no extracted frames".into()); }
+    let mut digits = artifacts["digits"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("video frame digits unavailable")?;
+    let mut interpolated = false;
+    let mut interpolation_warning = None;
+    if let Some(settings) = request.interpolation.as_ref().filter(|s| !s.after_scale) {
+        match interpolate(application, settings, &input, &work.join("interpolation-before"), deadline, cancel, progress, interpolation_state) {
+            Ok(output) => { input = output.frames; count = output.frame_count as usize; digits = output.digits; interpolated = true; }
+            Err(crate::frame_workflow::Error::Engine(error)) if !cancel.is_cancelled() && Instant::now() < deadline => {
+                interpolation_warning = Some(format!("Frame interpolation failed; output uses the original frame rate: {error}"));
+            }
+            Err(crate::frame_workflow::Error::Engine(error) | crate::frame_workflow::Error::Fatal(error)) => return Err(error),
+        }
+    }
     let engine = crate::video_scale::EngineRequest {
         id: id.into(), engine: request.engine.clone(), input, workspace: work.to_path_buf(),
         expected_frames: count, scale: requested, denoise: request.denoise,
@@ -345,6 +300,17 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
             }
         }, &mut |pass, passes, attempt, _, output, completed|
             progress.scale_pass(pass, passes, attempt, output, count as u64, completed))?;
+    let mut frames = result.frames.clone();
+    if let Some(settings) = request.interpolation.as_ref().filter(|s| s.after_scale) {
+        match interpolate(application, settings, &frames, &work.join("interpolation-after"), deadline, cancel, progress, interpolation_state) {
+            Ok(output) => { frames = output.frames; digits = output.digits; interpolated = true; }
+            Err(crate::frame_workflow::Error::Engine(error)) if !cancel.is_cancelled() && Instant::now() < deadline => {
+                interpolation_warning = Some(format!("Frame interpolation failed; output uses the original frame rate: {error}"));
+            }
+            Err(crate::frame_workflow::Error::Engine(error) | crate::frame_workflow::Error::Fatal(error)) => return Err(error),
+        }
+    }
+    let output_fps = if interpolated { output_fps(fps, request.interpolation.as_ref().ok_or("missing interpolation settings")?.fps_multiple)? } else { fps.into() };
     let (target_width, target_height) = target.unwrap_or((
         width.checked_mul(requested).ok_or("video width overflow")?,
         height.checked_mul(requested).ok_or("video height overflow")?,
@@ -352,7 +318,7 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     let output = crate::video_policy::run(&crate::video_policy::VideoPolicy::Output {
         width: i32::try_from(width.checked_mul(result.scale).ok_or("video width overflow")?).map_err(|_| "video width overflow")?,
         height: i32::try_from(height.checked_mul(result.scale).ok_or("video height overflow")?).map_err(|_| "video height overflow")?,
-        fps: fps.into(), interpolation_multiple: None, bitrate_kbps: request.bitrate_kbps,
+        fps: fps.into(), interpolation_multiple: request.interpolation.as_ref().map(|s| s.fps_multiple), bitrate_kbps: request.bitrate_kbps,
         custom_resolution: target.is_some(), custom_width: i32::try_from(target_width).map_err(|_| "video width overflow")?,
         custom_height: i32::try_from(target_height).map_err(|_| "video height overflow")?,
         overscaled: result.scale != requested, source_width: i32::try_from(width).map_err(|_| "video width overflow")?,
@@ -370,8 +336,7 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     let assembly = crate::video_assembly::Assembly {
         source: text(source)?, source_snapshot: Some(text(source_snapshot)?), dimensions,
         denoise: if request.engine == "realsr-ncnn-vulkan" { None } else { Some(request.denoise) },
-        input: crate::video_assembly::Input::Frames { frame_directory: text(&result.frames)?, fps: fps.into(),
-            digits: artifacts["digits"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("video frame digits unavailable")? },
+        input: crate::video_assembly::Input::Frames { frame_directory: text(&frames)?, fps: output_fps, digits },
         audio_path: audio, denoise_level: request.audio_denoise, options,
         timeout_ms: request.timeout_ms, keep_cache: request.keep_cache,
         delete_original: finish.delete_original, replace_original: finish.replace_original,
@@ -385,5 +350,9 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     let mut outcome = crate::video_assembly::run_scoped(id, &assembly, deadline, cancel)?;
     outcome["actual_scale"] = json!(result.scale);
     outcome["audio_warning"] = artifacts["audio_warning"].clone();
+    if let Some(warning) = interpolation_warning {
+        let previous = outcome["warning"].as_str().unwrap_or("");
+        outcome["warning"] = json!(if previous.is_empty() { warning } else { format!("{previous}\n{warning}") });
+    }
     Ok(outcome)
 }

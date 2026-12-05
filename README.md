@@ -1,8 +1,11 @@
 # image2x-Extension-GUI
 
-Cross-platform rebuild derived from Aaron Feng's Waifu2x-Extension-GUI.
-Renamed as image2x-Extension-GUI for distinguishing purpose, but also clearly stating that this a fork.
-Created because w2x does not work well on linux.
+Rebuild derived from Aaron Feng's Waifu2x-Extension-GUI, renamed as
+image2x-Extension-GUI for distinguishing purpose, but also clearly stating that
+this is a fork.
+
+Linux is the only supported platform. The Qt build defines no platform macros,
+and the Windows and macOS build targets and their engine binaries are gone.
 
 ## Structure
 
@@ -10,19 +13,21 @@ Created because w2x does not work well on linux.
 ├── vendor/                          ← Upstream baseline (not our code)
 │   └── w2x-v3.41.01-beta/          ← Pristine original source (diff baseline)
 ├── src/                             ← Our project
-│   ├── image2x-core/                ← Rust business core (in migration)
-│   ├── image2x-ui/                  ← Qt presentation client (in migration)
+│   ├── image2x-core/                ← Rust business core and IPC backend
+│   │   └── src/                     ← ipc, runtime, engines, media, image, compat,
+│   │                                  state, files, install, platform
 │   ├── image2x-ui/                  ← Qt presentation client
-│   │   ├── MODELS.md               ← Model license boundaries & inventory
-│   │   ├── engine_registry.h       ← 179+ model weight mappings
-│   │   ├── platform_compat.h       ← Linux / Windows / macOS
-│   │   └── ...
-│   ├── scripts/
-│   │   ├── download_models.sh          ← Fetch open-source models from our releases
-│   │   └── download_non_free_models.sh ← Extract W2xEX models from official release
-│   └── .gitignore
+│   │   ├── app/ presentation/ widgets/ ipc/
+│   │   ├── media/ services/ resources/ translations/
+│   │   ├── engine_legacy/           ← Engine integrations and model registry
+│   │   ├── test_support/            ← MODELS.md model license boundaries
+│   │   └── Waifu2x-Extension-QT.pro
+│   ├── engine-build/                ← Source builds for Anime4K and Waifu2x Converter
+│   ├── scripts/                     ← Model download, runtime install, matrix tests
+│   └── tests/                       ← Qt logic and model test runners
+├── flatpak/                         ← Flatpak manifest and metadata
 ├── README.md                        ← You are here
-└── Change_log.md
+└── CHANGELOG.md
 ```
 
 ## Building
@@ -33,7 +38,10 @@ cd src
 # Download open-source models (one-time):
 ./scripts/download_models.sh
 
-# Build:
+# Build the Rust core:
+cargo build --release --locked --manifest-path image2x-core/Cargo.toml
+
+# Build the Qt client:
 mkdir build && cd build
 qmake ../image2x-ui/Waifu2x-Extension-QT.pro
 make -j$(nproc)
@@ -45,6 +53,9 @@ for ts in ../image2x-ui/translations/language_*.ts; do
 done
 ```
 
+The client launches `image2x-core` from its own directory and talks to it over
+a local socket, so place the built binary beside the GUI executable.
+
 ## Linux runtime
 
 The Qt executable needs inference runtimes and public model files in addition
@@ -55,11 +66,17 @@ for the complete public still-image matrix under `dependencies/distributable/`:
 ./scripts/install_linux_runtime.sh /path/to/application-directory
 ```
 
-This creates the `dependencies/distributable/` tree beside the executable for
-Waifu2x, SRMD, RealSR, Real-ESRGAN, Real-CUGAN, and the separately tracked
-frame engines. The application validates the selected engine and exact model
-directory before processing and reports this same repair command when assets
-are missing.
+This creates the `dependencies/distributable/` tree beside the executable.
+Still images run on waifu2x-ncnn-vulkan, srmd-ncnn-vulkan, realsr-ncnn-vulkan,
+realesrgan-ncnn-vulkan and realcugan-ncnn-vulkan, plus Anime4K and Waifu2x
+Converter. Frame interpolation uses RIFE, IFRNet, CAIN and DAIN. Caffe is an
+optional source install, built from the in-app button or with
+`image2x-core --install-optional-caffe --runtime-directory <dir>`.
+
+Video and GIF/APNG processing run through the Rust backend, and segmented video
+jobs resume from their last committed checkpoint. The application validates the
+selected engine and exact model directory before processing and reports this
+same repair command when assets are missing.
 
 The first-run download panel offers two choices: distributable components,
 or distributable components plus proprietary W2xEX models. Proprietary files
@@ -108,17 +125,6 @@ from Aaron Feng's repo and extracts only the model files.
 The application scans `vendor/models-non-free/` next to the source tree. For a
 build stored elsewhere, set `IMAGE2X_PROPRIETARY_MODEL_ROOT` to that directory
 before launching the application.
-
-For WSL GPU matrix tests, prepare Comet's machine-local GPU cache once and
-load its environment before running the matrix. The cache is not part of the
-portable application bundle:
-
-```bash
-eval "$(comet gpu-cache env)"
-./scripts/test_linux_model_matrix.sh /path/to/application-directory /path/to/input.png
-```
-
-Native Linux uses the system Vulkan driver instead of the WSL DZN cache.
 
 To store proprietary models in the persistent model cache instead, set
 `MODEL_OUTPUT_DIRECTORY` when running the downloader:

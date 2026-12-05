@@ -27,7 +27,7 @@ fn boolean(map: &IniMap, key: &str) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn clips<'a>(map: &'a IniMap) -> Result<&'a str, String> {
+pub(crate) fn clips(map: &IniMap) -> Result<&str, String> {
     let clips = value(map, "VideoConfiguration/VideoClipsFolderPath")?;
     if clips.is_empty() {
         return Err("video checkpoint clip directory is empty".into());

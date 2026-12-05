@@ -184,17 +184,19 @@ impl Stages for VideoStages<'_> {
         })?;
         if let Some(settings) = before {
             let result = crate::media::video_real_job::interpolate(
-                self.job.application,
-                settings,
-                &extracted,
-                &self
-                    .job
-                    .work
-                    .join(format!("interpolation-before-{}", segment.start)),
-                self.job.deadline,
-                self.job.cancellation,
-                self.job.progress,
-                self.job.interpolation_state,
+                crate::media::video_real_job::Interpolation {
+                    application: self.job.application,
+                    settings,
+                    input: &extracted,
+                    workspace: &self
+                        .job
+                        .work
+                        .join(format!("interpolation-before-{}", segment.start)),
+                    deadline: self.job.deadline,
+                    cancel: self.job.cancellation,
+                    progress: self.job.progress,
+                    state: self.job.interpolation_state,
+                },
             )
             .map_err(|error| match error {
                 crate::engines::frame_workflow::Error::Engine(error)
@@ -381,17 +383,19 @@ impl Stages for VideoStages<'_> {
         })?;
         if let Some(settings) = before {
             let result = crate::media::video_real_job::interpolate(
-                self.job.application,
-                settings,
-                &extracted,
-                &self
-                    .job
-                    .work
-                    .join(format!("fresh-interpolation-{}", segment.start)),
-                self.job.deadline,
-                self.job.cancellation,
-                self.job.progress,
-                self.job.interpolation_state,
+                crate::media::video_real_job::Interpolation {
+                    application: self.job.application,
+                    settings,
+                    input: &extracted,
+                    workspace: &self
+                        .job
+                        .work
+                        .join(format!("fresh-interpolation-{}", segment.start)),
+                    deadline: self.job.deadline,
+                    cancel: self.job.cancellation,
+                    progress: self.job.progress,
+                    state: self.job.interpolation_state,
+                },
             )
             .map_err(|error| match error {
                 crate::engines::frame_workflow::Error::Engine(error)
@@ -516,17 +520,19 @@ impl Stages for VideoStages<'_> {
         {
             Some(
                 crate::media::video_real_job::interpolate(
-                    self.job.application,
-                    settings,
-                    frames,
-                    &self
-                        .job
-                        .work
-                        .join(format!("interpolation-after-{}", segment.start)),
-                    self.job.deadline,
-                    self.job.cancellation,
-                    self.job.progress,
-                    self.job.interpolation_state,
+                    crate::media::video_real_job::Interpolation {
+                        application: self.job.application,
+                        settings,
+                        input: frames,
+                        workspace: &self
+                            .job
+                            .work
+                            .join(format!("interpolation-after-{}", segment.start)),
+                        deadline: self.job.deadline,
+                        cancel: self.job.cancellation,
+                        progress: self.job.progress,
+                        state: self.job.interpolation_state,
+                    },
                 )
                 .map_err(|error| match error {
                     crate::engines::frame_workflow::Error::Engine(error)

@@ -41,16 +41,30 @@ pub(crate) fn output_fps(fps: &str, multiple: u32) -> Result<String, String> {
         .ok_or_else(|| "video output frame rate unavailable".into())
 }
 
+pub(crate) struct Interpolation<'a> {
+    pub application: &'a Path,
+    pub settings: &'a crate::engines::frame_workflow::Settings,
+    pub input: &'a Path,
+    pub workspace: &'a Path,
+    pub deadline: Instant,
+    pub cancel: &'a Cancellation,
+    pub progress: &'a crate::media::video_job_progress::Lease,
+    pub state: &'a std::sync::atomic::AtomicBool,
+}
+
 pub(crate) fn interpolate(
-    application: &Path,
-    settings: &crate::engines::frame_workflow::Settings,
-    input: &Path,
-    workspace: &Path,
-    deadline: Instant,
-    cancel: &Cancellation,
-    progress: &crate::media::video_job_progress::Lease,
-    state: &std::sync::atomic::AtomicBool,
+    request: Interpolation<'_>,
 ) -> Result<crate::engines::frame_workflow::Output, crate::engines::frame_workflow::Error> {
+    let Interpolation {
+        application,
+        settings,
+        input,
+        workspace,
+        deadline,
+        cancel,
+        progress,
+        state,
+    } = request;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = workspace.parent().ok_or_else(|| {
         crate::engines::frame_workflow::Error::Fatal(
@@ -334,7 +348,7 @@ fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Valu
                     application,
                     id,
                     request,
-                    source: &source,
+                    source,
                     work: &work,
                     cancellation: cancel,
                     gpu,
@@ -361,7 +375,7 @@ fn run_attempt(scope: &JobScope<'_>, source_digest: Option<&str>) -> Result<Valu
                     application,
                     id,
                     request,
-                    source: &source,
+                    source,
                     work: &work,
                     cancel,
                     gpu,
@@ -488,16 +502,16 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     let mut interpolated = false;
     let mut interpolation_warning = None;
     if let Some(settings) = request.interpolation.as_ref().filter(|s| !s.after_scale) {
-        match interpolate(
+        match interpolate(Interpolation {
             application,
             settings,
-            &input,
-            &work.join("interpolation-before"),
+            input: &input,
+            workspace: &work.join("interpolation-before"),
             deadline,
             cancel,
             progress,
-            interpolation_state,
-        ) {
+            state: interpolation_state,
+        }) {
             Ok(output) => {
                 input = output.frames;
                 count = output.frame_count as usize;
@@ -576,16 +590,16 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
     )?;
     let mut frames = result.frames.clone();
     if let Some(settings) = request.interpolation.as_ref().filter(|s| s.after_scale) {
-        match interpolate(
+        match interpolate(Interpolation {
             application,
             settings,
-            &frames,
-            &work.join("interpolation-after"),
+            input: &frames,
+            workspace: &work.join("interpolation-after"),
             deadline,
             cancel,
             progress,
-            interpolation_state,
-        ) {
+            state: interpolation_state,
+        }) {
             Ok(output) => {
                 frames = output.frames;
                 digits = output.digits;

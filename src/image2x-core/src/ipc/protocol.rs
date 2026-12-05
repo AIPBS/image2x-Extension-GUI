@@ -500,6 +500,11 @@ pub enum Request {
         #[serde(flatten)]
         operation: crate::state::queue_slots::SlotRequest,
     },
+    QueueDriver {
+        id: String,
+        #[serde(flatten)]
+        operation: crate::state::queue_driver::DriverRequest,
+    },
     QueueProgress {
         id: String,
         #[serde(flatten)]

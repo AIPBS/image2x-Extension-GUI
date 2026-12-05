@@ -107,9 +107,8 @@ int MainWindow::SystemShutDown_Countdown(int action)
     return 0;
 }
 
-bool MainWindow::SystemShutDown(int action, QString commitToken)
+bool MainWindow::SystemShutDown(int, QString commitToken)
 {
-    Q_UNUSED(action)
     const QString requestId = finishActionRequestId;
     if (finishStopRequested) {
         if (CancelFinishAction(requestId)) finishActionPending = false;

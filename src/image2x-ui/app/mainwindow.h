@@ -41,9 +41,6 @@
 #include <QImageWriter>
 #include <QFile>
 #include <QVariant>
-#ifdef PLATFORM_WINDOWS
-#include <windows.h>
-#endif
 #include <QTime>
 #include <QElapsedTimer>
 #include <QMediaPlayer>
@@ -170,10 +167,6 @@ public:
     QMutex MoveFile_QMutex;
     QString file_getFolderPath(QFileInfo fileInfo);//获取文件夹路径(去除末尾的"/")
     bool file_isDirWritable(QString DirPath);//检查文件夹是否可写入
-    //检查当前行的文件所在的文件夹是否可写入
-    bool file_isFilesFolderWritable_row_image(int rowNum);
-    bool file_isFilesFolderWritable_row_video(int rowNum);
-    bool file_isFilesFolderWritable_row_gif(int rowNum);
     bool file_OpenFolder(QString FolderPath);//调用系统资源管理器打开文件夹.
     bool file_OpenFilesFolder(QString FilePath);//打开文件所在的文件夹
     bool file_OpenFile(QString FilePath);
@@ -226,10 +219,8 @@ public:
     bool ValidateRuntimeDependencies(bool validateVideo);
     QString SrmdCudaRuntimeGuidance() const;
     QString EngineRuntimeGuidance(const QString &engine) const;
-#ifdef PLATFORM_LINUX
     void LogEngineProgress(const QString &engineName, QProcess *process,
                            const QString &outputPath, QElapsedTimer *timer);
-#endif
     QStringList WaitForEngineIO(QStringList OutPutFilesFullPathList);
     bool WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath, QStringList *names);
     void Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QStringList GPU_SplitFramesFolderPath_List);
@@ -246,12 +237,10 @@ public:
     //vulkan放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
     int Waifu2x_NCNN_Vulkan_Video(int rowNum);
     int Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum);
-#ifdef PLATFORM_LINUX
     int Video_WaifuSrmd_Whole(int rowNum, int engineIndex);
     int Video_WaifuSrmd_Segmented(int rowNum, int engineIndex);
     int Video_Interpolation(int rowNum);
     QJsonObject Video_InterpolationSettings() const;
-#endif
     QString Waifu2x_NCNN_Vulkan_ReadSettings();
     QString Waifu2x_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
     //===
@@ -274,7 +263,7 @@ public:
     int Anime4k_Video_scale(QMap<QString,QString> Sub_Thread_info,int *Sub_video_ThreadNumRunning,bool *Frame_failed);
     QString Anime4k_ReadSettings(bool PreserveAlphaChannel);
     void DenoiseLevelSpinboxSetting_Anime4k();
-    QString Anime4k_ProgramPath = Current_Path + "/Anime4K/Anime4K_waifu2xEX.exe";
+    QString Anime4k_ProgramPath;
     int Get_NumOfGPU_Anime4k();
     //=================================
     int Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Converter放大图片线程
@@ -288,9 +277,7 @@ public:
     QString Waifu2xConverter_ReadSettings();
     //===================================
     int SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//SRMD放大图片线程
-#ifdef PLATFORM_LINUX
     int SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine);
-#endif
     //SRMD放大GIF线程:1.主线程,拆分,调度放大子线程,组装&压缩;2.放大子线程,负责放大所有帧以及调整大小
     int SRMD_NCNN_Vulkan_GIF(int rowNum);
     //SRMD放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
@@ -331,9 +318,7 @@ public:
     int RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
     int RealCUGAN_NCNN_Vulkan_GIF(int rowNum);
     int RealCUGAN_NCNN_Vulkan_Video(int rowNum);
-#ifdef PLATFORM_LINUX
     int Video_RealNCNN(int rowNum);
-#endif
     int RealCUGAN_NCNN_Vulkan_Video_BySegment(int rowNum);
     QString RealCUGAN_NCNN_Vulkan_ReadSettings();
     QString RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
@@ -398,11 +383,9 @@ public:
 
     int FrameInterpolation_DetectGPU();//检测可用gpu(for vulkan)
     QStringList Available_GPUID_FrameInterpolation;//可用GPU ID列表
-#ifdef PLATFORM_LINUX
     QString frameGpuDetectionEngine;
     std::atomic_bool gpuDetectionStop{false};
     QList<QFuture<int>> gpuDetectionFutures;
-#endif
     // Reconstructed engine GPU detection
     int RealESRGAN_ncnn_vulkan_DetectGPU();
     QStringList Available_GPUID_RealESRGAN_ncnn_vulkan;
@@ -422,10 +405,8 @@ public:
     std::optional<QMap<QString,int>> Image_Gif_Read_Resolution(QString SourceFileFullPath);
     bool Imgae_hasAlphaChannel(int rowNum);
     void Image_ProcessingFailed(int rowNum, const QString &reason);
-#ifdef PLATFORM_LINUX
     QString Image_AspectMode() const;
     void FinishStillImageOutcome(int rowNum, const QString &original, const QString &output);
-#endif
     QString Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel);
     QString SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel);
     //================================================================
@@ -630,7 +611,7 @@ public:
     void pushButton_Stop_setEnabled_self(bool isEnabled);
 
     void TurnOffScreen();
-    QFuture<void> TurnOffScreen_QF;//监视是否连续多次点击关闭屏幕,避免连续启动nircmd
+    QFuture<void> TurnOffScreen_QF;//监视是否连续多次点击关闭屏幕,避免连续启动xset
 
     std::atomic_bool FileProgressWatch_isEnabled{true};//是否启用输出文件夹进度监控线程
     std::atomic<quint64> fileWatchGeneration{0};
@@ -707,7 +688,6 @@ public:
     QFuture<int> AutoUpdate;//监视自动检查更新线程
     QFuture<int> DownloadOnlineQRCode;//监视在线下载二维码线程
     QFuture<int> Waifu2xMain;//监视waifu2x主线程
-    int Force_close();//调用cmd强制关闭自己
     bool isAlreadyClosed=false;
     //================== 处理当前文件的进度 =========================
     bool isStart_CurrentFile=false;

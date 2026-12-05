@@ -799,17 +799,11 @@ int MainWindow::Waifu2x_Compatibility_Test()
     const QJsonObject utilityResults = finalResults.value(QStringLiteral("utilities")).toObject();
     const QJsonObject proprietarySnapshot = finalResults.value(QStringLiteral("proprietary")).toObject();
     const QJsonObject unsupportedSnapshot = finalResults.value(QStringLiteral("unsupported")).toObject();
-#ifdef PLATFORM_LINUX
     const QJsonObject classicSnapshot = finalResults.value(QStringLiteral("classic")).toObject();
-#endif
     const QMap<QString, bool *> unsupportedTargets = {
         {"waifu_fp16", &isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P},
         {"waifu_old", &isCompatible_Waifu2x_NCNN_Vulkan_OLD},
         {"srmd_cuda", &isCompatible_SRMD_CUDA},
-#ifndef PLATFORM_LINUX
-        {"converter", &isCompatible_Waifu2x_Converter},
-        {"anime_cpu", &isCompatible_Anime4k_CPU}, {"anime_gpu", &isCompatible_Anime4k_GPU},
-#endif
         {"caffe_cpu", &isCompatible_Waifu2x_Caffe_CPU}, {"caffe_gpu", &isCompatible_Waifu2x_Caffe_GPU},
         {"caffe_cudnn", &isCompatible_Waifu2x_Caffe_cuDNN}, {"rtx", &isCompatible_RTXSuperRes},
         {"maxine", &isCompatible_NvidiaMaxine}
@@ -818,7 +812,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
         && finalResults.value(QStringLiteral("utilities")).isObject()
         && finalResults.value(QStringLiteral("proprietary")).isObject()
         && finalResults.value(QStringLiteral("unsupported")).isObject();
-#ifdef PLATFORM_LINUX
     valid = valid && finalResults.value(QStringLiteral("classic")).isObject();
     for (const QString &engine : {QStringLiteral("anime4k"), QStringLiteral("waifu2x-converter")}) {
         const QJsonObject item = classicSnapshot.value(engine).toObject();
@@ -826,7 +819,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
         valid = valid && states.contains(item.value("cpu_state").toString())
             && states.contains(item.value("gpu_state").toString());
     }
-#endif
     if (autoWaifu) {
         const QJsonValue engine = autoWaifuSelection.value(QStringLiteral("image_engine"));
         const QJsonValue version = autoWaifuSelection.value(QStringLiteral("waifu_version"));
@@ -869,7 +861,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
         }, Qt::QueuedConnection);
         return 1;
     }
-#ifdef PLATFORM_LINUX
     const QJsonObject anime = classicSnapshot.value("anime4k").toObject();
     const QString animeCpu = anime.value("cpu_state").toString();
     const QString animeGpu = anime.value("gpu_state").toString();
@@ -880,7 +871,6 @@ int MainWindow::Waifu2x_Compatibility_Test()
     const QString converterGpu = converter.value("gpu_state").toString();
     if (converterCpu == "pass" || converterGpu == "pass") isCompatible_Waifu2x_Converter = true;
     else if (converterCpu == "fail" && converterGpu == "fail") isCompatible_Waifu2x_Converter = false;
-#endif
     compatibilityResultRows = resultRows;
     compatibilityShowGpuSupport = showGpuSupport;
     compatibilityAutoWaifuSelection = autoWaifu ? autoWaifuSelection : QJsonObject();
@@ -1045,7 +1035,6 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
     ui->pushButton_compatibilityTest->setText(tr("Start compatibility test"));
     ui->tabWidget->setCurrentIndex(
         UiRouting::compatibilityTabIndex(ui->tabWidget, ui->tab_CompatibilityTest));
-#ifdef PLATFORM_LINUX
     QDialog *resultsDialog = new QDialog(this);
     resultsDialog->setObjectName(QStringLiteral("compatibilityResultsDialog"));
     resultsDialog->setProperty("compatibilityRows", compatibilityResultRows.toVariantList());
@@ -1081,7 +1070,6 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
         }
     }
     return 0;
-#endif
     QtConcurrent::run(this, &MainWindow::Play_NFSound);//兼容性测试完成,播放提示音
     /*
     判断是否有必要部件不兼容,如果有则弹出提示
@@ -1172,7 +1160,6 @@ int MainWindow::Waifu2x_Compatibility_Test_finished()
 
 void MainWindow::ShowGpuSupportPanel()
 {
-#ifdef PLATFORM_LINUX
     if (!compatibilityShowGpuSupport)
     {
         return;
@@ -1251,7 +1238,6 @@ void MainWindow::ShowGpuSupportPanel()
     supportDialog->show();
     supportDialog->raise();
     supportDialog->activateWindow();
-#endif
 }
 
 //初始化 -兼容性测试进度条

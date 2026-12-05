@@ -54,11 +54,9 @@ MainWindow::MainWindow(QWidget *parent)
     , ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
-#ifdef PLATFORM_LINUX
     // Preserve existing video indices, including Anime4K at 2 and SRMD at 3.
     ui->comboBox_Engine_Video->addItem(QStringLiteral("realesrgan-ncnn-vulkan"));
     ui->comboBox_Engine_Video->addItem(QStringLiteral("realcugan-ncnn-vulkan"));
-#endif
     QScrollArea *compatibilityResultsScrollArea = new QScrollArea(ui->tab_CompatibilityTest);
     compatibilityResultsScrollArea->setObjectName(
         QStringLiteral("compatibilityResultsScrollArea"));
@@ -151,7 +149,6 @@ MainWindow::MainWindow(QWidget *parent)
         backendClient->validateRuntime();
     });
     connect(backendClient, &BackendClient::runtimeSnapshotReadyChanged, this, [this] {
-#ifdef PLATFORM_LINUX
         if (!backendClient->runtimeSnapshotReady())
         {
             refreshComponentDownloadButtons();
@@ -175,7 +172,6 @@ MainWindow::MainWindow(QWidget *parent)
             firstRunWaitingForRuntime = false;
             QTimer::singleShot(0, this, &MainWindow::Tip_FirstTimeStart);
         }
-#endif
     });
     connect(backendClient, &BackendClient::promotionDecision, this, [this](const QJsonObject &data) {
         if (!data.value(QStringLiteral("notify")).isBool()
@@ -212,19 +208,8 @@ MainWindow::MainWindow(QWidget *parent)
     });
     InitializeCompatibilityCpuCheckboxes();
     InitializeProprietaryCompatibilityModels();
-#ifndef PLATFORM_LINUX
-    ui->pushButton_InstallLinuxRuntime->setVisible(false);
-    ui->pushButton_InstallCaffe->setVisible(false);
-    ui->pushButton_RefreshRuntimes->setVisible(false);
-    ui->pushButton_SrmdCudaSetup->setVisible(false);
-    ui->pushButton_DownloadProprietaryModels->setVisible(false);
-#endif
     backendClient->start(QDir(QCoreApplication::applicationDirPath())
-#ifdef Q_OS_WIN
-                             .filePath(QStringLiteral("image2x-core.exe")),
-#else
                              .filePath(QStringLiteral("image2x-core")),
-#endif
                          QCoreApplication::applicationDirPath());
     refreshComponentDownloadButtons();
     connect(ui->pushButton_TileSize_Add_RealESRGAN, &QPushButton::clicked, this, &MainWindow::on_pushButton_Add_TileSize_RealESRGAN_clicked);
@@ -323,18 +308,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_Read_urls_finfished(bool)), this, SLOT(Read_urls_finfished(bool)));
     connect(this, SIGNAL(Send_SRMD_DetectGPU_finished()), this, SLOT(SRMD_DetectGPU_finished()));
     connect(this, SIGNAL(Send_FrameInterpolation_DetectGPU_finished()), this, SLOT(FrameInterpolation_DetectGPU_finished()));
-#ifdef PLATFORM_LINUX
     // Checkpoints must finish in the emitting worker before the next segment advances.
     connect(this, SIGNAL(Send_video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), this, SLOT(video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), Qt::DirectConnection);
-#else
-    connect(this, SIGNAL(Send_video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), this, SLOT(video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)));
-#endif
     connect(this, SIGNAL(Send_Settings_Save()), this, SLOT(Settings_Save()));
-#ifdef PLATFORM_LINUX
     connect(this, SIGNAL(Send_video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), this, SLOT(video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), Qt::DirectConnection);
-#else
-    connect(this, SIGNAL(Send_video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), this, SLOT(video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)));
-#endif
     connect(this, &MainWindow::CurrentFileStartReported, this, &MainWindow::CurrentFileProgress_Start);
     connect(this, &MainWindow::CurrentFileStopReported, this, &MainWindow::CurrentFileProgress_Stop);
     connect(this, &MainWindow::CurrentFileAddReported, this, &MainWindow::CurrentFileProgress_progressbar_Add);
@@ -377,11 +354,9 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
-#ifdef PLATFORM_LINUX
     gpuDetectionStop.store(true);
     // Detection workers own their request until the backend confirms completion.
     for (QFuture<int> &worker : gpuDetectionFutures) worker.waitForFinished();
-#endif
     inputDiscoveryStop.store(true);
     // The discovery worker retains the backend until its bounded request completes.
     inputDiscoveryFuture.waitForFinished();
@@ -466,9 +441,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     inputDiscoveryStop.store(true);
     //=============================
-#ifdef PLATFORM_LINUX
     gpuDetectionStop.store(true);
-#endif
     isAlreadyClosed=true;
     systemTray->hide();
     this->hide();
@@ -491,8 +464,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
 int MainWindow::Auto_Save_Settings_Watchdog(bool)
 {
     Waifu2xMain.waitForFinished();
-    //=====
-    Force_close();
     //====
     // 确保关闭窗口后应用真正退出(而非卡在无按钮的Closing对话框)。
     // 本函数运行在QtConcurrent线程池线程中,quit()必须在GUI线程调用。
@@ -500,24 +471,6 @@ int MainWindow::Auto_Save_Settings_Watchdog(bool)
     return 0;
 }
 
-int MainWindow::Force_close()
-{
-    //=============
-    QStringList TaskNameList;
-    TaskNameList << "convert_waifu2xEX.exe"<<"ffmpeg_waifu2xEX.exe"<<"ffprobe_waifu2xEX.exe"<<"identify_waifu2xEX.exe"<<"gifsicle_waifu2xEX.exe"<<"waifu2x-ncnn-vulkan_waifu2xEX.exe"
-                 <<"waifu2x-ncnn-vulkan-fp16p_waifu2xEX.exe"<<"Anime4K_waifu2xEX.exe"<<"waifu2x-caffe_waifu2xEX.exe"<<"srmd-ncnn-vulkan_waifu2xEX.exe"<<"realsr-ncnn-vulkan_waifu2xEX.exe"
-                 <<"waifu2x-converter-cpp_waifu2xEX.exe"<<"sox_waifu2xEX.exe"<<"wget_waifu2xEX.exe"<<"rife-ncnn-vulkan_waifu2xEX.exe"<<"cain-ncnn-vulkan_waifu2xEX.exe"<<"dain-ncnn-vulkan_waifu2xEX.exe"
-                 <<"srmd-cuda_waifu2xEX.exe"<<"apngdis_waifu2xEX.exe"<<"apngasm_waifu2xEX.exe";
-    KILL_TASK_QStringList(TaskNameList,true);
-    //===========
-#ifdef PLATFORM_WINDOWS
-    QProcess Close;
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq Waifu2x-Extension-GUI.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-#endif
-    return 0;
-}
 /*
 最小化
 */
@@ -943,7 +896,6 @@ void MainWindow::on_comboBox_Engine_Video_currentIndexChanged(int)
                 ui->label_VideoDenoiseLevel->setToolTip(tr("Realsr-ncnn-vulkan engine will denoise automatically."));
                 break;
             }
-#ifdef PLATFORM_LINUX
         case 7:
             {
                 ui->spinBox_DenoiseLevel_video->setRange(-1,3);
@@ -961,7 +913,6 @@ void MainWindow::on_comboBox_Engine_Video_currentIndexChanged(int)
                 ui->label_VideoDenoiseLevel->setToolTip(tip);
                 break;
             }
-#endif
     }
     on_comboBox_model_vulkan_currentIndexChanged(0);
     isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格设定
@@ -1506,7 +1457,7 @@ void MainWindow::on_checkBox_acodec_copy_2mp4_stateChanged(int)
 
 void MainWindow::on_pushButton_encodersList_clicked()
 {
-    file_OpenFile(Current_Path+"/FFmpeg_Encoders_List_waifu2xEX.bat");
+    file_OpenFile(Current_Path+"/FFmpeg_Encoders_List.bat");
 }
 
 void MainWindow::Tip_FirstTimeStart()
@@ -1524,7 +1475,6 @@ void MainWindow::Tip_FirstTimeStart()
     }
     else
     {
-#ifdef PLATFORM_LINUX
         if (!backendClient->runtimeSnapshotReady())
         {
             if (!firstRunWaitingForRuntime)
@@ -1532,7 +1482,6 @@ void MainWindow::Tip_FirstTimeStart()
             firstRunWaitingForRuntime = true;
             return;
         }
-#endif
         isFirstTimeStart=true;
         /*
           弹出语言选择对话框
@@ -1631,7 +1580,6 @@ void MainWindow::on_checkBox_OutPath_isEnabled_stateChanged(int)
 //强制重试
 void MainWindow::on_pushButton_ForceRetry_clicked()
 {
-#ifdef PLATFORM_LINUX
     QString animationJob;
     {
         QMutexLocker lock(&animationRetryMutex);
@@ -1669,9 +1617,6 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
         return;
     }
     if (!retry.value(QStringLiteral("allowed")).toBool())
-#else
-    if(isForceRetryEnabled==false)//处理视频和gif时禁用强制重试
-#endif
     {
         emit Send_TextBrowser_NewMessage(tr("Force retry is disabled when processing Video or GIF."));
         return;
@@ -1679,7 +1624,6 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
     //==========
     ui->pushButton_ForceRetry->setEnabled(0);
     //========
-#ifdef PLATFORM_LINUX
     ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
     if (ui->comboBox_Engine_Image->currentIndex() == 2
         || ui->comboBox_Engine_Image->currentIndex() == 4
@@ -1757,33 +1701,6 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
         return;
     }
     QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);
-#else
-    QtConcurrent::run(this, &MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k);
-    ForceRetryCount++;
-#endif
-    //========
-    QProcess Close;
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq Anime4K_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq waifu2x-ncnn-vulkan_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq waifu2x-ncnn-vulkan-fp16p_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq waifu2x-converter-cpp_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq srmd-ncnn-vulkan_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq waifu2x-caffe_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq realsr-ncnn-vulkan_waifu2xEX.exe\"");
-    Close.waitForStarted(10000);
-    Close.waitForFinished(10000);
     //========
     emit Send_TextBrowser_NewMessage(tr("Force retry."));
     return;
@@ -2025,9 +1942,8 @@ void MainWindow::on_checkBox_ProcessVideoBySegment_stateChanged(int)
         ui->spinBox_SegmentDuration->setEnabled(0);
     }
 }
-void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int index)
+void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int)
 {
-#ifdef PLATFORM_LINUX
     RuntimeDependencies dependencies(Current_Path, backendClient);
     const QString directory = dependencies.engineDirectory(RuntimeEngine::Waifu2xNcnnVulkan);
     const QString executable = dependencies.executable(RuntimeEngine::Waifu2xNcnnVulkan);
@@ -2037,35 +1953,7 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int i
         Waifu2x_ncnn_vulkan_ProgramPath = executable;
     }
     ui->checkBox_TTA_vulkan->setEnabled(true);
-    Q_UNUSED(index);
     return;
-#else
-    switch (ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex())
-    {
-        case 0:
-            {
-                Waifu2x_ncnn_vulkan_FolderPath = Current_Path + "/waifu2x-ncnn-vulkan";
-                Waifu2x_ncnn_vulkan_ProgramPath = Waifu2x_ncnn_vulkan_FolderPath + "/waifu2x-ncnn-vulkan_waifu2xEX.exe";
-                ui->checkBox_TTA_vulkan->setEnabled(1);
-                return;
-            }
-        case 1:
-            {
-                Waifu2x_ncnn_vulkan_FolderPath = Current_Path + "/waifu2x-ncnn-vulkan";
-                Waifu2x_ncnn_vulkan_ProgramPath = Waifu2x_ncnn_vulkan_FolderPath + "/waifu2x-ncnn-vulkan-fp16p_waifu2xEX.exe";
-                ui->checkBox_TTA_vulkan->setEnabled(1);
-                return;
-            }
-        case 2:
-            {
-                Waifu2x_ncnn_vulkan_FolderPath = Current_Path + "/waifu2x-ncnn-vulkan-old";
-                Waifu2x_ncnn_vulkan_ProgramPath = Waifu2x_ncnn_vulkan_FolderPath + "/waifu2x-ncnn-vulkan_waifu2xEX.exe";
-                ui->checkBox_TTA_vulkan->setEnabled(0);
-                ui->checkBox_TTA_vulkan->setChecked(0);
-                return;
-            }
-    }
-#endif
 }
 
 QString MainWindow::SrmdCudaRuntimeGuidance() const
@@ -2097,7 +1985,6 @@ QString MainWindow::EngineRuntimeGuidance(const QString &engine) const
 
 bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
-#ifdef PLATFORM_LINUX
     const QJsonObject gifSettings = GifEngineSettings::read(ui);
     bool unsupportedGif = false;
     bool scheduledGif = false;
@@ -2423,13 +2310,9 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         QMessageBox::warning(this, tr("Linux runtime missing"), message);
         return false;
     }
-#else
-    Q_UNUSED(validateVideo);
-#endif
 
     return true;
 }
-#ifdef PLATFORM_LINUX
 void MainWindow::LogEngineProgress(const QString &engineName, QProcess *process,
                                    const QString &outputPath, QElapsedTimer *timer)
 {
@@ -2447,7 +2330,6 @@ void MainWindow::LogEngineProgress(const QString &engineName, QProcess *process,
     std::fflush(stderr);
     timer->restart();
 }
-#endif
 void MainWindow::on_checkBox_EnablePreProcessing_Anime4k_stateChanged(int)
 {
     if(ui->checkBox_EnablePreProcessing_Anime4k->isChecked())
@@ -2650,11 +2532,7 @@ void MainWindow::ExecuteCMD_batFile(QString cmd_str,bool requestAdmin)
     OpenFile_cmdFile.close();
     if(requestAdmin)
     {
-#ifdef PLATFORM_WINDOWS
-        ShellExecuteW(NULL, QString("runas").toStdWString().c_str(), QString(Bat_path).toStdWString().c_str(), QString(Bat_path).toStdWString().c_str(), NULL, 1);
-#else
         QDesktopServices::openUrl(QUrl("file:"+QUrl::toPercentEncoding(Bat_path)));
-#endif
     }
     else
     {
@@ -2876,12 +2754,12 @@ void MainWindow::on_pushButton_TurnOffScreen_clicked()
     TurnOffScreen_QF = QtConcurrent::run(this, &MainWindow::TurnOffScreen);//关闭显示器
 }
 /*
-调用nircmd关闭显示器
+调用xset关闭显示器
 */
 void MainWindow::TurnOffScreen()
 {
     QProcess *OffScreen = new QProcess();
-    StartProcessCommand(OffScreen, "\""+Current_Path+"/nircmd-x64/nircmd.exe\" monitor off");
+    StartProcessCommand(OffScreen, "xset dpms force off");
     OffScreen->waitForStarted(5000);
     OffScreen->waitForFinished(5000);
     OffScreen->kill();

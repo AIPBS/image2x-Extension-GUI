@@ -22,32 +22,6 @@
 #include <QJsonDocument>
 #include <QPersistentModelIndex>
 #include <QTimer>
-#include <optional>
-
-static std::optional<bool> dimensionProbeIsVideo(
-    BackendClient *backend, const QString &path, const QString &imageExtensions, QString *error)
-{
-    if (!backend) {
-        *error = MainWindow::tr("Rust backend is unavailable.");
-        return std::nullopt;
-    }
-    const QJsonObject response = backend->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("resolution_probe_kind")},
-        {QStringLiteral("id"), QStringLiteral("resolution-probe-kind")},
-        {QStringLiteral("path"), path},
-        {QStringLiteral("image_extensions"), imageExtensions}
-    }, 3000);
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    const QString kind = data.value(QStringLiteral("kind")).toString();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || response.value(QStringLiteral("event")).toString() != QStringLiteral("resolution_probe_kind")
-        || (kind != QStringLiteral("image") && kind != QStringLiteral("video"))) {
-        *error = data.value(QStringLiteral("message")).toString();
-        if (error->isEmpty()) *error = MainWindow::tr("Invalid response from Rust backend.");
-        return std::nullopt;
-    }
-    return kind == QStringLiteral("video");
-}
 
 int MainWindow::CustRes_SetCustRes()
 {

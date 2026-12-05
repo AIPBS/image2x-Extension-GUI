@@ -31,7 +31,14 @@ modules:
       - install -Dm755 src/image2x-ui/image2x-Extension-GUI /app/bin/image2x-Extension-GUI
       - install -Dm755 src/image2x-core/target/release/image2x-core /app/bin/image2x-core
       - install -Dm755 src/scripts/install_linux_runtime.sh /app/libexec/image2x/install_linux_runtime.sh
+      - install -Dm644 flatpak/caffe/package.cmake /app/libexec/image2x/waifu2x-caffe-package.cmake
+      - install -Dm644 flatpak/caffe/tclap-COPYING /app/libexec/image2x/tclap-COPYING
+      - if test -d flatpak/release-runtime/waifu2x-caffe; then mkdir -p /app/share/image2x && cp -a flatpak/release-runtime/waifu2x-caffe /app/share/image2x/; fi
       - install -Dm755 src/scripts/download_non_free_models.sh /app/libexec/image2x/download_non_free_models.sh
+      - install -Dm644 src/engine-build/CMakeLists.txt /app/share/image2x/engine-build/CMakeLists.txt
+      - install -Dm644 src/engine-build/prepare_anime.cmake /app/share/image2x/engine-build/prepare_anime.cmake
+      - mkdir -p /app/share/image2x/engines
+      - cp -a engine-payload/. /app/share/image2x/engines/
       - install -Dm644 src/image2x-ui/language_*.qm -t /app/bin
       - install -Dm644 flatpak/com.aipbs.Image2xExtensionGUI.desktop /app/share/applications/com.aipbs.Image2xExtensionGUI.desktop
       - install -Dm644 flatpak/com.aipbs.Image2xExtensionGUI.metainfo.xml /app/share/metainfo/com.aipbs.Image2xExtensionGUI.metainfo.xml
@@ -39,3 +46,6 @@ modules:
     sources:
       - type: dir
         path: ..
+      - type: dir
+        path: ../flatpak-runtime
+        dest: engine-payload

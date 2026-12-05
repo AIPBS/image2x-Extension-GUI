@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Changed
+- Add optional Linux Caffe source installation and parallel multi-GPU frame processing.
+- Add Linux Anime4K processing for images, animations, and video.
+- Add Linux Waifu2x Converter processing for images, animations, and video.
 - Move compatibility selection and GPU detection into the Rust backend.
 - Enable Linux video frame interpolation with resumable segmented processing.
 - Interrupt the active queue when the backend stops.

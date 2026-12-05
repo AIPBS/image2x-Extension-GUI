@@ -120,6 +120,10 @@ jobs:
             libgl1-mesa-dev \
             libx11-dev \
             pkg-config \
+            cmake \
+            libopencv-dev \
+            ocl-icd-opencl-dev \
+            libboost-filesystem-dev \
             patchelf \
             apngasm \
             apngdis \
@@ -186,6 +190,8 @@ jobs:
           cp tested/image2x-core bundle/
           cp tested/source-sha.txt bundle/
           cp tested/language_*.qm bundle/
+          install -Dm644 src/engine-build/CMakeLists.txt bundle/engine-build/CMakeLists.txt
+          install -Dm644 src/engine-build/prepare_anime.cmake bundle/engine-build/prepare_anime.cmake
           cp "$RUNNER_TEMP/gpu-driver-helper/gpu-driver-helper-linux-x86_64" bundle/tools/gpu-driver-helper
           chmod 755 bundle/image2x-Extension-GUI bundle/image2x-core
           chmod 755 bundle/tools/gpu-driver-helper
@@ -231,8 +237,14 @@ jobs:
         id: distributable-cache
         uses: actions/cache@v4
         with:
-          path: bundle/dependencies/distributable
-          key: image2x-distributable-${{ hashFiles('src/scripts/install_linux_runtime.sh') }}
+          path: ${{ runner.temp }}/image2x-distributable
+          key: image2x-distributable-archives-${{ hashFiles('src/scripts/install_linux_runtime.sh') }}
+
+      - name: Restore archive-built engines
+        if: steps.distributable-cache.outputs.cache-hit == 'true'
+        run: |
+          mkdir -p bundle/dependencies/distributable
+          cp -a "$RUNNER_TEMP/image2x-distributable/." bundle/dependencies/distributable/
 
       - name: Install public engines and models
         if: steps.distributable-cache.outputs.cache-hit != 'true'
@@ -240,10 +252,128 @@ jobs:
           MODEL_CACHE_DIRECTORY: ${{ runner.temp }}/image2x-runtime-cache/models
           RUNTIME_CACHE_DIRECTORY: ${{ runner.temp }}/image2x-runtime-cache/runtimes
         run: |
-           bash src/scripts/install_linux_runtime.sh "$GITHUB_WORKSPACE/bundle"
+          bash src/scripts/install_linux_runtime.sh "$GITHUB_WORKSPACE/bundle"
+          mkdir -p "$RUNNER_TEMP/image2x-distributable"
+          cp -a bundle/dependencies/distributable/. "$RUNNER_TEMP/image2x-distributable/"
+
+      - name: Build optional Caffe runtime when available
+        run: |
+          if ! bundle/image2x-core --install-optional-caffe \
+              --runtime-directory "$GITHUB_WORKSPACE/bundle/dependencies/distributable"; then
+            echo 'Optional Caffe installation could not start; other engines remain available.'
+          fi
+
+      - name: Build official Anime4K and Converter runtimes
+        run: |
+          set -euo pipefail
+          cmake -S src/engine-build -B "$RUNNER_TEMP/image2x-engine-build"
+          : > "$RUNNER_TEMP/image2x-engine-build-failures"
+          for target in anime4k_source converter_source; do
+            if ! cmake --build "$RUNNER_TEMP/image2x-engine-build" --target "$target" --parallel; then
+              printf '%s\n' "$target" >> "$RUNNER_TEMP/image2x-engine-build-failures"
+              echo "Engine build failed: $target" >&2
+            fi
+          done
+
+      - name: Package source-built engine runtimes
+        run: |
+          set -euo pipefail
+          for engine in anime4k waifu2x-converter; do
+            source="$RUNNER_TEMP/image2x-engine-build/runtime/$engine"
+            target="$GITHUB_WORKSPACE/bundle/dependencies/distributable/$engine"
+            if [[ "$engine" == anime4k ]]; then build_target=anime4k_source; else build_target=converter_source; fi
+            if grep -Fxq "$build_target" "$RUNNER_TEMP/image2x-engine-build-failures"; then
+              echo "Skipping failed engine build: $engine" >&2
+              continue
+            fi
+            if [[ ! -d "$source" ]]; then
+              echo "Engine build produced no runtime: $engine" >&2
+              printf '%s\n' "$build_target" >> "$RUNNER_TEMP/image2x-engine-build-failures"
+              continue
+            fi
+            test ! -e "$target"
+            cp -a "$source" "$target"
+            if [[ "$engine" == anime4k ]]; then executable=Anime4KCPP_CLI; library=libAnime4KCPPCore.so
+            else executable=waifu2x-converter-cpp; library=libw2xc.so
+            fi
+            test -x "$target/$executable"
+            test -f "$target/$library"
+            test -f "$target/LICENSE"
+            dependencies="$(ldd "$target/$executable" "$target/$library")"
+            while read -r name arrow dependency rest; do
+              [[ "$arrow" == '=>' ]] || continue
+              case "$name" in
+                libcuda.so*|libcudart.so*|libcudnn*.so*|libcublas*.so*|libcurand.so*|libcufft.so*|libcusparse.so*|libcusolver.so*|libnvrtc.so*|libnvJitLink.so*|libnvidia*.so*)
+                  echo "Refusing proprietary CUDA dependency in $engine: $name" >&2
+                  exit 1 ;;
+              esac
+              if [[ "$dependency" == not || ! -f "$dependency" ]]; then
+                echo "Missing $engine dependency: $name" >&2
+                exit 1
+              fi
+              [[ "$dependency" == "$target/"* ]] && continue
+              case "$name" in
+                libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|libresolv.so.2|libstdc++.so.6|libgcc_s.so.1|ld-linux*.so.2) continue ;;
+              esac
+              cp -L "$dependency" "$target/$name"
+              package="$(dpkg-query -S "$(readlink -f "$dependency")" | head -n 1 | cut -d: -f1)"
+              test -f "/usr/share/doc/$package/copyright"
+              install -Dm644 "/usr/share/doc/$package/copyright" "$target/licenses/$package"
+            done <<< "$dependencies"
+            for library in "$target"/*.so*; do
+              patchelf --set-rpath '$ORIGIN' "$library"
+            done
+            patchelf --set-rpath '$ORIGIN' "$target/$executable"
+          done
+          if [[ -s "$RUNNER_TEMP/image2x-engine-build-failures" ]]; then
+            echo 'One or more engine builds failed; release was not created.' >&2
+            cat "$RUNNER_TEMP/image2x-engine-build-failures" >&2
+            exit 1
+          fi
+
+      - name: Package optional Caffe system dependencies
+        run: |
+          set -euo pipefail
+          runtime="$GITHUB_WORKSPACE/bundle/dependencies/distributable/waifu2x-caffe"
+          if [[ ! -d "$runtime" ]]; then
+            echo 'No Caffe runtime was built; nothing to package.'
+            exit 0
+          fi
+          package_dependencies() {
+            local output name arrow path rest package
+            output="$(ldd "$runtime/waifu2x-caffe" "$runtime/lib/"libcaffe.so*)" || return 1
+            while read -r name arrow path rest; do
+              [[ "$arrow" == '=>' ]] || continue
+              case "$name" in
+                libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|librt.so.1|libstdc++.so.6|libgcc_s.so.1|ld-linux*.so*|libcuda.so*|libcudart.so*|libcudnn*.so*|libcublas*.so*|libcurand.so*|libcufft.so*|libcusparse.so*|libcusolver.so*|libnvrtc.so*|libnvJitLink.so*|libnvidia*.so*) continue ;;
+              esac
+              if [[ "$path" == 'not' || ! -f "$path" ]]; then
+                echo "Missing Caffe dependency: $name"
+                return 1
+              fi
+              [[ "$path" == "$runtime/"* ]] && continue
+              package="$(dpkg-query -S "$(readlink -f "$path")" | head -n 1 | cut -d: -f1)" || return 1
+              if [[ -z "$package" || ! -f "/usr/share/doc/$package/copyright" ]]; then
+                echo "No package license notice for Caffe dependency: $name"
+                return 1
+              fi
+              cp -L "$path" "$runtime/lib/$name" || return 1
+              install -Dm644 "/usr/share/doc/$package/copyright" "$runtime/licenses/$package" || return 1
+            done <<< "$output"
+            for path in "$runtime/lib/"*.so*; do
+              [[ -f "$path" ]] || continue
+              patchelf --set-rpath '$ORIGIN' "$path" || return 1
+            done
+          }
+          if ! package_dependencies; then
+            echo 'Caffe dependency packaging failed; omitting Caffe while retaining other engines.'
+            mv "$runtime" "$RUNNER_TEMP/incomplete-caffe-runtime"
+          fi
 
       - name: Create runtime manifest
         run: |
+          install -Dm644 flatpak/caffe/package.cmake bundle/scripts/waifu2x-caffe-package.cmake
+          install -Dm644 flatpak/caffe/tclap-COPYING bundle/scripts/tclap-COPYING
           (
             cd bundle
             find dependencies/distributable -type f -print0 \

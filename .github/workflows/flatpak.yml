@@ -68,6 +68,68 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
 
+      - name: Import optional Caffe from the matching release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p flatpak/release-runtime "$RUNNER_TEMP/caffe-release" "$RUNNER_TEMP/caffe-unpack"
+          if ! digest="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
+              --jq '.assets[] | select(.name == "image2x-Extension-GUI-linux.tar.gz") | .digest')"; then
+            echo 'Matching release metadata unavailable; Flatpak will omit optional Caffe.'
+            exit 0
+          fi
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'Matching release asset has no verifiable digest; Flatpak will omit optional Caffe.'
+            exit 0
+          fi
+          if ! gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern image2x-Extension-GUI-linux.tar.gz --dir "$RUNNER_TEMP/caffe-release"; then
+            echo 'Matching release asset unavailable; Flatpak will omit optional Caffe.'
+            exit 0
+          fi
+          archive="$RUNNER_TEMP/caffe-release/image2x-Extension-GUI-linux.tar.gz"
+          if ! printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check --status; then
+            echo 'Release asset digest mismatch; Flatpak will omit optional Caffe.'
+            exit 0
+          fi
+          if ! tar -tzf "$archive" > "$RUNNER_TEMP/caffe-release-files"; then
+            echo 'Release asset is invalid; Flatpak will omit optional Caffe.'
+            exit 0
+          fi
+          if ! grep -Fxq './dependencies/distributable/waifu2x-caffe/' "$RUNNER_TEMP/caffe-release-files"; then
+            echo 'Matching release has no Caffe runtime; Flatpak will omit it.'
+            exit 0
+          fi
+          if ! tar -xzf "$archive" -C "$RUNNER_TEMP/caffe-unpack" \
+              './dependencies/distributable/waifu2x-caffe/'; then
+            echo 'Caffe extraction failed; Flatpak will omit it.'
+            exit 0
+          fi
+          cp -aL "$RUNNER_TEMP/caffe-unpack/dependencies/distributable/waifu2x-caffe" flatpak/release-runtime/
+
+      - name: Stage verified release engine payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          asset=image2x-Extension-GUI-linux.tar.gz
+          digest="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
+            --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$asset" --dir "$RUNNER_TEMP"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/$asset" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/image2x-release" flatpak-runtime
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/image2x-release" \
+            ./source-sha.txt ./dependencies/distributable/anime4k \
+            ./dependencies/distributable/waifu2x-converter
+          [[ "$(cat "$RUNNER_TEMP/image2x-release/source-sha.txt")" == "$(git rev-parse HEAD)" ]]
+          cp -a "$RUNNER_TEMP/image2x-release/dependencies/distributable/anime4k" flatpak-runtime/
+          cp -a "$RUNNER_TEMP/image2x-release/dependencies/distributable/waifu2x-converter" flatpak-runtime/
+
       - name: Import the Flatpak signing key
         id: signing
         run: |

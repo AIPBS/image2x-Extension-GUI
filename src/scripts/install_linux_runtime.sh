@@ -201,3 +201,4 @@ install_archive \
     dain-ncnn-vulkan best
 
 printf 'All public Linux runtime bundles are installed under %s.\n' "$ENGINES_DIRECTORY"
+printf 'Caffe is optional. Use the Caffe build button in the application, or run image2x-core --install-optional-caffe with --runtime-directory.\n'

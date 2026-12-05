@@ -20,6 +20,8 @@ pub struct Request {
     pub source: String,
     pub engine: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caffe: Option<crate::animation_engine::CaffeSettings>,
     pub scale: f64,
     pub custom_width: Option<u32>,
     pub custom_height: Option<u32>,
@@ -28,6 +30,10 @@ pub struct Request {
     pub gpu: Option<String>,
     pub tile: u32,
     pub devices: Vec<Gpu>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converter: Option<crate::converter_image::Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anime: Option<crate::anime4k_image::Settings>,
     pub threads: u32,
     pub retry_count: u32,
     pub timeout_ms: u64,
@@ -157,9 +163,15 @@ fn complete(outcome: Result<Value, String>, cache: &Path, work: &Workspace,
 /// Keep registration alive from probing through atomic publication and disposition.
 pub(crate) fn run(application: &Path, id: &str, job: &Request,
     notice: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Value, String> {
-    if !matches!(job.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan")
+    if !matches!(job.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe" | "waifu2x-converter" | "anime4k")
         || !job.scale.is_finite() || job.scale <= 0.0 || job.threads == 0 || job.timeout_ms == 0 {
         return Err("invalid video upscaling settings".into());
+    }
+    if job.engine == "waifu2x-converter" && job.converter.is_none() {
+        return Err("missing Converter video settings".into());
+    }
+    if job.engine == "anime4k" && job.anime.is_none() {
+        return Err("missing Anime4K video settings".into());
     }
     if job.interpolation.as_ref().is_some_and(|settings| settings.fps_multiple == 0) {
         return Err("invalid interpolation frame rate multiplier".into());
@@ -290,7 +302,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
         let devices: Vec<_> = job.devices.iter().map(|gpu| crate::video_scale::VideoGpu {
             id: gpu.id.clone(), tile: gpu.tile,
         }).collect();
-        let threads = if devices.is_empty() {
+        let threads = if devices.is_empty() || matches!(job.engine.as_str(), "waifu2x-converter" | "anime4k") {
             format!("{0}:{0}:{0}", job.threads)
         } else {
             crate::video_scale::multi_gpu(&devices, job.threads)?.1
@@ -300,11 +312,15 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
             expected_frames: frame_count, scale: requested, denoise: job.denoise, model: job.model.clone(),
             tta: job.tta, always_use_2x: false, threads: Some(threads),
             retry_count: job.retry_count, force_retry_count: 0,
+            caffe: job.caffe.clone(),
+            converter: job.converter.clone(),
+            converter_devices: if matches!(job.engine.as_str(), "waifu2x-converter" | "anime4k") { devices.clone() } else { Vec::new() },
+            anime: job.anime.clone(),
         };
         let scaled = crate::video_scale::run(application, &plan, deadline, &cancel,
             &mut |_| {
                 if cancel.is_cancelled() { return Err("video processing cancelled".into()); }
-                if devices.is_empty() {
+                if devices.is_empty() || matches!(job.engine.as_str(), "waifu2x-converter" | "anime4k") {
                     Ok(crate::video_scale::Device { gpu: job.gpu.clone(), tile: Some(job.tile.to_string()) })
                 } else {
                     Ok(crate::video_scale::multi_gpu(&devices, job.threads)?.0)

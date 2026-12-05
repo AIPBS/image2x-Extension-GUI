@@ -63,7 +63,7 @@ impl Adapter<'_> {
         let devices: Vec<_> = self.job.devices.iter().map(|gpu| crate::video_scale::VideoGpu {
             id: gpu.id.clone(), tile: gpu.tile,
         }).collect();
-        let threads = if devices.is_empty() { format!("{0}:{0}:{0}", self.job.threads) }
+        let threads = if devices.is_empty() || matches!(self.job.engine.as_str(), "waifu2x-converter" | "anime4k") { format!("{0}:{0}:{0}", self.job.threads) }
             else { crate::video_scale::multi_gpu(&devices, self.job.threads)?.1 };
         self.frame_count = names.len();
         Ok(crate::video_scale::EngineRequest {
@@ -71,6 +71,10 @@ impl Adapter<'_> {
             expected_frames: names.len(), scale: self.requested, denoise: self.job.denoise,
             model: self.job.model.clone(), tta: self.job.tta, always_use_2x: false,
             threads: Some(threads), retry_count: self.job.retry_count, force_retry_count: 0,
+            caffe: self.job.caffe.clone(),
+            converter: self.job.converter.clone(),
+            converter_devices: if matches!(self.job.engine.as_str(), "waifu2x-converter" | "anime4k") { devices } else { Vec::new() },
+            anime: self.job.anime.clone(),
         })
     }
 
@@ -154,6 +158,9 @@ impl Stages for Adapter<'_> {
 
     fn recovery_evidence(&mut self, segment: &Segment, _: &Path, scaled: &Path, names: &[OsString])
         -> Result<RecoveryEvidence, String> {
+        if matches!(self.job.engine.as_str(), "waifu2x-converter" | "anime4k") && self.requested == 1 {
+            return Ok(RecoveryEvidence::Unproven("scale-one processed frames cannot be distinguished by dimensions".into()));
+        }
         if names.iter().all(|name| scaled.join(name).is_file()) {
             let identity = self.independent_identity()?;
             if crate::video_segment_evidence::check(&self.root, segment.start, segment.duration,
@@ -181,7 +188,7 @@ impl Stages for Adapter<'_> {
         let devices: Vec<_> = self.job.devices.iter().map(|v| crate::video_scale::VideoGpu {
             id: v.id.clone(), tile: v.tile,
         }).collect();
-        if devices.is_empty() {
+        if devices.is_empty() || matches!(self.job.engine.as_str(), "waifu2x-converter" | "anime4k") {
             Ok(crate::video_scale::Device { gpu: self.job.gpu.clone(), tile: Some(self.job.tile.to_string()) })
         } else { Ok(crate::video_scale::multi_gpu(&devices, self.job.threads)?.0) }
     }

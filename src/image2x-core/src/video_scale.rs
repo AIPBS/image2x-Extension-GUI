@@ -10,8 +10,8 @@ use crate::frame_cancel::Cancellation;
 pub(crate) use crate::animation_engine::{Device, EngineRequest, EngineResult};
 
 /// One enabled GPU and its tile size, in the order selected by the user.
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct VideoGpu {
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct VideoGpu {
     pub id: String,
     pub tile: u32,
 }
@@ -125,6 +125,9 @@ pub(crate) fn run(
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
 ) -> Result<EngineResult, String> {
+    if matches!(request.engine.as_str(), "waifu2x-converter" | "anime4k") && !request.converter_devices.is_empty() {
+        return converter_batches(application, request, deadline, cancellation, progress);
+    }
     let mut observe = |pass, passes, attempt, source: &Path, output: &Path, complete| {
             if complete {
                 restore_alpha(source, output, &request.workspace, pass, attempt, deadline, cancellation)?;
@@ -132,4 +135,96 @@ pub(crate) fn run(
             progress(pass, passes, attempt, source, output, complete)
     };
     animation_engine::run_video(application, request, deadline, cancellation, select_device, &mut observe)
+}
+
+fn converter_batches(
+    application: &Path,
+    request: &EngineRequest,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
+) -> Result<EngineResult, String> {
+    let root = fs::canonicalize(&request.workspace).map_err(|e| format!("video workspace: {e}"))?;
+    let input = fs::canonicalize(&request.input).map_err(|e| format!("video input: {e}"))?;
+    if input == root || !input.starts_with(&root) {
+        return Err("video frames must be inside their workspace".into());
+    }
+    let mut entries = fs::read_dir(&request.input)
+        .map_err(|e| format!("video frames: {e}"))?
+        .collect::<Result<Vec<_>, _>>().map_err(|e| format!("video frames: {e}"))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    if entries.len() != request.expected_frames || entries.is_empty() {
+        return Err("video frame count does not match metadata".into());
+    }
+    let merged = request.workspace.join("converter-merged");
+    fs::create_dir(&merged).map_err(|e| format!("reserve Converter output: {e}"))?;
+    let count = request.converter_devices.len().min(entries.len());
+    let mut batches = Vec::new();
+    for (index, device) in request.converter_devices.iter().take(count).enumerate() {
+        if cancellation.is_cancelled() { return Err("video processing cancelled".into()); }
+        let root = request.workspace.join(format!("converter-batch-{index}"));
+        fs::create_dir(&root).map_err(|e| format!("reserve Converter batch: {e}"))?;
+        let input = root.join("frames");
+        fs::create_dir(&input).map_err(|e| format!("reserve Converter frames: {e}"))?;
+        let mut names = Vec::new();
+        for entry in entries.iter().skip(index).step_by(count) {
+            if cancellation.is_cancelled() { return Err("video processing cancelled".into()); }
+            if !entry.file_type().map_err(|e| format!("video frame: {e}"))?.is_file()
+                || entry.path().extension().and_then(|v| v.to_str())
+                    .is_none_or(|v| !v.eq_ignore_ascii_case("png")) {
+                return Err("video frame is not a regular file".into());
+            }
+            let mut source = fs::File::open(entry.path()).map_err(|e| format!("video frame: {e}"))?;
+            let mut target = fs::OpenOptions::new().write(true).create_new(true)
+                .open(input.join(entry.file_name())).map_err(|e| format!("reserve video frame: {e}"))?;
+            std::io::copy(&mut source, &mut target).map_err(|e| format!("copy video frame: {e}"))?;
+            names.push(entry.file_name());
+        }
+        let batch = EngineRequest {
+            id: format!("{}-processor-{index}", request.id), engine: request.engine.clone(), input, workspace: root,
+            expected_frames: names.len(), scale: request.scale, denoise: request.denoise,
+            model: request.model.clone(), tta: request.tta, always_use_2x: request.always_use_2x,
+            threads: request.threads.clone(), retry_count: request.retry_count,
+            force_retry_count: request.force_retry_count, converter: request.converter.clone(),
+            converter_devices: Vec::new(),
+            anime: request.anime.clone(),
+            caffe: None,
+        };
+        batches.push((batch, device.clone(), names));
+    }
+    progress(0, 1, 1, &request.input, &request.workspace, false)?;
+    let limit = animation_engine::parallel_limit(request.threads.as_deref(), batches.len())?;
+    let results = std::thread::scope(|scope| {
+        let mut results = Vec::new();
+        let mut errors = Vec::new();
+        for group in batches.chunks(limit) {
+            if cancellation.is_cancelled() { break; }
+            let workers: Vec<_> = group.iter().map(|(batch, device, _)| scope.spawn(move || {
+                run(application, batch, deadline, cancellation,
+                    &mut |_| Ok(Device { gpu: Some(device.id.clone()), tile: Some(device.tile.to_string()) }),
+                    &mut |_, _, _, _, _, _| Ok(()))
+            })).collect();
+            for worker in workers {
+                match worker.join() {
+                    Ok(Ok(result)) => results.push(result),
+                    Ok(Err(error)) => errors.push(error),
+                    Err(_) => errors.push("Converter processor worker failed; cleanup unconfirmed".into()),
+                }
+            }
+            if !errors.is_empty() { break; }
+        }
+        if cancellation.is_cancelled() { errors.push("video processing cancelled".into()); }
+        if errors.is_empty() { Ok(results) } else { Err(errors.join("; ")) }
+    })?;
+    for ((_, _, names), result) in batches.into_iter().zip(results) {
+        for name in names {
+            if cancellation.is_cancelled() { return Err("video processing cancelled".into()); }
+            fs::rename(result.frames.join(&name), merged.join(name))
+                .map_err(|e| format!("collect Converter frame: {e}"))?;
+        }
+    }
+    if cancellation.is_cancelled() { return Err("video processing cancelled".into()); }
+    progress(0, 1, 1, &request.input, &merged, true)?;
+    if cancellation.is_cancelled() { return Err("video processing cancelled".into()); }
+    Ok(EngineResult { frames: merged, scale: request.scale })
 }

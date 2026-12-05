@@ -149,6 +149,10 @@ impl Stages for VideoStages<'_> {
             threads: Some(self.job.group.map_or_else(|| self.job.request.settings.threads.clone(), |(_, threads)| threads.clone())),
             retry_count: self.job.request.retry_count,
             force_retry_count: 0,
+            caffe: None,
+            converter: None,
+            converter_devices: Vec::new(),
+            anime: None,
         })
     }
     fn recovery_evidence(&mut self, segment: &Segment, input: &Path,

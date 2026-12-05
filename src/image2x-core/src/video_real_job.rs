@@ -285,6 +285,10 @@ fn run_owned(context: OwnedContext<'_>, geometry: VideoGeometry<'_>) -> Result<V
         threads: Some(group.map_or_else(|| request.settings.threads.clone(), |(_, threads)| threads.clone())),
         retry_count: request.retry_count,
         force_retry_count: 0,
+        caffe: None,
+        converter: None,
+        converter_devices: Vec::new(),
+        anime: None,
     };
     let result = crate::video_scale::run(application, &engine, deadline, cancel,
         &mut |pass| {

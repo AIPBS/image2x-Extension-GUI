@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 #[derive(Clone)]
 struct State {
-    workspace: PathBuf,
+    output: PathBuf,
     pass: usize,
     total: usize,
 }
@@ -20,14 +20,16 @@ impl Lease {
         let mut active = ACTIVE.get_or_init(Default::default).lock()
             .map_err(|_| "GIF progress registry is poisoned")?;
         if active.contains_key(id) { return Err("GIF progress is already active".into()); }
-        active.insert(id.to_owned(), State { workspace, pass: 0, total });
+        active.insert(id.to_owned(), State { output: workspace.join("engine-pass-0"), pass: 0, total });
         Ok(Self(id.to_owned()))
     }
 
-    pub(crate) fn pass(&self, pass: usize) -> Result<(), String> {
+    pub(crate) fn pass(&self, pass: usize, output: &std::path::Path) -> Result<(), String> {
         let mut active = ACTIVE.get_or_init(Default::default).lock()
             .map_err(|_| "GIF progress registry is poisoned")?;
-        active.get_mut(&self.0).ok_or("GIF progress is unavailable")?.pass = pass;
+        let state = active.get_mut(&self.0).ok_or("GIF progress is unavailable")?;
+        state.pass = pass;
+        state.output = output.to_owned();
         Ok(())
     }
 }
@@ -45,21 +47,11 @@ pub(crate) fn poll(id: &str) -> Result<Value, String> {
     let state = ACTIVE.get_or_init(Default::default).lock()
         .map_err(|_| "GIF progress registry is poisoned")?.get(id).cloned();
     let Some(state) = state else { return Ok(json!({"active": false})); };
-    let path = state.workspace.join(format!("engine-pass-{}", state.pass));
-    let count = match std::fs::read_dir(path) {
-        Ok(entries) => {
-            let mut count = 0;
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("GIF progress: {e}"))?;
-                if entry.file_type().map_err(|e| format!("GIF progress: {e}"))?.is_file()
-                    && entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-                    count += 1;
-                }
-            }
-            count
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(format!("GIF progress: {e}")),
-    };
-    Ok(json!({"active": true, "pass": state.pass, "completed": count.min(state.total), "total": state.total}))
+    let count = crate::frame_progress::count(&state.output)?;
+    let active = ACTIVE.get_or_init(Default::default).lock()
+        .map_err(|_| "GIF progress registry is poisoned")?;
+    if !active.get(id).is_some_and(|current| current.pass == state.pass && current.output == state.output) {
+        return Ok(json!({"active": false}));
+    }
+    Ok(json!({"active": true, "pass": state.pass, "completed": count.min(state.total as u64), "total": state.total}))
 }

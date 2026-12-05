@@ -58,21 +58,7 @@ pub(crate) fn poll(id: &str) -> Result<Value, String> {
         .map_err(|_| "APNG progress registry is poisoned")?.get(id).cloned();
     let Some(state) = state else { return Ok(json!({"active": false})); };
     let Some(path) = state.output.as_ref() else { return Ok(json!({"active": false})); };
-    let count = match std::fs::read_dir(path) {
-        Ok(entries) => {
-            let mut count = 0;
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("APNG progress: {e}"))?;
-                if entry.file_type().map_err(|e| format!("APNG progress: {e}"))?.is_file()
-                    && entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-                    count += 1;
-                }
-            }
-            count
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(format!("APNG progress: {e}")),
-    };
+    let count = crate::frame_progress::count(path)?.min(state.frames as u64) as usize;
     let active = ACTIVE.get_or_init(Default::default).lock()
         .map_err(|_| "APNG progress registry is poisoned")?;
     let Some(current) = active.get(id) else { return Ok(json!({"active": false})); };

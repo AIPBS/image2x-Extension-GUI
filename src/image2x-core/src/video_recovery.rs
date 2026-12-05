@@ -12,6 +12,8 @@ use crate::video_scale::{self, Device, EngineRequest, EngineResult};
 fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
     let scale = i32::try_from(request.scale).map_err(|_| "video scale is too large")?;
     match request.engine.as_str() {
+        "waifu2x-converter" | "anime4k" if (1..=1024).contains(&request.scale) =>
+            Ok((request.scale, request.scale)),
         "waifu2x-ncnn-vulkan" => {
             let plan = crate::waifu2x_plan::plan(&crate::waifu2x_plan::Waifu2xPlanRequest {
                 input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
@@ -26,7 +28,7 @@ fn plan(request: &EngineRequest) -> Result<(u32, u32), String> {
             })?;
             Ok((plan.scale as u32, 4))
         }
-        "srmd-ncnn-vulkan" => {
+        "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe" => {
             let plan = crate::srmd_plan::plan(&crate::srmd_plan::SrmdPlanRequest {
                 input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
                 extension: "png".into(), scale, denoise: request.denoise, model_path: "models".into(),
@@ -83,6 +85,10 @@ fn one_pass(request: &EngineRequest, root: PathBuf, input: PathBuf, count: usize
         model: request.model.clone(), tta: request.tta,
         always_use_2x: request.always_use_2x, threads: request.threads.clone(),
         retry_count: request.retry_count, force_retry_count: request.force_retry_count,
+        caffe: request.caffe.clone(),
+        converter: request.converter.clone(),
+        converter_devices: request.converter_devices.clone(),
+        anime: request.anime.clone(),
     }
 }
 

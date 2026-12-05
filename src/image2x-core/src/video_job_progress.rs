@@ -234,21 +234,8 @@ fn poll_once(id: &str) -> Result<Option<Value>, String> {
         .map_err(|_| "video progress registry is poisoned")?.get(id).cloned();
     let Some(state) = state else { return Ok(Some(json!({"active": false}))); };
     let count = (|| -> Result<u64, String> { Ok(if let Some(directory) = &state.directory {
-        match std::fs::read_dir(directory) {
-            Ok(entries) => {
-                let mut count = 0u64;
-                for entry in entries {
-                    let entry = entry.map_err(|e| format!("video progress: {e}"))?;
-                    if entry.file_type().map_err(|e| format!("video progress: {e}"))?.is_file()
-                        && entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-                        count += 1;
-                    }
-                }
-                if state.total > 0 { count.min(state.total) } else { count }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(format!("video progress: {error}")),
-        }
+        let count = crate::frame_progress::count(directory)?;
+        if state.total > 0 { count.min(state.total) } else { count }
     } else { state.completed }) })();
     // A directory scan can overlap a retry, a segment transition, or job
     // removal. Recheck the identity and revision after I/O before reporting.

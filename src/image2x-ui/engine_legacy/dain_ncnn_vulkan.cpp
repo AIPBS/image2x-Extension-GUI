@@ -24,26 +24,6 @@
     Reconstructed for v3.139.01
 */
 
-#include "mainwindow.h"
-#include "ui_mainwindow.h"
-
-// ===================== DAIN Frame Interpolation =====================
-
-int MainWindow::Dain_FrameInterpolation(int) {
-    /*
-    DAIN-NCNN-Vulkan frame interpolation.
-    Models: best/flownet.bin (22MB) + best/interpolation.bin (18MB)
-    Engine path: "<appdir>/dain-ncnn-vulkan/dain-ncnn-vulkan"
-    Command: <exe> -i <input_frames> -o <output_frames> -g <gpu> -j <threads>
-    */
-    return 0;
-}
-
-QString MainWindow::Dain_ReadConfig() {
-    QString cmd;
-    return cmd;
-}
-
-int MainWindow::Dain_DetectGPU() {
-    return 0;
-}
+/*
+    DAIN-NCNN-Vulkan frame interpolation runs in the Rust backend.
+*/

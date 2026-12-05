@@ -416,39 +416,6 @@ int MainWindow::IFRNet_DetectGPU()
     return 0;
 }
 
-int MainWindow::IFRNet_DetectGPU_finished()
-{
-    pushButton_Start_setEnabled_self(1);
-    ui->pushButton_DetectGPU_VFI->setEnabled(1);
-    ui->pushButton_DetectGPU_VFI->setEnabled(1);
-    if(ui->checkBox_MultiGPU_VFI->isChecked()==false)ui->comboBox_GPUID_VFI->setEnabled(1);
-    //====
-    ui->comboBox_GPUID_VFI->clear();
-    ui->comboBox_GPUID_VFI->addItem("auto");
-    if(!Available_GPUID_IFRNet.isEmpty())
-    {
-        QString AvaIDs_Str=tr("Available GPU IDs for IFRNet Frame Interpolation engine:[");
-        for(int i=0; i<Available_GPUID_IFRNet.size(); i++)
-        {
-            ui->comboBox_GPUID_VFI->addItem(Available_GPUID_IFRNet.at(i));
-            if(i == (Available_GPUID_IFRNet.size()-1))
-            {
-                AvaIDs_Str.append(Available_GPUID_IFRNet.at(i));
-            }
-            else
-            {
-                AvaIDs_Str.append(Available_GPUID_IFRNet.at(i)+",");
-            }
-        }
-        AvaIDs_Str.append("]");
-        emit Send_TextBrowser_NewMessage(AvaIDs_Str);
-    }
-    //====
-    ui->pushButton_DetectGPU_VFI->setText(tr("Detect available GPU ID (IFRNet)"));
-    //====
-    return 0;
-}
-
 /*
 IFRNet 兼容性检测
 */

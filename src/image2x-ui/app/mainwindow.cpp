@@ -2511,36 +2511,6 @@ void MainWindow::on_checkBox_HDNMode_Anime4k_stateChanged(int)
 {
     DenoiseLevelSpinboxSetting_Anime4k();
 }
-/*
-生成独立cmd文件来执行cmd命令
-*/
-void MainWindow::ExecuteCMD_batFile(QString cmd_str,bool requestAdmin)
-{
-    ExecuteCMD_batFile_QMutex.lock();
-    QString cmd_commands = "@echo off\n "+cmd_str+"\n exit";
-    Delay_msec_sleep(10);//延时防止文件名称碰撞
-    file_mkDir(Current_Path+"/batFiles_tmp");
-    QString Bat_path = Current_Path+"/batFiles_tmp/W2xEX_"+QDateTime::currentDateTime().toString("dhhmmsszzz")+".bat";
-    //========
-    QFile OpenFile_cmdFile(Bat_path);
-    OpenFile_cmdFile.remove();
-    if (OpenFile_cmdFile.open(QIODevice::ReadWrite | QIODevice::Text)) //QIODevice::ReadWrite支持读写
-    {
-        QTextStream stream(&OpenFile_cmdFile);
-        stream << cmd_commands;
-    }
-    OpenFile_cmdFile.close();
-    if(requestAdmin)
-    {
-        QDesktopServices::openUrl(QUrl("file:"+QUrl::toPercentEncoding(Bat_path)));
-    }
-    else
-    {
-        QDesktopServices::openUrl(QUrl("file:"+QUrl::toPercentEncoding(Bat_path)));
-    }
-    //========
-    ExecuteCMD_batFile_QMutex.unlock();
-}
 void MainWindow::Del_TempBatFile()
 {
     file_DelDir(Current_Path+"/batFiles_tmp");

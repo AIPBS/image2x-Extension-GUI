@@ -116,47 +116,6 @@ std::optional<bool> MainWindow::video_isVFR(QString videoPath)
     }
     return response.value("data").toObject().value("variable_frame_rate").toBool();
 }
-/*
-根据分辨率判断是否跳过
-true = 跳过
-*/
-std::optional<bool> MainWindow::Video_AutoSkip_CustRes(int rowNum)
-{
-    if(ui->checkBox_AutoSkip_CustomRes->isChecked()==false || ui->checkBox_FrameInterpolationOnly_Video->isChecked()==true)return false;
-    QString SourceFile_fullPath = Table_model_video->item(rowNum,2)->text();
-    const auto resolution = CustRes_lookup(SourceFile_fullPath);
-    if (resolution.status == ResolutionLookup::Status::Error) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + resolution.error);
-        return std::nullopt;
-    }
-    if(resolution.status == ResolutionLookup::Status::Found)
-    {
-        QMap<QString, QString> Res_map = resolution.record;
-        int CustRes_height=Res_map["height"].toInt();
-        int CustRes_width=Res_map["width"].toInt();
-        //=========================
-        QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
-        int original_height = res_map["height"];
-        int original_width = res_map["width"];
-        if(original_height<=0||original_width<=0)//判断是否读取失败
-        {
-            return false;
-        }
-        //==========================
-        if((CustRes_height*CustRes_width) <= (original_height*original_width))
-        {
-            return true;
-        }
-        else
-        {
-            return false;
-        }
-    }
-    else
-    {
-        return false;
-    }
-}
 
 /*
 直接获取视频的分辨率
@@ -197,21 +156,6 @@ std::optional<bool> MainWindow::video_isNeedProcessBySegment(int rowNum)
         return true;
     emit Send_TextBrowser_NewMessage(tr("This video is too short, so segment processing is automatically disabled.[")+VideoFile+"]");
     return false;
-}
-
-int MainWindow::video_SegmentDuration(int duration, int start, int segmentDuration, int resumedDuration)
-{
-    const QJsonObject response = VideoRequest::policy(backendClient, {
-        {"action", "segment_window"}, {"duration", duration}, {"start", start},
-        {"segment_duration", segmentDuration},
-        {"resumed_duration", resumedDuration > 0 ? QJsonValue(resumedDuration) : QJsonValue()}
-    });
-    if (!VideoRequest::policySucceeded(response))
-    {
-        emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
-        return 0;
-    }
-    return response.value("data").toObject().value("duration").toInt();
 }
 
 int MainWindow::video_AdvanceSegment(const QString &path, int start, int duration, int clip)
@@ -568,32 +512,6 @@ int MainWindow::video_get_duration(QString videoPath)
     return int(data.value("duration").toString().toDouble());
 }
 /*
-音频降噪
-*/
-QString MainWindow::video_AudioDenoise(QString OriginalAudioPath)
-{
-    emit Send_TextBrowser_NewMessage(tr("Starting to denoise audio.[")+OriginalAudioPath+"]");
-    //===========
-    QFileInfo fileinfo(OriginalAudioPath);
-    QString file_name = file_getBaseName(OriginalAudioPath);
-    QString file_ext = fileinfo.suffix();
-    QString file_path = file_getFolderPath(fileinfo);
-    //================
-    QString DenoisedAudio = file_path+"/"+file_name+"_Denoised."+file_ext;
-    double DenoiseLevel = ui->doubleSpinBox_AudioDenoiseLevel->value();
-    const QJsonObject response = VideoRequest::run(backendClient, {
-        {"action", "denoise_audio"}, {"input_path", OriginalAudioPath},
-        {"output_path", DenoisedAudio}, {"level", DenoiseLevel}
-    }, 3600000, [this] { return waifu2x_STOP || QProcess_stop; });
-    if (!VideoRequest::succeeded(response))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Audio denoise failed: ")
-            + response.value("data").toObject().value("message").toString());
-        return OriginalAudioPath;
-    }
-    return DenoisedAudio;
-}
-/*
 保存进度
 */
 void MainWindow::video_write_Progress_ProcessBySegment(QString VideoConfiguration_fullPath,int StartTime,bool isSplitComplete,bool isScaleComplete,int OLDSegmentDuration,int LastVideoClipNo)
@@ -649,42 +567,6 @@ std::optional<int> MainWindow::video_UseRes2CalculateBitrate(QString VideoFileFu
         return std::nullopt;
     }
     return response.value("data").toObject().value("bitrate_kbps").toInt();
-}
-
-std::optional<QString> MainWindow::video_get_bitrate_AccordingToRes_FrameFolder(QString ScaledFrameFolderPath,QString VideoPath)
-{
-    QStringList flist;
-    if (!file_getFileNames_in_Folder_nofilter(ScaledFrameFolderPath, &flist)) return std::nullopt;
-    QString Full_Path_File = "";
-    if(!flist.isEmpty())
-    {
-        for(int i = 0; i < flist.size(); i++)
-        {
-            QString tmp = flist.at(i);
-            Full_Path_File = ScaledFrameFolderPath + "/" + tmp;
-            QFileInfo finfo(Full_Path_File);
-            if(finfo.suffix()=="png")break;
-        }
-    }
-    const auto frameResolution = Image_Gif_Read_Resolution(Full_Path_File);
-    if (!frameResolution) return std::nullopt;
-    int original_height = frameResolution->value("height");
-    int original_width = frameResolution->value("width");
-    const auto fpsResult = video_get_fps(VideoPath);
-    if (!fpsResult) return std::nullopt;
-    const QJsonValue multiple = ui->groupBox_FrameInterpolation->isChecked()
-        ? QJsonValue(ui->spinBox_MultipleOfFPS_VFI->value()) : QJsonValue();
-    const QJsonObject response = VideoRequest::policy(backendClient, {
-        {"action", "bitrate"}, {"width", original_width}, {"height", original_height},
-        {"fps", *fpsResult}, {"interpolation_multiple", multiple}
-    });
-    if (!VideoRequest::policySucceeded(response))
-    {
-        emit Send_TextBrowser_NewMessage(response.value("data").toObject().value("message").toString());
-        return std::nullopt;
-    }
-    const QJsonValue result = response.value("data").toObject().value("bitrate_kbps");
-    return result.isNull() || result.isUndefined() ? QString() : QString::number(result.toInt());
 }
 /*
 获取视频比特率

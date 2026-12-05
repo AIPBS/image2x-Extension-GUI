@@ -2,7 +2,6 @@ QT += core gui network
 CONFIG += console c++17
 TEMPLATE = app
 
-DEFINES += PLATFORM_LINUX
 INCLUDEPATH += \
     ../image2x-ui/test_support \
     ../image2x-ui/services \

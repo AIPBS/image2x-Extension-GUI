@@ -1404,13 +1404,6 @@ bool MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folde
     return true;
 }
 /*
-杀死进程列表,可选管理员
-*/
-bool MainWindow::KILL_TASK_QStringList(QStringList,bool)
-{
-    return true;
-}
-/*
 生成处理总结报告
 */
 void MainWindow::ShowFileProcessSummary()

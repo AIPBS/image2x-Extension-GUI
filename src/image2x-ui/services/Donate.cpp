@@ -20,50 +20,6 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QUuid>
-/*
-online update for QR Code at donate tab
-*/
-int MainWindow::Donate_DownloadOnlineQRCode()
-{
-    emit Send_TextBrowser_NewMessage(tr("Starting to update Top Supporters List."));
-    emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Github."));
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("donation_assets")},
-        {QStringLiteral("id"), QStringLiteral("donation-assets")},
-        {QStringLiteral("directory"), Current_Path},
-        {QStringLiteral("allow_gitee"), !ui->checkBox_BanGitee->isChecked()}
-    }, 160000);
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    for (const QJsonValue &diagnostic : data.value(QStringLiteral("diagnostics")).toArray())
-        qWarning().noquote() << diagnostic.toString();
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to update Top Supporters List."));
-        emit Send_Donate_ReplaceQRCode("");
-        return 0;
-    }
-    emit Send_TextBrowser_NewMessage(data.value(QStringLiteral("list_downloaded")).toBool()
-        ? tr("Successfully updated Top Supporters List.") : tr("Unable to update Top Supporters List."));
-    if (data.value(QStringLiteral("github_qr")).toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Github."));
-    }
-    else
-        emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Github."));
-    if (data.value(QStringLiteral("gitee_attempted")).toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Starting to download QR Code image(for [Donate] tab) from Gitee."));
-        if (data.value(QStringLiteral("gitee_qr")).toBool())
-        {
-            emit Send_TextBrowser_NewMessage(tr("Successfully downloaded QR Code image from Gitee."));
-        }
-        else
-            emit Send_TextBrowser_NewMessage(tr("Unable to download QR Code image from Gitee."));
-    }
-    const QString qrPath = data.value(QStringLiteral("qr_path")).toString();
-    emit Send_Donate_ReplaceQRCode(qrPath);
-    return qrPath.isEmpty() ? 0 : 1;
-}
 
 void MainWindow::Donate_ReplaceQRCode(QString QRCodePath)
 {

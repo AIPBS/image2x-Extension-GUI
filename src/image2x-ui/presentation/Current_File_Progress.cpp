@@ -85,12 +85,6 @@ void MainWindow::ReportCurrentFileStop()
     emit CurrentFileStopReported(item, parent, parentName, parentTotal);
 }
 
-void MainWindow::ReportCurrentFileAdd()
-{
-    const quint64 item = CurrentFileProducerId();
-    if (item) emit CurrentFileAddReported(item);
-}
-
 void MainWindow::ReportCurrentFileAddDuration(int amount)
 {
     const quint64 item = CurrentFileProducerId();

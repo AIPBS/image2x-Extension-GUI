@@ -49,13 +49,6 @@ void MainWindow::FinishStillImageOutcome(int rowNum, const QString &original, co
     --ThreadNumRunning;
 }
 
-bool MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QString ImagesFolderPath)
-{
-    const QJsonObject result = ImageRequest::run(backendClient, {{"action", "resize_folder"}, {"directory", ImagesFolderPath}, {"width", New_width}, {"height", New_height}, {"aspect", Image_AspectMode()}}, [this] { return waifu2x_STOP || QProcess_stop; });
-    if (!result.value("ok").toBool()) emit Send_TextBrowser_NewMessage(tr("Unable to resize image frames: ") + ImagesFolderPath);
-    return result.value("ok").toBool() && !waifu2x_STOP && !QProcess_stop;
-}
-
 std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
     const QJsonObject response = ImageRequest::inspect(backendClient, SourceFileFullPath);

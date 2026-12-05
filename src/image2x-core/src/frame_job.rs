@@ -1,17 +1,15 @@
 //! One bounded frame-engine folder pass, with clean retries and PNG checks.
 //!
-//! Qt owns pass sequencing and progress polling, including DAIN's single -n pass.
-//! Explicit cancel_frames
-//! requests stop active passes; disconnect alone does not cancel a job.
+//! Explicit cancellation stops active passes; disconnect alone does not.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
-
 use serde::Serialize;
-
 use crate::frame_cancel::Cancellation;
 use crate::frame_process::{failure, run};
 use crate::process::ProcessResult;
@@ -25,11 +23,10 @@ pub struct FrameResult {
     pub process: ProcessResult,
     pub frame_count: u32,
 }
-
+/// Scoped failures distinguish a clean engine failure from all fatal failures.
+pub(crate) enum ScopedFailure { Engine(FrameResult), Fatal(FrameResult) }
 static OUTPUTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-
 struct OutputLease(PathBuf);
-
 impl OutputLease {
     fn acquire(path: PathBuf) -> Result<Self, String> {
         // The mutex protects only reservations, not engine execution. The lease
@@ -49,7 +46,6 @@ impl OutputLease {
         Ok(Self(path))
     }
 }
-
 impl Drop for OutputLease {
     fn drop(&mut self) {
         if let Some(outputs) = OUTPUTS.get() {
@@ -59,7 +55,6 @@ impl Drop for OutputLease {
         }
     }
 }
-
 struct Prepared {
     executable: PathBuf,
     directory: PathBuf,
@@ -68,7 +63,6 @@ struct Prepared {
     width: usize,
     _lease: OutputLease,
 }
-
 fn prepare(application: &Path, job: &FrameJob) -> Result<Prepared, String> {
     if !matches!(
         job.engine.as_str(),
@@ -171,7 +165,6 @@ fn prepare(application: &Path, job: &FrameJob) -> Result<Prepared, String> {
         _lease: lease,
     })
 }
-
 fn validate_model_files(engine: &str, name: &str, model: &Path) -> Result<(), String> {
     // Keep IFRNet's established nonempty-directory policy. RIFE v4 models use
     // only flownet; older named models also need contextnet and fusionnet.
@@ -205,45 +198,50 @@ fn validate_model_files(engine: &str, name: &str, model: &Path) -> Result<(), St
     }
     Ok(())
 }
-
-fn validate_output(folder: &Path, expected: u32, width: usize) -> Result<u32, String> {
+fn validate_output(folder: &Path, expected: u32, width: usize) -> Result<u32, (String, bool)> {
     let entries = fs::read_dir(folder)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| (error.to_string(), false))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (error.to_string(), false))?;
     if entries.len() != expected as usize {
-        return Err(format!(
+        return Err((format!(
             "incomplete frame output: expected {expected}, found {}",
             entries.len()
-        ));
+        ), true));
     }
     for number in 1..=expected {
         let path = folder.join(format!("{number:0width$}.png"));
         if !fs::symlink_metadata(&path)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| (error.to_string(), error.kind() == std::io::ErrorKind::NotFound))?
             .file_type()
             .is_file()
         {
-            return Err(format!("frame is not a regular file: {}", path.display()));
+            return Err((format!("frame is not a regular file: {}", path.display()), true));
         }
         let file = fs::File::open(&path)
-            .map_err(|error| format!("missing frame {}: {error}", path.display()))?;
+            .map_err(|error| (format!("cannot open frame {}: {error}", path.display()), error.kind() == std::io::ErrorKind::NotFound))?;
         let mut reader = png::Decoder::new(std::io::BufReader::new(file))
             .read_info()
-            .map_err(|error| format!("invalid PNG frame {}: {error}", path.display()))?;
+            .map_err(|error| png_error(&path, error))?;
         let size = reader.output_buffer_size();
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(size)
-            .map_err(|error| format!("cannot allocate frame buffer {}: {error}", path.display()))?;
+            .map_err(|error| (format!("cannot allocate frame buffer {}: {error}", path.display()), false))?;
         pixels.resize(size, 0);
         reader
             .next_frame(&mut pixels)
-            .map_err(|error| format!("invalid PNG frame {}: {error}", path.display()))?;
+            .map_err(|error| png_error(&path, error))?;
     }
     Ok(expected)
 }
-
+fn png_error(path: &Path, error: png::DecodingError) -> (String, bool) {
+    let invalid = match &error {
+        png::DecodingError::IoError(error) => error.kind() == std::io::ErrorKind::UnexpectedEof,
+        _ => true,
+    };
+    (format!("invalid PNG frame {}: {error}", path.display()), invalid)
+}
 fn clean_output(folder: &Path) -> Result<(), String> {
     for entry in fs::read_dir(folder).map_err(|error| error.to_string())? {
         let path = entry.map_err(|error| error.to_string())?.path();
@@ -255,13 +253,11 @@ fn clean_output(folder: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-
 /// Execute one folder pass. retry_count is additional attempts; timeout_ms is
 /// the total execution budget, shared by all attempts, not reset on retry.
 pub fn run_frame_job(application: &Path, job: &FrameJob) -> FrameResult {
     run_cancellable(application, job, &mut Cancellation::local())
 }
-
 pub(crate) fn run_frame_request(application: &Path, id: &str, job: &FrameJob) -> FrameResult {
     let mut cancellation = match Cancellation::register(id) {
         Ok(token) => token,
@@ -283,71 +279,119 @@ pub(crate) fn run_frame_request(application: &Path, id: &str, job: &FrameJob) ->
     }
     result
 }
-
 fn run_cancellable(
     application: &Path,
     job: &FrameJob,
     cancellation: &mut Cancellation,
 ) -> FrameResult {
+    let Some(deadline) = Instant::now().checked_add(Duration::from_millis(job.timeout_ms)) else {
+        return FrameResult { process: failure("timeout is too large"), frame_count: 0 };
+    };
+    run_attempts(application, job, deadline, cancellation, None).0
+}
+/// Run a pass within the enclosing video job without completing its cancellation token.
+pub(crate) fn run_scoped(
+    application: &Path, job: &FrameJob, deadline: Instant, cancellation: &Cancellation,
+    auto_adjust: bool, reduced_threads: &AtomicBool,
+) -> Result<FrameResult, ScopedFailure> {
+    let (result, engine_failure) =
+        run_attempts(application, job, deadline, cancellation, Some((auto_adjust, reduced_threads)));
+    if result.process.output_valid { Ok(result) }
+    else if engine_failure { Err(ScopedFailure::Engine(result)) }
+    else { Err(ScopedFailure::Fatal(result)) }
+}
+fn run_attempts(
+    application: &Path, job: &FrameJob, deadline: Instant, cancellation: &Cancellation,
+    adjustment: Option<(bool, &AtomicBool)>,
+) -> (FrameResult, bool) {
     let prepared = match prepare(application, job) {
         Ok(prepared) => prepared,
         Err(message) => {
-            return FrameResult {
+            return (FrameResult {
                 process: failure(message),
                 frame_count: 0,
-            }
+            }, false)
         }
     };
-    let Some(deadline) = Instant::now().checked_add(Duration::from_millis(job.timeout_ms)) else {
-        return FrameResult {
-            process: failure("timeout is too large"),
-            frame_count: 0,
-        };
-    };
     let mut result = failure("frame job did not run");
-    for _ in 0..=job.retry_count {
-        if cancellation.is_cancelled() {
-            result.diagnostic = "frame job cancelled".into();
+    let mut engine_failure = false;
+    for attempt in 0..=job.retry_count {
+        if cancellation.is_cancelled() || Instant::now() >= deadline {
+            result.diagnostic = if cancellation.is_cancelled() { "frame job cancelled" } else { "frame job exceeded its deadline" }.into();
+            engine_failure = false;
             break;
+        }
+        let mut args = prepared.args.clone();
+        if adjustment.is_some_and(|(_, reduced)| reduced.load(Ordering::Acquire)) {
+            if let Some(index) = args.iter().position(|arg| arg == "-j") {
+                let Some(value) = args.get_mut(index + 1) else {
+                    return (FrameResult { process: failure("missing value for -j"), frame_count: 0 }, false);
+                };
+                let Some(workers) = value.split(':').nth(1).filter(|part| !part.is_empty()) else {
+                    return (FrameResult { process: failure("invalid frame thread settings"), frame_count: 0 }, false);
+                };
+                let count = workers.split(',').count();
+                *value = format!("{count}:{}:{count}", vec!["1"; count].join(","));
+            }
         }
         result = run(
             &prepared.executable,
-            &prepared.args,
+            &args,
             &prepared.directory,
             deadline,
             cancellation,
         );
+        engine_failure = result.started && result.finished && result.exit_code.is_some()
+            && !result.timed_out && !result.diagnostic.is_empty() && !cancellation.is_cancelled();
+        if adjustment.is_some() && (!result.started || !result.finished) {
+            engine_failure = false;
+            break;
+        }
         if result.diagnostic.is_empty() && result.finished && result.exit_code == Some(0) {
             match validate_output(&prepared.output, job.expected_frames, prepared.width) {
                 Ok(frame_count) => {
-                    if !cancellation.complete() {
+                    let accepted = if adjustment.is_some() {
+                        !cancellation.is_cancelled() && Instant::now() < deadline
+                    } else {
+                        !cancellation.try_complete().unwrap_or(true)
+                    };
+                    if accepted {
                         result.output_valid = true;
-                        return FrameResult {
-                            process: result,
-                            frame_count,
-                        };
+                        return (FrameResult { process: result, frame_count }, false);
                     }
-                    result.diagnostic = "frame job cancelled".into();
+                    result.timed_out = !cancellation.is_cancelled() && Instant::now() >= deadline;
+                    result.diagnostic = if result.timed_out { "frame job exceeded its deadline" } else { "frame job cancelled" }.into();
                 }
-                Err(message) => result.diagnostic = message,
+                Err((message, invalid)) => { result.diagnostic = message; engine_failure = invalid; }
             }
         }
         if let Err(error) = clean_output(&prepared.output) {
+            engine_failure = false;
             result
                 .diagnostic
                 .push_str(&format!("; output cleanup failed: {error}"));
             break;
         }
         if cancellation.is_cancelled() {
+            engine_failure = false;
             result.diagnostic = "frame job cancelled".into();
             break;
         }
         if result.timed_out || Instant::now() >= deadline {
+            engine_failure = false;
             break;
         }
+        if adjustment.is_some() && !engine_failure { break; }
+        if let Some((auto_adjust, reduced)) = adjustment {
+            if attempt == job.retry_count { break; }
+            if auto_adjust && attempt >= 2 { reduced.store(true, Ordering::Release); }
+            let until = Instant::now().checked_add(Duration::from_secs(5)).unwrap_or(deadline).min(deadline);
+            while Instant::now() < until && !cancellation.is_cancelled() {
+                thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
+            }
+            if cancellation.is_cancelled() { result.diagnostic = "frame job cancelled".into(); engine_failure = false; break; }
+            if Instant::now() >= deadline { result.timed_out = true; result.diagnostic = "frame job exceeded its deadline".into(); engine_failure = false; break; }
+        }
     }
-    FrameResult {
-        process: result,
-        frame_count: 0,
-    }
+    (FrameResult { process: result, frame_count: 0 }, engine_failure)
 }

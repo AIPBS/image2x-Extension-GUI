@@ -1,7 +1,8 @@
 //! Per-run image worker slots. Model processes remain owned by Qt workers.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,9 +37,21 @@ struct Slots {
     cursors: [usize; 3],
     last_row: Option<(usize, usize, bool)>,
     exclusive: Option<(usize, usize)>,
+    interpolation_reduced: Arc<AtomicBool>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
+
+/// Share thread reduction only with the video currently reserved by this queue.
+pub(crate) fn interpolation_state(row: usize) -> Result<Arc<AtomicBool>, String> {
+    // The lock covers ownership lookup only; the flag outlives the queue lock.
+    let slots = SLOTS.get_or_init(Default::default).lock()
+        .map_err(|_| "queue slot lock is poisoned")?;
+    if slots.limit == 0 || slots.exclusive != Some((2, row)) {
+        return Err("video row does not own the queue".into());
+    }
+    Ok(Arc::clone(&slots.interpolation_reduced))
+}
 
 pub fn execute(request: SlotRequest) -> Result<Value, String> {
     // The lock covers slot bookkeeping only, never a Qt worker or child process.
@@ -60,6 +73,7 @@ pub fn execute(request: SlotRequest) -> Result<Value, String> {
             slots.issued.clear();
             slots.last_row = None;
             slots.exclusive = None;
+            slots.interpolation_reduced = Arc::new(AtomicBool::new(false));
             Ok(json!({}))
         }
         SlotRequest::Configure { phases } => {
@@ -152,6 +166,7 @@ pub fn execute(request: SlotRequest) -> Result<Value, String> {
                 return Err("queue still has unprocessed rows".into());
             }
             slots.limit = 0;
+            slots.interpolation_reduced = Arc::new(AtomicBool::new(false));
             Ok(json!({"completed": !stopped}))
         }
         SlotRequest::Reset => {
@@ -162,6 +177,7 @@ pub fn execute(request: SlotRequest) -> Result<Value, String> {
             slots.phases.clear();
             slots.last_row = None;
             slots.exclusive = None;
+            slots.interpolation_reduced = Arc::new(AtomicBool::new(false));
             Ok(json!({}))
         }
     }

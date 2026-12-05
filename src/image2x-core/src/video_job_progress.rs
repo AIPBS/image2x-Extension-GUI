@@ -24,6 +24,7 @@ struct State {
     segment_duration: Option<u32>,
     video_duration: Option<u32>,
     video_completed: Option<u32>,
+    automatic_uhd: bool,
     started: Instant,
 }
 
@@ -46,6 +47,7 @@ impl Lease {
             stage: "preparing".into(), completed: 0, total: 0, units: "none",
             directory: None, pass: None, passes: None, attempt: None,
             segment_start: None, segment_duration: None, video_duration: None, video_completed: None,
+            automatic_uhd: false,
             started: Instant::now(),
         });
         Ok(Self(id.to_owned()))
@@ -58,6 +60,18 @@ impl Lease {
         update(state);
         state.revision = state.revision.wrapping_add(1);
         Ok(())
+    }
+
+    /// Remember automatic UHD detection for the lifetime of the video job.
+    pub(crate) fn mark_automatic_uhd(&self) -> Result<(), String> {
+        self.change(|state| state.automatic_uhd = true)
+    }
+
+    /// Read the job-level signal before dropping the lease.
+    pub(crate) fn automatic_uhd(&self) -> Result<bool, String> {
+        let active = ACTIVE.get_or_init(Default::default).lock()
+            .map_err(|_| "video progress registry is poisoned")?;
+        Ok(active.get(&self.0).ok_or("video progress is unavailable")?.automatic_uhd)
     }
 
     /// Set a non-frame stage without inventing a percentage or frame rate.
@@ -95,15 +109,29 @@ impl Lease {
         &self, pass: usize, passes: usize, attempt: u64, directory: &Path,
         total: u64, completed: bool,
     ) -> Result<(), String> {
+        self.frame_pass("scaling", pass, passes, Some(attempt), directory, total, completed)
+    }
+
+    /// Observe an interpolation pass without claiming an unknown retry number.
+    pub(crate) fn interpolation_pass(
+        &self, pass: usize, passes: usize, directory: &Path, total: u64, completed: bool,
+    ) -> Result<(), String> {
+        self.frame_pass("interpolating", pass, passes, None, directory, total, completed)
+    }
+
+    fn frame_pass(
+        &self, stage: &str, pass: usize, passes: usize, attempt: Option<u64>,
+        directory: &Path, total: u64, completed: bool,
+    ) -> Result<(), String> {
         self.change(|state| {
-            if state.stage != "scaling" || state.pass != Some(pass) || state.attempt != Some(attempt) {
+            if state.stage != stage || state.pass != Some(pass) || state.attempt != attempt {
                 state.started = Instant::now();
             }
-            state.stage = "scaling".into();
+            state.stage = stage.into();
             state.units = "frames";
             state.pass = Some(pass);
             state.passes = Some(passes);
-            state.attempt = Some(attempt);
+            state.attempt = attempt;
             state.total = total;
             state.completed = if completed { total } else { 0 };
             state.directory = if completed { None } else { Some(directory.to_path_buf()) };
@@ -209,8 +237,10 @@ fn poll_once(id: &str) -> Result<Option<Value>, String> {
     let fps = if state.directory.is_some() && state.units == "frames" && seconds > 0.0 && count > 0 {
         Some(count as f64 / seconds)
     } else { None };
-    Ok(Some(json!({"active": true, "stage": state.stage, "completed": count, "total": state.total,
+    let mut result = json!({"active": true, "stage": state.stage, "completed": count, "total": state.total,
         "units": state.units, "pass": state.pass, "passes": state.passes, "attempt": state.attempt,
         "segment_start_seconds": state.segment_start, "segment_duration_seconds": state.segment_duration,
-        "video_duration_seconds": state.video_duration, "video_completed_seconds": state.video_completed, "fps": fps})))
+        "video_duration_seconds": state.video_duration, "video_completed_seconds": state.video_completed, "fps": fps});
+    if state.automatic_uhd { result["automatic_uhd"] = json!(true); }
+    Ok(Some(result))
 }

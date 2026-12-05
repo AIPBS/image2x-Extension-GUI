@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::thread;
 
+#[path = "platform/finish_disconnect.rs"]
 mod finish_disconnect;
 #[cfg(windows)]
+#[path = "platform/transport_windows.rs"]
 mod transport_windows;
 
 use anyhow::{Context, Result};

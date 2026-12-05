@@ -283,57 +283,6 @@ bool MainWindow::file_isDirWritable(QString DirPath)
 {
     return fileOperation(backendClient, QStringLiteral("directory_writable"), DirPath);
 }
-/*
-判断当前处理的文件所在的文件夹是否可以写入
-*/
-#ifndef PLATFORM_LINUX
-bool MainWindow::file_isFilesFolderWritable_row_image(int rowNum)
-{
-    QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    if(fileOperation(backendClient, QStringLiteral("source_directory_writable"), SourceFile_fullPath))
-    {
-        return true;
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Insufficient permissions, administrator permissions is needed.]"));
-        QString status = "Failed";
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, status);
-        return false;
-    }
-}
-
-bool MainWindow::file_isFilesFolderWritable_row_gif(int rowNum)
-{
-    QString SourceFile_fullPath = Table_model_gif->item(rowNum,2)->text();
-    if(fileOperation(backendClient, QStringLiteral("source_directory_writable"), SourceFile_fullPath))
-    {
-        return true;
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Insufficient permissions, administrator permissions is needed.]"));
-        QString status = "Failed";
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, status);
-        return false;
-    }
-}
-
-bool MainWindow::file_isFilesFolderWritable_row_video(int rowNum)
-{
-    QString SourceFile_fullPath = Table_model_video->item(rowNum,2)->text();
-    if(fileOperation(backendClient, QStringLiteral("source_directory_writable"), SourceFile_fullPath))
-    {
-        return true;
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Insufficient permissions, administrator permissions is needed.]"));
-        emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        return false;
-    }
-}
-#endif
 
 bool MainWindow::file_OpenFolder(QString FolderPath)
 {

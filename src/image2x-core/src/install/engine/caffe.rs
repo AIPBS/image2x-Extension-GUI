@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::install::installer_support::{run, Workspace};
+use crate::install::staging::{run, Workspace};
 
 fn copy_bundled(source: &Path, destination: &Path, root: &Path) -> io::Result<()> {
     fs::create_dir_all(destination)?;
@@ -95,11 +95,11 @@ fn build(runtime: &Path, work: &Workspace) -> io::Result<()> {
     ])?;
     fs::write(
         &recipe,
-        include_str!("../../../../flatpak/caffe/package.cmake"),
+        include_str!("../../../../../flatpak/caffe/package.cmake"),
     )?;
     fs::write(
         root.join("tclap-COPYING"),
-        include_str!("../../../../flatpak/caffe/tclap-COPYING"),
+        include_str!("../../../../../flatpak/caffe/tclap-COPYING"),
     )?;
     let source_arg = format!("-DSOURCE={}", source.display());
     let build_arg = format!("-DBUILD={}", build.display());
@@ -114,7 +114,7 @@ fn build(runtime: &Path, work: &Workspace) -> io::Result<()> {
             recipe.as_os_str(),
         ],
     )?;
-    crate::image::image_rename::no_replace(&package, &runtime.join("waifu2x-caffe"))
+    crate::image::publication::rename::no_replace(&package, &runtime.join("waifu2x-caffe"))
 }
 
 /// Never replace a manually installed engine; other engines remain usable if this optional build fails.
@@ -145,7 +145,7 @@ pub(crate) fn optional(runtime: &Path, work: &Workspace) -> io::Result<()> {
         let root = fs::canonicalize(&bundled)?;
         let staged = work.path().join("caffe-bundled");
         match copy_bundled(&bundled, &staged, &root)
-            .and_then(|()| crate::image::image_rename::no_replace(&staged, &target)) {
+            .and_then(|()| crate::image::publication::rename::no_replace(&staged, &target)) {
             Ok(()) => println!("IMAGE2X_CAFFE installed Caffe files installed. Run the compatibility test to check loadability and device support."),
             Err(error) => {
                 println!("IMAGE2X_CAFFE failed Caffe installation failed: {}. Other engines remain available.", error.to_string().replace(['\r', '\n'], " "));

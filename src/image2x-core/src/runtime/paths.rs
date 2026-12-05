@@ -23,7 +23,7 @@ pub struct Snapshot {
     required_layouts: &'static [&'static str],
     layouts: BTreeMap<&'static str, Layout>,
     choices: BTreeMap<String, &'static str>,
-    inventory: crate::install::component_install::Inventory,
+    inventory: crate::install::component::Inventory,
 }
 
 // Stable UI choice values are resolved to engine IDs by the core.
@@ -55,10 +55,8 @@ pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
     let base = layouts
         .get("waifu2x-ncnn-vulkan")
         .ok_or_else(|| io::Error::other("runtime layout unavailable"))?;
-    let inventory = crate::install::component_install::inventory(
-        &base.runtime_directory,
-        &base.model_directory,
-    );
+    let inventory =
+        crate::install::component::inventory(&base.runtime_directory, &base.model_directory);
     Ok(Snapshot {
         required_layouts: &UI_ENGINES,
         layouts,

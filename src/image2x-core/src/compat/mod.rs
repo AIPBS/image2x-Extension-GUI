@@ -7,11 +7,8 @@
 
 //! Compatibility suites, probes, planning and result reporting.
 
-pub(crate) mod compatibility_classic;
-pub(crate) mod compatibility_localized;
-pub(crate) mod compatibility_plan;
-pub(crate) mod compatibility_policy;
-pub(crate) mod compatibility_result;
-pub(crate) mod compatibility_suite;
 pub(crate) mod engine_probe;
+pub(crate) mod plan;
+pub(crate) mod policy;
+pub(crate) mod suite;
 pub(crate) mod utility_probe;

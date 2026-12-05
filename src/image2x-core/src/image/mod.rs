@@ -9,7 +9,6 @@
 
 pub(crate) mod image_media;
 pub(crate) mod image_media_request;
-pub(crate) mod image_publish;
-pub(crate) mod image_rename;
 pub(crate) mod image_still;
+pub(crate) mod publication;
 pub(crate) mod resolution;

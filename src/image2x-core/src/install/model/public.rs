@@ -5,8 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::install::installer_manifest::{Bundle, BUNDLES, MODEL_ARCHIVE, MODEL_SHA256, MODEL_URL};
-use crate::install::installer_support::{copy_tree, download, run, verify, Workspace};
+use crate::install::manifest::{Bundle, BUNDLES, MODEL_ARCHIVE, MODEL_SHA256, MODEL_URL};
+use crate::install::staging::{copy_tree, download, run, verify, Workspace};
 
 pub fn install(
     runtime: &Path,

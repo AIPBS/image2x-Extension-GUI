@@ -27,7 +27,9 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
             details.push(json!({"kind":"gpu", "name":name, "status":outcome(gpu)}));
             details.push(json!({"kind":"cpu", "name":name, "status":cpu_status}));
             if !gpu && !cpu {
-                details.push(json!({"kind":"advice", "code":crate::compat::compatibility_policy::engine_advice(key)}));
+                details.push(
+                    json!({"kind":"advice", "code":crate::compat::policy::engine_advice(key)}),
+                );
             }
         } else if kind == "classic" {
             let name = if event["key"] == "anime4k" {

@@ -1,5 +1,5 @@
 //! Source-built Linux engine staging under the existing installation lock.
-use crate::install::installer_support::{copy_tree, run, Workspace};
+use crate::install::staging::{copy_tree, run, Workspace};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;

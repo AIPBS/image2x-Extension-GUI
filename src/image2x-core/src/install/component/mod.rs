@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 
-use crate::install::installer_support::{InstallLock, Workspace};
+use crate::install::staging::{InstallLock, Workspace};
 
 mod phases;
 
@@ -155,7 +155,7 @@ pub fn start(
         std::ffi::OsStr::new("--model-directory"),
         models.as_os_str(),
     ];
-    let mut command = crate::install::installer_support::command(
+    let mut command = crate::install::staging::command(
         executable
             .to_str()
             .ok_or_else(|| io::Error::other("invalid executable path"))?,
@@ -292,7 +292,7 @@ pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
 pub fn install_optional_caffe(runtime: &Path) -> io::Result<()> {
     let _lock = InstallLock::acquire(runtime)?;
     let work = Workspace::new(runtime)?;
-    crate::install::install_caffe::optional(runtime, &work)
+    crate::install::engine::caffe::optional(runtime, &work)
 }
 
 pub fn inventory(runtime: &Path, models: &Path) -> Inventory {

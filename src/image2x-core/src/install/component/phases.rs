@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::install_optional_caffe;
-use crate::install::installer_support::{InstallLock, Workspace};
+use crate::install::staging::{InstallLock, Workspace};
 
 /// Hold the destination lock through staging, publication, and child reaping.
 pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) -> io::Result<()> {
@@ -54,7 +54,7 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
         writeln!(io::stdout(), "IMAGE2X_PHASE distributable")?;
         progress(0)?;
         let work = Workspace::new(runtime)?;
-        if let Err(error) = crate::install::install_public::install(runtime, &work, progress) {
+        if let Err(error) = crate::install::model::public::install(runtime, &work, progress) {
             if matches!(
                 error.kind(),
                 io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted
@@ -69,7 +69,7 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
             progress(10)?;
         }
         if let Err(error) =
-            crate::install::install_source::install(application, runtime, &work, &progress)
+            crate::install::engine::source::install(application, runtime, &work, &progress)
         {
             writeln!(
                 io::stdout(),
@@ -82,7 +82,7 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
     if nonfree {
         writeln!(io::stdout(), "IMAGE2X_PHASE non-free")?;
         progress(if public { 12 } else { 0 })?;
-        match crate::install::install_nonfree::install(models) {
+        match crate::install::model::nonfree::install(models) {
             Ok(()) => progress(maximum)?,
             Err(error)
                 if matches!(

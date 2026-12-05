@@ -59,26 +59,5 @@ inline QJsonArray devices(const QList<QMap<QString, QString>> &entries)
     }
     return devices;
 }
-
-// Anime4K devices are written as "platform,device" pairs; a malformed pair
-// falls back to platform 0 and device 0.
-inline QJsonArray anime4kDevices(const QString &configured)
-{
-    QStringList entries = configured.trimmed().remove(" ").remove(QStringLiteral("　"))
-        .split(':', Qt::SkipEmptyParts);
-    entries.removeDuplicates();
-    entries.removeAll(QString());
-    QJsonArray devices;
-    for (const QString &entry : entries) {
-        QStringList pair = entry.split(',');
-        pair.removeAll(QString());
-        const bool valid = pair.size() == 2;
-        devices.append(QJsonObject{
-            {"id", valid ? pair.at(0).trimmed() : QStringLiteral("0")},
-            {"tile", valid ? pair.at(1).trimmed() : QStringLiteral("0")},
-            {"enabled", true}});
-    }
-    return devices;
-}
 }
 #endif

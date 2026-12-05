@@ -41,7 +41,6 @@
 */
 
 #include "mainwindow.h"
-#include "../ipc/gpu_detection_request.h"
 #include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 
@@ -134,50 +133,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     return 0;
 }
 
-/*
-================================================================================
-                    RealESRGAN NCNN Vulkan 检测可用GPU
-=================================================================================
-*/
-/*
-点击检测gpu按键时:
-*/
-void MainWindow::on_pushButton_DetectGPU_RealESRGAN_clicked()
-{
-    //====
-    ui->pushButton_DetectGPUID_srmd->setText(tr("Detecting, please wait..."));
-    //====
-    pushButton_Start_setEnabled_self(0);
-    ui->pushButton_DetectGPU->setEnabled(0);
-    ui->pushButton_DetectGPUID_srmd->setEnabled(0);
-    ui->pushButton_DumpProcessorList_converter->setEnabled(0);
-    ui->pushButton_ListGPUs_Anime4k->setEnabled(0);
-    ui->pushButton_compatibilityTest->setEnabled(0);
-    ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(0);
-    ui->pushButton_DetectGPUID_srmd->setEnabled(0);
-    Available_GPUID_RealESRGAN_ncnn_vulkan.clear();
-    gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU));
-}
-/*
-检测可用GPU ID中:
-*/
-int MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU()
-{
-    emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
-    QString diagnostic;
-    const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("realesrgan-ncnn-vulkan"), &Available_GPUID_RealESRGAN_ncnn_vulkan, &diagnostic,
-                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
-    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
-    if (!detected) { emit Send_RealESRGAN_ncnn_vulkan_DetectGPU_finished(); return 0; }
-    //===============
-    emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
-    if(Available_GPUID_RealESRGAN_ncnn_vulkan.isEmpty())
-    {
-        Send_TextBrowser_NewMessage(tr("No available GPU ID detected!"));
-    }
-    emit Send_RealESRGAN_ncnn_vulkan_DetectGPU_finished();
-    return 0;
-}
 /*
 RealESRGAN 块大小调整按钮
 */

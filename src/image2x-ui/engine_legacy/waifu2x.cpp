@@ -20,10 +20,10 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include <QUuid>
-#include <QHash>
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
+#include <QUuid>
+#include <QHash>
 #include <functional>
 #include <memory>
 
@@ -735,28 +735,6 @@ void MainWindow::Waifu2x_Finished_manual()
 }
 
 /*
-移动文件到输出路径
-*/
-void MainWindow::MoveFileToOutputPath(QString Orginal,QString SourceFilePath)
-{
-    // Serialize output naming and publication until the core confirms completion.
-    QMutexLocker locker(&MoveFile_QMutex);
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("file_movement")},
-        {QStringLiteral("id"), QStringLiteral("move-output")},
-        {QStringLiteral("action"), QStringLiteral("output")},
-        {QStringLiteral("output"), Orginal},
-        {QStringLiteral("source"), SourceFilePath},
-        {QStringLiteral("directory"), OutPutFolder_main},
-        {QStringLiteral("keep_name"), ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
-        {QStringLiteral("keep_parent"), ui->checkBox_KeepParentFolder->isChecked()},
-        {QStringLiteral("overwrite"), ui->checkBox_OutPath_Overwrite->isChecked()}
-    }, 3600000);
-    if (!response.value(QStringLiteral("ok")).toBool())
-        emit Send_TextBrowser_NewMessage(tr("Unable to move output file: ")
-            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-}
-/*
 块大小调节 NCNN-Vulkan & Converter
 */
 /*
@@ -834,121 +812,6 @@ void MainWindow::PreLoad_Engines_Settings()
     {
         Waifu2xCaffe_PreLoad_Settings_Str = Waifu2xCaffe_PreLoad_Settings();
     }
-}
-/*
-等待引擎IO结束
-1.读取初始文件列表
-2.获取初始文件大小列表
-3.等待数秒,再次读取文件大小判断是否发生IO,若没有IO则返回文件列表.
-*/
-QStringList MainWindow::WaitForEngineIO(QStringList OutPutFilesFullPathList)
-{
-    QStringList ExistFileList;
-    QString fullpath_tmp;
-    for(int i = 0; i < OutPutFilesFullPathList.size(); i++)
-    {
-        fullpath_tmp= OutPutFilesFullPathList.at(i);
-        if(QFile::exists(fullpath_tmp))
-        {
-            ExistFileList.append(fullpath_tmp);
-        }
-    }
-    QList<qint64> FilesSizeList;
-    for(int i = 0; i < ExistFileList.size(); i++)
-    {
-        QFileInfo finfo(ExistFileList.at(i));
-        FilesSizeList.append(finfo.size());
-    }
-    do
-    {
-        Delay_sec_sleep(3);
-        QList<qint64> FilesSizeList_tmp;
-        for(int i = 0; i < ExistFileList.size(); i++)
-        {
-            QFileInfo finfo(ExistFileList.at(i));
-            FilesSizeList_tmp.append(finfo.size());
-        }
-        if(FilesSizeList_tmp == FilesSizeList)
-        {
-            break;
-        }
-        else
-        {
-            FilesSizeList = FilesSizeList_tmp;
-        }
-    }
-    while (true);
-    return ExistFileList;
-}
-bool MainWindow::WaitForEngineIO_NcnnVulkan(QString path, QStringList *names)
-{
-    if (!file_getFileNames_in_Folder_nofilter(path, names))
-        return false;
-    QList<qint64> FilesSizeList;
-    for(int i = 0; i < names->size(); i++)
-    {
-        QFileInfo finfo(path+"/"+names->at(i));
-        FilesSizeList.append(finfo.size());
-    }
-    do
-    {
-        Delay_sec_sleep(3);
-        QList<qint64> FilesSizeList_tmp;
-        for(int i = 0; i < names->size(); i++)
-        {
-            QFileInfo finfo(path+"/"+names->at(i));
-            FilesSizeList_tmp.append(finfo.size());
-        }
-        if(FilesSizeList_tmp == FilesSizeList)
-        {
-            break;
-        }
-        else
-        {
-            FilesSizeList = FilesSizeList_tmp;
-        }
-    }
-    while (true);
-    return true;
-}
-/*
-恢复拆分帧文件夹
-*/
-void MainWindow::Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QStringList GPU_SplitFramesFolderPath_List)
-{
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("file_movement")},
-        {QStringLiteral("id"), QStringLiteral("restore-frames")},
-        {QStringLiteral("action"), QStringLiteral("merge_frames")},
-        {QStringLiteral("sources"), QJsonArray::fromStringList(GPU_SplitFramesFolderPath_List)},
-        {QStringLiteral("destination"), SplitFramesFolderPath},
-        {QStringLiteral("strip_extra_extensions"), false},
-        {QStringLiteral("remove_sources"), true}
-    }, 3600000);
-    if (!response.value(QStringLiteral("ok")).toBool())
-        emit Send_TextBrowser_NewMessage(tr("Unable to restore frame files: ")
-            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-}
-/*
-复制一个文件夹的内容到另一个文件夹 Ncnn Vulkan
-*/
-bool MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_)
-{
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("file_movement")},
-        {QStringLiteral("id"), QStringLiteral("move-frames")},
-        {QStringLiteral("action"), QStringLiteral("merge_frames")},
-        {QStringLiteral("sources"), QJsonArray{Old_folder}},
-        {QStringLiteral("destination"), New_folder},
-        {QStringLiteral("strip_extra_extensions"), true},
-        {QStringLiteral("remove_sources"), Delete_}
-    }, 3600000);
-    if (!response.value(QStringLiteral("ok")).toBool()) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to move frame files: ")
-            + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-        return false;
-    }
-    return true;
 }
 /*
 生成处理总结报告

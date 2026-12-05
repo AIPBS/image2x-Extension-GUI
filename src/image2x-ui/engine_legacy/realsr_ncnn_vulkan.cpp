@@ -22,7 +22,6 @@
 #include "device_control_request.h"
 #include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
-#include "processing_names.h"
 #include <QJsonArray>
 #include <QMutexLocker>
 #include <QTemporaryDir>

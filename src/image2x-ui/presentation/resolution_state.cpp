@@ -214,23 +214,6 @@ struct TemporaryOwner {
 };
 static thread_local QHash<const MainWindow *, QHash<QString, TemporaryOwner>> temporaryOwners;
 
-bool MainWindow::CustRes_setTemporary(const QMap<QString, QString> &record, QString *error)
-{
-    const QString path = record.value("fullpath");
-    auto &owners = temporaryOwners[this];
-    if (owners.contains(path)) {
-        *error = tr("Temporary resolution is already active.");
-        return false;
-    }
-    const QString owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if (!CustRes_mutate({{"action", "temporary_set"}, {"owner", owner},
-        {"record", QJsonObject{{"fullpath", record.value("fullpath")},
-            {"height", record.value("height")}, {"width", record.value("width")}}}}, error))
-        return false;
-    owners.insert(path, {owner, false});
-    return true;
-}
-
 bool MainWindow::CustRes_removeTemporary(const QString &path, QString *error)
 {
     auto &owners = temporaryOwners[this];

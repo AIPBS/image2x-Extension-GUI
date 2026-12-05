@@ -131,7 +131,6 @@ public:
     QJsonObject compatibilityAutoWaifuSelection;
     QJsonArray compatibilityResultRows;
     QJsonObject proprietaryCompatibilityPolicy;
-    QJsonObject compatibilityRecommendation;
     QJsonObject compatibilityPairPolicy;
     TopSupportersList *TopSupportersList_widget;
     //=======
@@ -154,17 +153,12 @@ public:
     void file_mkDir(QString SourceFile_fullPath);//创建文件夹
     bool file_getFileNames_in_Folder_nofilter(QString path, QStringList *names);
     bool file_DelDir(const QString &path);//删除文件夹(无论是否为空,强制删除)
-    QString file_getBaseName(QString path);//获取basename
-    bool file_TrashOriginal(const QString &file, const QString &output);
-    bool file_RemoveOriginal(const QString &file, const QString &output);
-    void MoveFileToOutputPath(QString Orginal,QString SourceFilePath);//移动文件
     QMutex MoveFile_QMutex;
     QString file_getFolderPath(QFileInfo fileInfo);//获取文件夹路径(去除末尾的"/")
     bool file_isDirWritable(QString DirPath);//检查文件夹是否可写入
     bool file_OpenFolder(QString FolderPath);//调用系统资源管理器打开文件夹.
     bool file_OpenFilesFolder(QString FilePath);//打开文件所在的文件夹
     bool file_OpenFile(QString FilePath);
-    bool file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folder, QString New_folder, bool Delete_);
     bool file_generateMarkFile(QString FileFullPath,QString Msg);
     //=================================  Table =================================
     void ui_tableViews_setUpdatesEnabled(bool isEnabled);// 启用/禁用 文件列表table的UI更新
@@ -205,11 +199,6 @@ public:
     bool ValidateRuntimeDependencies(bool validateVideo);
     QString SrmdCudaRuntimeGuidance() const;
     QString EngineRuntimeGuidance(const QString &engine) const;
-    void LogEngineProgress(const QString &engineName, QProcess *process,
-                           const QString &outputPath, QElapsedTimer *timer);
-    QStringList WaitForEngineIO(QStringList OutPutFilesFullPathList);
-    bool WaitForEngineIO_NcnnVulkan(QString OutputFolderFullPath, QStringList *names);
-    void Restore_SplitFramesFolderPath(QString SplitFramesFolderPath, QStringList GPU_SplitFramesFolderPath_List);
     bool isForceRetryEnabled=true;
     //==========================
     QString Waifu2x_ncnn_vulkan_FolderPath = "";
@@ -226,13 +215,11 @@ public:
     void DenoiseLevelSpinboxSetting_Anime4k();
     //=================================
     int Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Converter放大图片线程
-    QString Waifu2xConverter_ReadSettings();
     //===================================
     int SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//SRMD放大图片线程
     int SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine);
     //=================================
     int Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Caffe放大图片线程
-    QString Waifu2x_Caffe_ReadSettings();
     bool isWaifu2xCaffeEnabled();
     void DeleteErrorLog_Waifu2xCaffe();
     //====================================
@@ -245,7 +232,6 @@ public:
     int RealCUGAN_NCNN_Vulkan_GIF(int rowNum);
     int Video_RealNCNN(int rowNum);
     // IFRNet-NCNN-Vulkan
-    std::optional<bool> IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath);
     //====================================
 
     void Wait_waifu2x_stop();//等待waifu2x主线程完全停止所有子线程的看门狗线程
@@ -254,7 +240,6 @@ public:
     std::atomic_int ThreadNumRunning{0};//正在运行的waifu2x线程数量
 
     QMutex mutex_ThreadNumRunning;//监管总线程数量的mutex
-    QMutex mutex_SubThreadNumRunning;//监管内部线程数量的mutex
 
     int Waifu2x_DetectGPU();//检测可用gpu(for vulkan)
     QStringList Available_GPUID;//可用GPU ID列表
@@ -275,11 +260,6 @@ public:
     QString frameGpuDetectionEngine;
     std::atomic_bool gpuDetectionStop{false};
     QList<QFuture<int>> gpuDetectionFutures;
-    // Reconstructed engine GPU detection
-    int RealESRGAN_ncnn_vulkan_DetectGPU();
-    QStringList Available_GPUID_RealESRGAN_ncnn_vulkan;
-    int RealCUGAN_ncnn_vulkan_DetectGPU();
-    QStringList Available_GPUID_RealCUGAN_ncnn_vulkan;
     std::optional<QMap<QString,int>> Image_Gif_Read_Resolution(QString SourceFileFullPath);
     void Image_ProcessingFailed(int rowNum, const QString &reason);
     QString Image_AspectMode() const;
@@ -334,19 +314,16 @@ public:
     bool isCompatible_APNG=false;
     //============================== 多显卡 ==========================================
     //waifu2x-ncnn-vulkan
-    int GPU_ID_Waifu2x_NCNN_Vulkan_MultiGPU = 0;
     QMutex MultiGPU_QMutex_Waifu2xNCNNVulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan;
     void AddGPU_MultiGPU_Waifu2xNCNNVulkan(QString GPUID);
 
     //SRMD-ncnn-vulkan
-    int GPU_ID_SrmdNcnnVulkan_MultiGPU = 0;
     QMutex MultiGPU_QMutex_SrmdNcnnVulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_SrmdNcnnVulkan;
     void AddGPU_MultiGPU_SrmdNcnnVulkan(QString GPUID);
 
     //RealsrNcnnVulkan
-    int GPU_ID_RealsrNcnnVulkan_MultiGPU = 0;
     QMutex MultiGPU_QMutex_RealsrNcnnVulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_RealsrNcnnVulkan;
     void AddGPU_MultiGPU_RealsrNcnnVulkan(QString GPUID);
@@ -359,24 +336,13 @@ public:
     void AddGPU_MultiGPU_Waifu2xConverter(QString GPUID);
 
     //RealESRGAN
-    int GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = 0;
     QMutex MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_RealESRGAN;
 
     //RealCUGAN
-    int GPU_ID_RealCUGAN_NCNN_Vulkan_MultiGPU = 0;
     QMutex MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_RealCUGAN;
 
-    //Anime4k
-    int GPU_ID_Anime4k_GetGPUInfo = 0;
-    QMutex GetGPUInfo_QMutex_Anime4k;
-
-    //Waifu2x-caffe
-    int GPU_ID_Waifu2xCaffe_GetGPUInfo = 0;
-    QString Waifu2xCaffe_GetGPUInfo();
-    QMutex GetGPUInfo_QMutex_Waifu2xCaffe;
-    int Get_NumOfGPU_W2xCaffe();
     //================================ progressbar ===================================
     int Progressbar_MaxVal = 0;//进度条最大值
     void progressbar_clear();//清空进度条
@@ -384,15 +350,9 @@ public:
     //=============================== textbrowser===============================
     void TextBrowser_StartMes();//输出启动信息
     //================================ gif ====================================
-    bool Gif_RemoveFromCustResList(int RowNumber);
     //================================= video ===============================
-    bool video_RemoveFromCustResList(int RowNumber);
-    std::optional<bool> video_DoubleScaleRatioPrep(int RowNumber);
     bool isSuccessiveFailuresDetected_VFI=false;
     int Old_FrameInterpolation_Engine_Index=0;
-    QMap<QString,int> video_get_Resolution(QString VideoFileFullPath);//获取视频的帧率
-    //读取输出视频的设定参数
-    QString video_ReadSettings_OutputVid(QString AudioPath);
     //============================   custom res  ====================================
     //自定义分辨率列表
     ResolutionLookup CustRes_lookup(const QString &path);
@@ -401,7 +361,6 @@ public:
     bool CustRes_request(const QJsonObject &operation, bool mutation, QJsonObject *data, QString *error);
     bool CustRes_reconcile(QString *error);
     void CustRes_renderPaths(const QJsonArray &records, bool cancel);
-    bool CustRes_setTemporary(const QMap<QString, QString> &record, QString *error);
     bool CustRes_removeTemporary(const QString &path, QString *error);
     QMutex resolutionStateMutex;
     QString resolutionSession;
@@ -409,11 +368,9 @@ public:
     QJsonObject resolutionPending;
     QJsonObject resolutionRollback;
     bool CustRes_remove(QString fullpath);//根据完整路径,移除自定义分辨率内条目
-    int CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int width_new);//计算新的放大倍数
     int CustRes_SetCustRes();//设定自定义分辨率
     int CustRes_CancelCustRes();//取消自定义分辨率
     int CustRes_RequestSelection(bool cancel);
-    QMap<QString, QString> DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QString fullpath,double ScaleRatio_double);
 
     Qt::AspectRatioMode CustRes_AspectRatioMode = Qt::IgnoreAspectRatio;//自定义分辨率的纵横比策略
     //======================== 设置 ===========================================
@@ -478,7 +435,6 @@ public:
     void RestoreCurrentFileScope(int depth);
     void ReportCurrentFileStart(QString name, int total);
     void ReportCurrentFileStop();
-    void ReportCurrentFileAddDuration(int amount);
     void ReportCurrentFileSet(int finished);
     quint64 CurrentFileProducerId() const;
     void CurrentFileProgress_ForceStop();
@@ -547,8 +503,6 @@ public:
     bool isClicked_comboBox_UpdateChannel=true;
     //===================== 直接替换源文件 =====================
     void checkBox_ReplaceOriginalFile_setEnabled_True_Self();
-    enum class ReplacementResult { NotRequested, Replaced, Failed };
-    ReplacementResult ReplaceOriginalFile(QString original_fullpath,QString output_fullpath);
     void Init_ActionsMenu_checkBox_ReplaceOriginalFile();//替换源文件 的右键菜单
     QAction *QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile = new QAction(this);
     //===================== 删除原文件的右键菜单 ===========================
@@ -567,6 +521,7 @@ public:
     //===
     QString Waifu2xConverter_PreLoad_Settings();
     QString Waifu2xConverter_PreLoad_Settings_Str = "";
+    //===
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
     std::optional<bool> APNG_isAnimatedPNG(int rowNum);
@@ -672,7 +627,6 @@ public slots:
     void CurrentFileProgress_progressbar_Add(quint64 item);
     void CurrentFileProgress_progressbar_Add_SegmentDuration(int SegmentDuration, quint64 item);
     void CurrentFileProgress_progressbar_SetFinishedValue(int FinishedValue, quint64 item);
-    QFuture<void> StartFileProgressWatch(QString path, QString source = QString(), int total = -1);
 
     void Donate_ReplaceQRCode(QString QRCodePath);
 
@@ -890,33 +844,13 @@ private:
 
     void on_pushButton_Minus_TileSize_RealESRGAN_clicked();
 
-    void on_pushButton_DetectGPU_RealESRGAN_clicked();
-
     void on_checkBox_TTA_RealESRGAN_clicked();
 
     void on_checkBox_TTA_RealESRGAN_stateChanged(int arg1);
 
-    void on_pushButton_ShowMultiGPUSettings_RealCUGAN_clicked();
-
-    void on_checkBox_MultiGPU_RealCUGAN_clicked();
-
-    void on_checkBox_MultiGPU_RealCUGAN_stateChanged(int arg1);
-
-    void on_comboBox_GPUIDs_MultiGPU_RealCUGAN_currentIndexChanged(int index);
-
-    void on_checkBox_isEnable_CurrentGPU_MultiGPU_RealCUGAN_clicked();
-
-    void on_spinBox_TileSize_CurrentGPU_MultiGPU_RealCUGAN_valueChanged(int arg1);
-
-    void on_pushButton_DetectGPU_RealCUGAN_clicked();
-
     void on_checkBox_TTA_RealCUGAN_clicked();
 
     void on_checkBox_TTA_RealCUGAN_stateChanged(int arg1);
-
-    void on_pushButton_Add_TileSize_RealCUGAN_clicked();
-
-    void on_pushButton_Minus_TileSize_RealCUGAN_clicked();
 
 private slots:
 
@@ -1029,10 +963,6 @@ signals:
 
     void Send_Realsr_ncnn_vulkan_DetectGPU_finished();
     void Send_FrameInterpolation_DetectGPU_finished();
-
-    void Send_RealESRGAN_ncnn_vulkan_DetectGPU_finished();
-
-    void Send_RealCUGAN_ncnn_vulkan_DetectGPU_finished();
 
     void Send_CheckUpadte_NewUpdate(QString, QString);
 

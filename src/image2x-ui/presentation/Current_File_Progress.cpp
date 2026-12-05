@@ -19,8 +19,6 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include <QDebug>
-#include <limits>
 
 namespace {
 struct ProducerFrame { const MainWindow *owner; quint64 item; QString name; int total; };
@@ -83,12 +81,6 @@ void MainWindow::ReportCurrentFileStop()
     quint64 expected = item;
     currentFileSelected.compare_exchange_strong(expected, parent);
     emit CurrentFileStopReported(item, parent, parentName, parentTotal);
-}
-
-void MainWindow::ReportCurrentFileAddDuration(int amount)
-{
-    const quint64 item = CurrentFileProducerId();
-    if (item) emit CurrentFileDurationReported(amount, item);
 }
 
 void MainWindow::ReportCurrentFileSet(int finished)
@@ -181,63 +173,4 @@ void MainWindow::CurrentFileProgress_progressbar_SetFinishedValue(int FinishedVa
 {
     if (!currentFileQueuedItems.contains(item) || !CurrentFileRelevant(item)) return;
     backendClient->queueCurrentProgress({{"action", "set"}, {"finished", FinishedValue}}, item);
-}
-/*
-监视文件夹内文件数量
-*/
-QFuture<void> MainWindow::StartFileProgressWatch(QString path, QString source, int total)
-{
-    const quint64 item = CurrentFileProducerId();
-    QMutexLocker locker(&fileWatchMutex);
-    if (fileWatchClosing) return {};
-    for (int i = fileWatchFutures.size() - 1; i >= 0; --i)
-        if (fileWatchFutures.at(i).isFinished()) fileWatchFutures.removeAt(i);
-    const quint64 generation = ++fileWatchGeneration;
-    // The future owns the request loop; the core owns timing and watch state.
-    QFuture<void> future = QtConcurrent::run([this, path, source, total, generation, item] {
-        const auto request = [this, generation, total](const QString &operation, const QString &path = QString()) {
-            return backendClient->runRequestBlocking({
-                {"type", "progress_watch"}, {"id", "progress-watch"},
-                {"operation", operation}, {"generation", double(generation)}, {"path", path},
-                {"total", total}
-            }, 8000);
-        };
-        if (!FileProgressWatch_isEnabled || fileWatchGeneration != generation) return;
-        const QJsonObject started = request("start", path);
-        if (!started.value("ok").toBool()) {
-            qWarning().noquote() << "Unable to start progress watch:" << started.value("data").toObject().value("message").toString();
-            return;
-        }
-        if (!started.value("data").toObject().value("active").toBool()) return;
-        while (FileProgressWatch_isEnabled && fileWatchGeneration == generation)
-        {
-            const QJsonObject response = request("next");
-            const QJsonObject data = response.value("data").toObject();
-            if (!response.value("ok").toBool()) {
-                qWarning().noquote() << "Unable to scan progress folder:" << data.value("message").toString();
-                break;
-            }
-            if (!data.value("active").toBool()) break;
-            const QString action = data.value("action").toString();
-            if (!data.value("count").isDouble() || data.value("count").toInt(-1) < 0
-                || !data.value("total").isDouble()
-                || (action != "progress" && action != "log" && action != "none")) {
-                qWarning() << "Invalid progress watch response.";
-                break;
-            }
-            const int count = data.value("count").toInt();
-            const int expectedTotal = data.value("total").toInt();
-            QMetaObject::invokeMethod(this, [this, generation, item, source, expectedTotal, count, action] {
-                if (!FileProgressWatch_isEnabled || fileWatchGeneration != generation) return;
-                if (action == "progress") {
-                    if (isStart_CurrentFile) CurrentFileProgress_progressbar_SetFinishedValue(count, item);
-                } else if (action == "log") {
-                    emit Send_TextBrowser_NewMessage(tr("File name:[")+source+tr("]  Scale progress:[")+QString::number(count,10)+"/"+QString::number(expectedTotal,10)+tr("] Frames"));
-                }
-            }, Qt::QueuedConnection);
-        }
-        request("cancel");
-    });
-    fileWatchFutures.append(future);
-    return future;
 }

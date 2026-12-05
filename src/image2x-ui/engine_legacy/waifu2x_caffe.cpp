@@ -140,22 +140,6 @@ QString MainWindow::Waifu2xCaffe_PreLoad_Settings()
     }
     return Waifu2x_Caffe_Settings_str;
 }
-/*
-Waifu2x_Caffe
-读取配置生成配置string
-*/
-QString MainWindow::Waifu2x_Caffe_ReadSettings()
-{
-    QString Waifu2x_Caffe_Settings_str = "";
-    Waifu2x_Caffe_Settings_str.append(Waifu2xCaffe_PreLoad_Settings_Str);
-    //显卡设定
-    if(ui->checkBox_EnableMultiGPU_Waifu2xCaffe->isChecked())
-    {
-        //多显卡
-        Waifu2x_Caffe_Settings_str.append(Waifu2xCaffe_GetGPUInfo()+" ");
-    }
-    return Waifu2x_Caffe_Settings_str;
-}
 //判断是否启用了caffe引擎
 bool MainWindow::isWaifu2xCaffeEnabled()
 {
@@ -236,41 +220,6 @@ void MainWindow::on_comboBox_ProcessMode_Waifu2xCaffe_currentIndexChanged(int)
     }
 }
 //读取多显卡设定
-QString MainWindow::Waifu2xCaffe_GetGPUInfo()
-{
-    GetGPUInfo_QMutex_Waifu2xCaffe.lock();
-    //====
-    QStringList GPU_List = ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text().trimmed().remove(" ").remove("　").split(":");
-    GPU_List.removeDuplicates();
-    GPU_List.removeAll("");
-    //====
-    int MAX_GPU_ID_Waifu2xCaffe = GPU_List.size()-1;
-    if(GPU_ID_Waifu2xCaffe_GetGPUInfo>MAX_GPU_ID_Waifu2xCaffe)
-    {
-        GPU_ID_Waifu2xCaffe_GetGPUInfo=0;
-    }
-    //======
-    QString GPUInfo="";
-    QStringList GPUID_BatchSize_SplitSize = GPU_List.at(GPU_ID_Waifu2xCaffe_GetGPUInfo).split(",");
-    GPUID_BatchSize_SplitSize.removeAll("");
-    if(GPUID_BatchSize_SplitSize.size()==3)
-    {
-        GPUInfo = "--gpu "+GPUID_BatchSize_SplitSize.at(0).trimmed()+" -b "+GPUID_BatchSize_SplitSize.at(1).trimmed()+" -c "+GPUID_BatchSize_SplitSize.at(2).trimmed();
-    }
-    else
-    {
-        GPUInfo = "--gpu 0 -b 1 -c 64";
-    }
-    //======
-    GPU_ID_Waifu2xCaffe_GetGPUInfo++;
-    if(GPU_ID_Waifu2xCaffe_GetGPUInfo>MAX_GPU_ID_Waifu2xCaffe)
-    {
-        GPU_ID_Waifu2xCaffe_GetGPUInfo=0;
-    }
-    //======
-    GetGPUInfo_QMutex_Waifu2xCaffe.unlock();
-    return GPUInfo;
-}
 
 void MainWindow::on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished()
 {
@@ -324,24 +273,3 @@ void MainWindow::on_pushButton_VerifyGPUsConfig_Waifu2xCaffe_clicked()
     emit Send_TextBrowser_NewMessage("\nWaifu2x-caffe GPUs List(user configuration):\n"+VerRes);
 }
 
-int MainWindow::Get_NumOfGPU_W2xCaffe()
-{
-    QStringList GPU_List = ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text().trimmed().remove(" ").remove("　").split(":");
-    GPU_List.removeDuplicates();
-    GPU_List.removeAll("");
-    int GPUNum = 0;
-    QStringList GPUID_BatchSize_SplitSize;
-    //======
-    for (int i=0; i<GPU_List.size(); i++)
-    {
-        GPUID_BatchSize_SplitSize = GPU_List.at(i).split(",");
-        GPUID_BatchSize_SplitSize.removeAll("");
-        if(GPUID_BatchSize_SplitSize.size()==3)
-        {
-            GPUNum++;
-        }
-    }
-    //=====
-    if(GPUNum<1)GPUNum=1;
-    return GPUNum;
-}

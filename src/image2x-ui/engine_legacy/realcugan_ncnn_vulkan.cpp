@@ -27,7 +27,6 @@
     by the Free Software Foundation, either version 3 of the License, or
     (at your option) any later version.
 
-
     This program is distributed in the hope that it will be useful,
     but WITHOUT ANY WARRANTY; without even the implied warranty of
     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
@@ -41,7 +40,6 @@
 */
 
 #include "mainwindow.h"
-#include "../ipc/gpu_detection_request.h"
 #include "cancellable_request.h"
 #include "device_control_request.h"
 #include "ui_mainwindow.h"
@@ -417,145 +415,6 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, status);
     emit Send_progressbar_Add();
     return 0;
-}
-
-/*
-================================================================================
-                    RealCUGAN NCNN Vulkan 检测可用GPU
-=================================================================================
-*/
-void MainWindow::on_pushButton_DetectGPU_RealCUGAN_clicked()
-{
-    //====
-    ui->pushButton_DetectGPUID_srmd->setText(tr("Detecting, please wait..."));
-    //====
-    pushButton_Start_setEnabled_self(0);
-    ui->pushButton_DetectGPU->setEnabled(0);
-    ui->pushButton_DetectGPUID_srmd->setEnabled(0);
-    ui->pushButton_DumpProcessorList_converter->setEnabled(0);
-    ui->pushButton_ListGPUs_Anime4k->setEnabled(0);
-    ui->pushButton_compatibilityTest->setEnabled(0);
-    ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(0);
-    ui->pushButton_DetectGPUID_srmd->setEnabled(0);
-    ui->pushButton_DetectGPUID_srmd->setEnabled(0);
-    Available_GPUID_RealCUGAN_ncnn_vulkan.clear();
-    gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::RealCUGAN_ncnn_vulkan_DetectGPU));
-}
-
-int MainWindow::RealCUGAN_ncnn_vulkan_DetectGPU()
-{
-    emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
-    QString diagnostic;
-    const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("realcugan-ncnn-vulkan"), &Available_GPUID_RealCUGAN_ncnn_vulkan, &diagnostic,
-                                                    [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
-    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
-    if (!detected) { emit Send_RealCUGAN_ncnn_vulkan_DetectGPU_finished(); return 0; }
-    //===============
-    emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
-    if(Available_GPUID_RealCUGAN_ncnn_vulkan.isEmpty())
-    {
-        Send_TextBrowser_NewMessage(tr("No available GPU ID detected!"));
-    }
-    emit Send_RealCUGAN_ncnn_vulkan_DetectGPU_finished();
-    return 0;
-}
-
-void MainWindow::on_checkBox_MultiGPU_RealCUGAN_stateChanged(int)
-{
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
-    {
-        ui->comboBox_GPUID_RealCUGAN->setEnabled(0);
-        ui->spinBox_retry->setEnabled(0);
-        ui->groupBox_FrameInterpolation->setEnabled(1);
-    }
-    else
-    {
-        ui->comboBox_GPUID_RealCUGAN->setEnabled(1);
-        ui->spinBox_retry->setEnabled(1);
-        ui->groupBox_FrameInterpolation->setEnabled(0);
-    }
-}
-
-void MainWindow::on_checkBox_MultiGPU_RealCUGAN_clicked()
-{
-    QJsonArray devices;
-    {
-        QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
-    }
-    const QJsonObject control = DeviceControl::multiGpu(backendClient,
-        ui->checkBox_OutPath_isEnabled->isChecked(), devices);
-    DeviceControl::applyToggle(control, ui->checkBox_OutPath_isEnabled);
-    DeviceControl::showNotice(control);
-}
-
-void MainWindow::on_comboBox_GPUIDs_MultiGPU_RealCUGAN_currentIndexChanged(int)
-{
-    if(ui->comboBox_GPUID_RealCUGAN->count()==0)
-    {
-        return;
-    }
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_RealCUGAN.at(ui->comboBox_GPUID_RealCUGAN->currentIndex());
-    ui->checkBox_OutPath_isEnabled->setChecked(GPUInfo["isEnabled"] == "true");
-    ui->spinBox_retry->setValue(GPUInfo["TileSize"].toInt());
-}
-
-void MainWindow::on_checkBox_isEnable_CurrentGPU_MultiGPU_RealCUGAN_clicked()
-{
-    const int index = ui->comboBox_GPUID_RealCUGAN->currentIndex();
-    QJsonArray devices;
-    {
-        QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
-    }
-    const QJsonObject control = DeviceControl::enable(backendClient, devices, index,
-        ui->checkBox_OutPath_isEnabled->isChecked());
-    if (control.isEmpty()) return;
-    GPUIDs_List_MultiGPU_RealCUGAN = DeviceControl::rows(control);
-    DeviceControl::applyDevice(control, index, ui->checkBox_OutPath_isEnabled);
-    DeviceControl::showNotice(control);
-}
-
-void MainWindow::on_spinBox_TileSize_CurrentGPU_MultiGPU_RealCUGAN_valueChanged(int)
-{
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_RealCUGAN.at(ui->comboBox_GPUID_RealCUGAN->currentIndex());
-    GPUInfo["TileSize"] = QString::number(ui->spinBox_retry->value(),10);
-    GPUIDs_List_MultiGPU_RealCUGAN.replace(ui->comboBox_GPUID_RealCUGAN->currentIndex(),GPUInfo);
-}
-
-void MainWindow::on_pushButton_ShowMultiGPUSettings_RealCUGAN_clicked()
-{
-    int Max_GPU_ID = GPUIDs_List_MultiGPU_RealCUGAN.size();
-    QString MultiGPUSettings_str="";
-    for(int GPU_ID=0; GPU_ID<Max_GPU_ID; GPU_ID++)
-    {
-        QMap<QString,QString> GPUInfo = GPUIDs_List_MultiGPU_RealCUGAN.at(GPU_ID);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            continue;
-        }
-        else
-        {
-            MultiGPUSettings_str.append("GPU ID:["+GPUInfo["ID"]+"] | "+tr("Tile size:")+"["+GPUInfo["TileSize"]+"]\n\n");
-        }
-    }
-    //=========
-    QMessageBox *MSG = new QMessageBox();
-    MSG->setWindowTitle(tr("Current Multi-GPU settings"));
-    MSG->setText(MultiGPUSettings_str);
-    MSG->setIcon(QMessageBox::Information);
-    MSG->setModal(true);
-    MSG->show();
-}
-
-void MainWindow::on_pushButton_Add_TileSize_RealCUGAN_clicked()
-{
-    ui->spinBox_retry->setValue(AddTileSize_NCNNVulkan_Converter(ui->spinBox_retry->value()));
-}
-
-void MainWindow::on_pushButton_Minus_TileSize_RealCUGAN_clicked()
-{
-    ui->spinBox_retry->setValue(MinusTileSize_NCNNVulkan_Converter(ui->spinBox_retry->value()));
 }
 
 void MainWindow::on_checkBox_TTA_RealCUGAN_clicked()

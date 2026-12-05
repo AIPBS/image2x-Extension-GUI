@@ -19,16 +19,3 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-/*
-根据行数从自定义分辨率列表移除gif文件
-*/
-bool MainWindow::Gif_RemoveFromCustResList(int RowNumber)
-{
-    QString SourceFile_fullPath = Table_model_gif->item(RowNumber,2)->text();
-    QString error;
-    if (!CustRes_removeTemporary(SourceFile_fullPath, &error)) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to remove temporary resolution: ") + error);
-        return false;
-    }
-    return true;
-}

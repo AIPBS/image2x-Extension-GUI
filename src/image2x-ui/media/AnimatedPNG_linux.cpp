@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include "animation_request.h"
 #include "cancellable_request.h"
+#include "device_control_request.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include "gpu_selection_request.h"
@@ -202,7 +203,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
                             QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
                             devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
                         } else if (engine == "anime4k") {
-                            devices = GpuSelection::anime4kDevices(ui->lineEdit_GPUs_Anime4k->text());
+                            devices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
                         } else if (engine == "srmd-ncnn-vulkan") {
                             QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
                             devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);

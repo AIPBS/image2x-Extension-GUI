@@ -24,7 +24,6 @@
 #include "gif_engine_settings.h"
 #include "runtime_dependencies.h"
 
-#include <cstdio>
 #include <QDebug>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -2082,23 +2081,6 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
     addImageFacts(hasStillImage);
     return evaluate(backendClient->runRequestBlocking(request, 30000), &imageRequired);
 }
-void MainWindow::LogEngineProgress(const QString &engineName, QProcess *process,
-                                   const QString &outputPath, QElapsedTimer *timer)
-{
-    if (timer->elapsed() < 5000)
-    {
-        return;
-    }
-
-    const QFileInfo outputInfo(outputPath);
-    std::fprintf(stderr,
-                 "[image2x] engine still running: %s; pid=%lld; elapsed_ms=%lld; output_bytes=%lld\n",
-                 qPrintable(engineName), static_cast<long long>(process->processId()),
-                 static_cast<long long>(timer->elapsed()),
-                 static_cast<long long>(outputInfo.size()));
-    std::fflush(stderr);
-    timer->restart();
-}
 void MainWindow::on_checkBox_EnablePreProcessing_Anime4k_stateChanged(int)
 {
     if(ui->checkBox_EnablePreProcessing_Anime4k->isChecked())
@@ -2268,26 +2250,6 @@ void MainWindow::checkBox_ReplaceOriginalFile_setEnabled_True_Self()
     {
         ui->checkBox_ReplaceOriginalFile->setEnabled(1);
     }
-}
-MainWindow::ReplacementResult MainWindow::ReplaceOriginalFile(QString original, QString output)
-{
-    if (!ui->checkBox_ReplaceOriginalFile->isChecked()) return ReplacementResult::NotRequested;
-    if (!QFileInfo(output).isFile()) {
-        emit Send_TextBrowser_NewMessage(tr("Replacement output is missing: ") + output);
-        return ReplacementResult::Failed;
-    }
-    const QJsonObject response = backendClient->runDestructiveBlocking({
-        {"type", "file_movement"}, {"id", "replace-original"}, {"action", "replace_original"},
-        {"original", original}, {"output", output},
-        {"trash", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()}
-    }, 120000);
-    if (!response.value("ok").toBool()
-        || response.value("event").toString() != "file_movement") {
-        emit Send_TextBrowser_NewMessage(tr("Unable to replace original file: ")
-            + response.value("data").toObject().value("message").toString());
-        return ReplacementResult::Failed;
-    }
-    return ReplacementResult::Replaced;
 }
 void MainWindow::on_checkBox_isCustFontEnable_stateChanged(int)
 {

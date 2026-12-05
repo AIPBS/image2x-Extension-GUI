@@ -19,7 +19,6 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include <QJsonArray>
 
 static bool fileOperation(BackendClient *backend, const QString &operation, const QString &path,
                           const QString &message = QString())
@@ -139,7 +138,6 @@ void MainWindow::Read_urls_finfished(bool success)
     Table_FileCount_reload();
 }
 
-
 /*
 文件夹是否存在
 */
@@ -175,56 +173,6 @@ void MainWindow::file_mkDir(QString SourceFile_fullPath)
 bool MainWindow::file_DelDir(const QString &path)
 {
     return fileOperation(backendClient, QStringLiteral("remove_directory"), path);
-}
-/*
-重写的获取basename函数
-*/
-QString MainWindow::file_getBaseName(QString path)
-{
-    QFileInfo fileinfo(path);
-    QString file_fullname = fileinfo.fileName();
-    QStringList parts = file_fullname.split(".");
-    QString file_basename="";
-    for(int i=0; i<(parts.size()-1); i++)
-    {
-        file_basename+=parts.at(i);
-        file_basename+=".";
-    }
-    if(file_basename.right(1)==".")
-    {
-        file_basename = file_basename.left(file_basename.length() - 1);
-    }
-    return file_basename;
-}
-
-bool MainWindow::file_RemoveOriginal(const QString &file, const QString &output)
-{
-    if (!backendClient) return false;
-    const QJsonObject response = backendClient->runDestructiveBlocking({
-        {"type", "file_operation"}, {"id", "remove-original"}, {"operation", "remove_file"},
-        {"path", file}, {"output", output}
-    }, 120000);
-    const bool success = response.value("ok").toBool()
-        && response.value("event").toString() == "file_operation";
-    if (!success)
-        emit Send_TextBrowser_NewMessage(tr("Unable to delete the original file: ") + file
-            + " " + response.value("data").toObject().value("message").toString());
-    return success;
-}
-
-bool MainWindow::file_TrashOriginal(const QString &file, const QString &output)
-{
-    if (!backendClient) return false;
-    const QJsonObject response = backendClient->runDestructiveBlocking({
-        {"type", "file_operation"}, {"operation", "trash_original"},
-        {"path", file}, {"output", output}
-    }, 120000);
-    const bool success = response.value("ok").toBool()
-        && response.value("event").toString() == "file_operation";
-    if (!success)
-        emit Send_TextBrowser_NewMessage(tr("Unable to recycle the original file: ") + file
-            + " " + response.value("data").toObject().value("message").toString());
-    return success;
 }
 
 /*

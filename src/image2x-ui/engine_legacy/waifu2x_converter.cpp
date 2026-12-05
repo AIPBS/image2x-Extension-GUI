@@ -240,28 +240,6 @@ QString MainWindow::Waifu2xConverter_PreLoad_Settings()
     return Waifu2xConverter_Settings_str;
 }
 
-/*
-Waifu2x-Converter
-读取设定
-*/
-QString MainWindow::Waifu2xConverter_ReadSettings()
-{
-    QString Waifu2xConverter_Settings_str = "";
-    //=====
-    Waifu2xConverter_Settings_str.append(Waifu2xConverter_PreLoad_Settings_Str);
-    if(ui->checkBox_MultiGPU_Waifu2xConverter->isChecked())
-    {
-        //==========多显卡==========
-        QMap<QString,QString> GPUInfo = Waifu2xConverter_MultiGPU();
-        //GPU ID
-        Waifu2xConverter_Settings_str.append("-p "+GPUInfo["ID"]+" ");
-        //Tile Size
-        Waifu2xConverter_Settings_str.append("--block-size "+GPUInfo["TileSize"]+" ");
-    }
-    //=======================================
-    return Waifu2xConverter_Settings_str;
-}
-
 QMap<QString,QString> MainWindow::Waifu2xConverter_MultiGPU()
 {
     MultiGPU_QMutex_Waifu2xConverter.lock();

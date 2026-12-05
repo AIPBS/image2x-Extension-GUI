@@ -19,10 +19,8 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include <QHash>
 #include <QJsonDocument>
 #include <QPersistentModelIndex>
-#include <QSet>
 #include <QTimer>
 #include <optional>
 
@@ -215,104 +213,4 @@ bool MainWindow::CustRes_remove(QString fullpath)
     return true;
 }
 
-int MainWindow::CustRes_CalNewScaleRatio(QString fullpath,int Height_new,int width_new)
-{
-    int original_height = 0;
-    int original_width = 0;
-    QString probeError;
-    const auto isVideo = dimensionProbeIsVideo(backendClient, fullpath, ui->Ext_image->text(), &probeError);
-    if (!isVideo) {
-        emit Send_TextBrowser_NewMessage(probeError);
-        return 0;
-    }
-    if (!*isVideo)
-    {
-        //是图片或动态图
-        const auto res_map = Image_Gif_Read_Resolution(fullpath);
-        if (!res_map) return 0;
-        original_height = res_map->value("height");
-        original_width = res_map->value("width");
-    }
-    else//不是图片&动态图就是视频了
-    {
-        QMap<QString,int> res_map = video_get_Resolution(fullpath);
-        original_height = res_map["height"];
-        original_width = res_map["width"];
-    }
-    //获取失败
-    if(original_height<=0||original_width<=0)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+fullpath+tr("] [Unable to get resolution.]"));
-        return 0;
-    }
-    if (!backendClient) {
-        emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable."));
-        return 0;
-    }
-    const QJsonObject request{{"type", "scale_resolution"}, {"id", "scale-resolution"},
-        {"original_height", original_height}, {"original_width", original_width},
-        {"height", Height_new}, {"width", width_new}, {"video", false}};
-    const QJsonObject response = backendClient->runRequestBlocking(request, 3000);
-    const QJsonObject data = response.value("data").toObject();
-    if (!response.value("ok").toBool() || response.value("event").toString() != "scale_resolution"
-        || !data.value("ratio").isDouble() || data.value("ratio").toInt() < 1) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to calculate scale ratio: ") + data.value("message").toString());
-        return 0;
-    }
-    return data.value("ratio").toInt();
-}
 
-QMap<QString, QString> MainWindow::DoubleScaleRatio_Cal_NewScaleRatio_NewHW(QString fullpath,double ScaleRatio_double)
-{
-    QMap<QString, QString> Res_map;
-    //===========
-    int original_height = 0;
-    int original_width = 0;
-    //===================== 判断文件类型,获取分辨率 =============================
-    QString probeError;
-    const auto isVideo = dimensionProbeIsVideo(backendClient, fullpath, ui->Ext_image->text(), &probeError);
-    if (!isVideo) {
-        emit Send_TextBrowser_NewMessage(probeError);
-        return {};
-    }
-    if (!*isVideo)
-    {
-        //是图片或动态图
-        const auto res_map = Image_Gif_Read_Resolution(fullpath);
-        if (!res_map) return {};
-        original_height = res_map->value("height");
-        original_width = res_map->value("width");
-    }
-    else//不是图片&动态图就是视频了
-    {
-        QMap<QString,int> res_map = video_get_Resolution(fullpath);
-        original_height = res_map["height"];
-        original_width = res_map["width"];
-    }
-    //获取失败
-    if(original_height<=0||original_width<=0)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+fullpath+tr("] [Unable to get resolution.]"));
-        Res_map.clear();
-        return Res_map;
-    }
-    if (!backendClient) {
-        emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable."));
-        return {};
-    }
-    const QJsonObject request{{"type", "scale_resolution"}, {"id", "scale-resolution"},
-        {"original_height", original_height}, {"original_width", original_width},
-        {"scale", ScaleRatio_double}, {"video", *isVideo}};
-    const QJsonObject response = backendClient->runRequestBlocking(request, 3000);
-    const QJsonObject data = response.value("data").toObject();
-    if (!response.value("ok").toBool() || response.value("event").toString() != "scale_resolution"
-        || !data.value("height").isDouble() || !data.value("width").isDouble()
-        || !data.value("ratio").isDouble() || data.value("ratio").toInt() < 1) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to calculate scale ratio: ") + data.value("message").toString());
-        return {};
-    }
-    Res_map["Height_new"] = QString::number(data.value("height").toInt());
-    Res_map["width_new"] = QString::number(data.value("width").toInt());
-    Res_map["ScaleRatio"] = QString::number(data.value("ratio").toInt());
-    return Res_map;
-}

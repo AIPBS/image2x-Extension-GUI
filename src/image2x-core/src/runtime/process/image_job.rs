@@ -320,7 +320,6 @@ pub(super) fn cancelled(mut result: ProcessResult) -> ProcessResult {
     result.diagnostic.push_str("image job cancelled");
     result
 }
-#[cfg(unix)]
 fn clean_owned(files: &[(std::path::PathBuf, std::fs::Metadata)]) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     for (path, original) in files {
@@ -338,10 +337,4 @@ fn clean_owned(files: &[(std::path::PathBuf, std::fs::Metadata)]) -> io::Result<
         std::fs::remove_file(path)?;
     }
     Ok(())
-}
-#[cfg(not(unix))]
-fn clean_owned(_files: &[(std::path::PathBuf, std::fs::Metadata)]) -> io::Result<()> {
-    Err(io::Error::other(
-        "image output cleanup is unavailable on this platform",
-    ))
 }

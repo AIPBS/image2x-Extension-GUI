@@ -2,7 +2,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
@@ -220,7 +219,6 @@ fn owned_workspace(
         identity["prepared_input"] = json!(prepared_identity);
     }
     let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
     builder.mode(0o700);
     match builder.create(&root) {
         Ok(()) => {

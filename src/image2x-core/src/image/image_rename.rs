@@ -2,7 +2,6 @@
 use std::io;
 use std::path::Path;
 
-#[cfg(target_os = "linux")]
 pub(crate) fn no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -21,10 +20,4 @@ pub(crate) fn no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn no_replace(source: &Path, destination: &Path) -> io::Result<()> {
-    std::fs::hard_link(source, destination)?;
-    std::fs::remove_file(source)
 }

@@ -14,15 +14,12 @@ impl InstallLock {
         fs::create_dir_all(root)?;
         let mut options = OpenOptions::new();
         options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
-            #[cfg(target_os = "linux")]
             options.custom_flags(0x20000); // O_NOFOLLOW rejects a substituted lock symlink.
         }
         let file = options.open(root.join(".image2x-install.lock"))?;
-        #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             unsafe extern "C" {
@@ -60,13 +57,10 @@ impl Workspace {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            #[cfg(unix)]
             let created = {
                 use std::os::unix::fs::DirBuilderExt;
                 fs::DirBuilder::new().mode(0o700).create(&dir)
             };
-            #[cfg(not(unix))]
-            let created = fs::DirBuilder::new().create(&dir);
             match created {
                 Ok(()) => {
                     return Ok(Self {
@@ -105,11 +99,9 @@ impl Drop for Workspace {
 pub fn command(program: &str, args: &[&OsStr]) -> Command {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
-    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        #[cfg(target_os = "linux")]
         {
             let parent = std::process::id();
             // If the supervisor dies, the kernel terminates its immediate child.

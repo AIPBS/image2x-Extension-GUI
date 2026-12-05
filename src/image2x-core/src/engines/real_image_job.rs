@@ -127,7 +127,6 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            application,
             &cancel,
             !is_cugan,
         )?;
@@ -329,7 +328,6 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 denoise: job.denoise,
                 source_has_alpha: job.source_has_alpha,
             },
-            application,
             &cancel,
             !is_cugan,
         )?;

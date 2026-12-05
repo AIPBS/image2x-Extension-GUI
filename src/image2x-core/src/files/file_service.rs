@@ -2,7 +2,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -226,13 +225,6 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
                     if !metadata.is_file() || metadata.permissions().readonly() {
                         continue;
                     }
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::fs::MetadataExt;
-                        if metadata.file_attributes() & 2 != 0 {
-                            continue;
-                        }
-                    }
                     names.push(name);
                 }
                 names.sort_unstable();
@@ -316,7 +308,6 @@ fn persist_from(destination: &Path, source: &mut impl io::Read) -> io::Result<()
         ));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(unix)]
         options.mode(0o600);
         let mut output = match options.open(&temp) {
             Ok(file) => file,

@@ -102,7 +102,6 @@ pub(crate) fn finish(ctx: &mut Context<'_>, request: FinishStill) -> Result<Valu
         let candidate =
             std::env::temp_dir().join(format!(".image2x-finish-{}-{n}", std::process::id()));
         let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
@@ -145,7 +144,6 @@ pub(crate) fn finish(ctx: &mut Context<'_>, request: FinishStill) -> Result<Valu
     result
 }
 
-#[cfg(unix)]
 fn clean_directory(path: &Path, original: &fs::Metadata) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let current = fs::symlink_metadata(path)?;
@@ -153,13 +151,6 @@ fn clean_directory(path: &Path, original: &fs::Metadata) -> std::io::Result<()> 
         return Err(std::io::Error::other("image staging ownership changed"));
     }
     fs::remove_dir_all(path)
-}
-
-#[cfg(not(unix))]
-fn clean_directory(_path: &Path, _original: &fs::Metadata) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "image staging ownership is unconfirmed",
-    ))
 }
 
 fn finish_staged(

@@ -98,10 +98,7 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
             ));
         }
     }
-    #[cfg(target_os = "linux")]
     let runtime_directory = crate::runtime::runtime_root(application);
-    #[cfg(not(target_os = "linux"))]
-    let runtime_directory = application.join("dependencies/distributable");
     let model_directory = std::env::var_os("IMAGE2X_PROPRIETARY_MODEL_ROOT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -109,15 +106,8 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     let installed_model_directory = crate::runtime::manifest::proprietary_model_roots(application)
         .into_iter()
         .find(|root| root.join("realesrgan-ncnn-vulkan/models").is_dir());
-    #[cfg(target_os = "linux")]
     let directory = runtime_directory.join(engine);
-    #[cfg(not(target_os = "linux"))]
-    let directory = application.join(engine);
-    let executable_name = if cfg!(target_os = "linux") || engine != "waifu2x-ncnn-vulkan" {
-        definition.executable
-    } else {
-        "waifu2x-ncnn-vulkan_waifu2xEX.exe"
-    };
+    let executable_name = definition.executable;
     let executable = directory.join(executable_name);
     let mut missing = Vec::new();
     if !directory.is_dir() {
@@ -126,7 +116,6 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     if !executable.is_file() || !crate::runtime::is_executable(&executable) {
         missing.push(executable.clone());
     }
-    #[cfg(target_os = "linux")]
     if let Some(library) = match engine {
         "anime4k" => Some("libAnime4KCPPCore.so"),
         "waifu2x-converter" => Some("libw2xc.so"),
@@ -174,7 +163,6 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
 
 /// Configure Flatpak roots before the server starts any worker threads.
 pub fn configure_flatpak(app_data: Option<&Path>) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
     if std::env::var_os("FLATPAK_ID").is_some() {
         let configured = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
         if configured("IMAGE2X_RUNTIME_DIRECTORY") && configured("IMAGE2X_PROPRIETARY_MODEL_ROOT") {
@@ -203,7 +191,5 @@ pub fn configure_flatpak(app_data: Option<&Path>) -> io::Result<()> {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = app_data;
     Ok(())
 }

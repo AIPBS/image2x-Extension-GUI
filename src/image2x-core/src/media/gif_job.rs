@@ -2,7 +2,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -216,7 +215,6 @@ pub(crate) fn run(
         for n in 0..128 {
             let directory = parent.join(format!(".image2x-gif-{}-{n}.tmp", std::process::id()));
             let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
             builder.mode(0o700);
             match builder.create(&directory) {
                 Ok(()) => {

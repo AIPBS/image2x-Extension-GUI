@@ -60,7 +60,6 @@ fn workspace(parent: &Path) -> Result<PathBuf, String> {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let mut builder = DirBuilder::new();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
@@ -241,7 +240,6 @@ fn run_inner(
         if snapshot == source {
             return Err("video source snapshot must be separate from the original".into());
         }
-        #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let a = fs::metadata(&source).map_err(|e| format!("video source: {e}"))?;

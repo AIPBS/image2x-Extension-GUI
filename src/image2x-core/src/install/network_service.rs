@@ -24,85 +24,44 @@ pub fn promotion_decision(first_start: bool) -> io::Result<Value> {
         return Ok(serde_json::json!({"notify": false, "popup": false}));
     }
     let mut random = [0u8; 1];
-    #[cfg(unix)]
     {
         use std::io::Read;
         fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     }
-    #[cfg(windows)]
-    {
-        #[link(name = "bcrypt")]
-        unsafe extern "system" {
-            fn BCryptGenRandom(
-                algorithm: *mut std::ffi::c_void,
-                buffer: *mut u8,
-                length: u32,
-                flags: u32,
-            ) -> i32;
-        }
-        // SAFETY: the system RNG writes exactly one byte into a live buffer.
-        let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), random.as_mut_ptr(), 1, 2) };
-        if status < 0 {
-            return Err(io::Error::other(format!(
-                "system random generator failed: {status:#x}"
-            )));
-        }
-    }
     Ok(serde_json::json!({"notify": true, "popup": random[0] < 64}))
 }
 
-fn downloader(url: &str, application: &Path) -> io::Result<(String, Vec<String>)> {
+fn downloader(url: &str) -> io::Result<(String, Vec<String>)> {
     if !url.starts_with("https://") || url.chars().any(char::is_control) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid HTTPS URL",
         ));
     }
-    #[cfg(windows)]
-    {
-        let executable = application.join("wget_waifu2xEX.exe");
-        let program = executable.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "downloader path is not UTF-8")
-        })?;
-        Ok((
-            program.to_owned(),
-            vec![
-                format!("--user-agent={USER_AGENT}"),
-                "--timeout=15".into(),
-                "--tries=1".into(),
-                "--https-only".into(),
-                "--max-redirect=10".into(),
-            ],
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = application;
-        Ok((
-            "curl".to_owned(),
-            [
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "30",
-                "--max-filesize",
-                "67108864",
-                "--user-agent",
-                USER_AGENT,
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        ))
-    }
+    Ok((
+        "curl".to_owned(),
+        [
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "67108864",
+            "--user-agent",
+            USER_AGENT,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    ))
 }
 
 pub fn download(url: &str, destination: &Path, application: &Path) -> io::Result<()> {
@@ -121,7 +80,7 @@ fn download_with_minimum(
             "empty destination",
         ));
     }
-    let (program, mut args) = downloader(url, application)?;
+    let (program, mut args) = downloader(url)?;
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -152,7 +111,7 @@ fn download_with_minimum(
             .to_str()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path"))?;
         args.extend([
-            if cfg!(windows) { "-O" } else { "--output" }.to_owned(),
+            "--output".to_owned(),
             output.to_owned(),
             "--".to_owned(),
             url.to_owned(),
@@ -279,10 +238,7 @@ pub struct UpdateResult {
 }
 
 fn fetch_text(url: &str, application: &Path) -> io::Result<String> {
-    let (program, mut args) = downloader(url, application)?;
-    if cfg!(windows) {
-        args.extend(["-O".into(), "-".into()]);
-    }
+    let (program, mut args) = downloader(url)?;
     args.extend(["--".to_owned(), url.to_owned()]);
     let result = run_command(&program, &args, application, 35_000, None);
     if !result.started

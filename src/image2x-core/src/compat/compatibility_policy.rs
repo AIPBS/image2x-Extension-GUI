@@ -159,10 +159,6 @@ pub(crate) fn pair_policy(events: &[Value]) -> Value {
                     && ((key == "anime_gpu" && event["key"] == "anime4k")
                         || (key == "converter" && event["key"] == "waifu2x-converter"))
                     && event["gpu_state"] == "not_tested")
-                || event["kind"] == "not_tested"
-                    && event["keys"]
-                        .as_array()
-                        .is_some_and(|keys| keys.iter().any(|entry| entry == key))
         });
         let gpu_passed = events.iter().any(|event| match event["kind"].as_str() {
             Some("classic") => {
@@ -171,7 +167,6 @@ pub(crate) fn pair_policy(events: &[Value]) -> Value {
                     && event["gpu_state"] == "pass"
             }
             Some("engine") => event["key"] == key && event["result"]["gpu_passed"] == true,
-            Some("windows") => event["key"] == key && event["passed"] == true,
             Some("unsupported") => event["options"].as_array().is_some_and(|options| {
                 options
                     .iter()
@@ -316,38 +311,4 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
         }
     }
     (summary, details)
-}
-
-/// Select the same Windows options previously chosen after a completed suite.
-pub(crate) fn windows_recommendation(events: &[Value]) -> Value {
-    let passed = |key: &str| {
-        events.iter().any(|event| {
-            event["kind"] == "windows" && event["key"] == key && event["passed"] == true
-        })
-    };
-    let frame = ["rife", "cain", "dain"].iter().position(|key| passed(key));
-    let choices = [
-        ("waifu", 0, 0, Some(0), None, None),
-        ("caffe_gpu", 4, 4, None, Some(1), None),
-        ("caffe_cudnn", 4, 4, None, Some(2), None),
-        ("waifu_fp16", 0, 0, Some(1), None, None),
-        ("waifu_old", 0, 0, Some(2), None, None),
-        ("srmd", 2, 3, None, None, None),
-        ("converter", 1, 1, None, None, None),
-        ("anime_gpu", 3, 2, None, None, Some(true)),
-        ("anime_cpu", 3, 2, None, None, Some(false)),
-        ("caffe_cpu", 4, 4, None, Some(0), None),
-        ("realsr", 5, 5, None, None, None),
-        ("srmd_cuda", 6, 6, None, None, None),
-    ];
-    let selection = choices.into_iter().find(|choice| passed(choice.0)).map(
-        |(_, image, video, version, caffe, anime)| {
-            json!({
-                "image":image, "video":video, "version":version, "caffe":caffe, "anime_gpu":anime
-            })
-        },
-    );
-    json!({"frame":frame, "selection":selection,
-           "warn_tools":(["ffmpeg","ffprobe","imagemagick","gifsicle","sox"].iter().any(|key| !passed(key))),
-           "warn_frames":!passed("rife") && !passed("cain")})
 }

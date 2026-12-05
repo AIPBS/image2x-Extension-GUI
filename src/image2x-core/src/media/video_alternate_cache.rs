@@ -2,7 +2,6 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
-#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,7 +156,6 @@ pub(crate) fn select(
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let mut builder = DirBuilder::new();
-        #[cfg(unix)]
         builder.mode(0o700);
         match builder.create(&root) {
             Ok(()) => {

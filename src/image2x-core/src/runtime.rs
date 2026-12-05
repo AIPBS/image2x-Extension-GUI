@@ -208,7 +208,6 @@ pub(crate) fn runtime_records_from_root(runtime_root: &Path) -> Vec<RuntimeRecor
             if !executable.is_file() || !is_executable(&executable) {
                 missing.push(executable.clone());
             }
-            #[cfg(target_os = "linux")]
             if let Some(library) = match definition.engine {
                 "anime4k" => Some("libAnime4KCPPCore.so"),
                 "waifu2x-converter" => Some("libw2xc.so"),
@@ -240,18 +239,12 @@ pub(crate) fn runtime_records_from_root(runtime_root: &Path) -> Vec<RuntimeRecor
         .collect()
 }
 
-#[cfg(unix)]
 pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     std::fs::metadata(path)
         .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_executable(path: &Path) -> bool {
-    path.is_file()
 }
 
 #[cfg(test)]

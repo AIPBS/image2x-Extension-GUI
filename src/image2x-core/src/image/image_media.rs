@@ -18,8 +18,6 @@ pub(crate) struct Context<'a> {
     pub(crate) cancel: &'a Cancellation,
     cwd: PathBuf,
     cleanup_unconfirmed: std::cell::Cell<bool>,
-    #[cfg(windows)]
-    application_directory: PathBuf,
 }
 impl Context<'_> {
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -125,13 +123,9 @@ pub(crate) fn extension(path: &Path) -> &str {
     path.extension().and_then(|s| s.to_str()).unwrap_or("")
 }
 
-pub(crate) fn run(
-    id: &str,
-    request: ImageMediaRequest,
-    application_directory: &Path,
-) -> Result<Value, String> {
+pub(crate) fn run(id: &str, request: ImageMediaRequest) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
-    let value = run_in_scope(request, application_directory, &cancel)?;
+    let value = run_in_scope(request, &cancel)?;
     if cancel.try_complete()? {
         return Err("image processing cancelled".into());
     }
@@ -141,18 +135,13 @@ pub(crate) fn run(
 /// Runs one media operation under a caller-owned reservation. Publication commits it.
 pub(crate) fn run_in_scope(
     request: ImageMediaRequest,
-    application_directory: &Path,
     cancel: &Cancellation,
 ) -> Result<Value, String> {
-    #[cfg(not(windows))]
-    let _ = application_directory;
     let mut ctx = Context {
         deadline: Instant::now() + Duration::from_secs(3600),
         cancel,
         cwd: std::env::current_dir().map_err(|e| e.to_string())?,
         cleanup_unconfirmed: std::cell::Cell::new(false),
-        #[cfg(windows)]
-        application_directory: application_directory.to_path_buf(),
     };
     let value = match request {
         ImageMediaRequest::FinishStill { request } => {

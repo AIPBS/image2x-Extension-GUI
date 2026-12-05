@@ -153,7 +153,6 @@ fn install_bundle(
             ));
         }
     }
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(stage.join(bundle.name), fs::Permissions::from_mode(0o700))?;

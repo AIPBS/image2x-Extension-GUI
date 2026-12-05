@@ -133,7 +133,7 @@ pub fn list_directory(path: &str) -> io::Result<Vec<String>> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            if name.starts_with('.') || is_hidden(&metadata) {
+            if name.starts_with('.') {
                 continue;
             }
             if metadata.is_file() && !metadata.permissions().readonly() {
@@ -202,8 +202,6 @@ fn visit(
             .unwrap_or_default()
             .to_owned();
         let path = text.to_owned();
-        #[cfg(windows)]
-        let path = if root { path } else { path.replace('\\', "/") };
         let duplicate = !tracking.1.insert(path.clone());
         tracking.0.push(DiscoveredFile {
             name,
@@ -245,13 +243,9 @@ fn visit(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            if is_hidden(&entry_metadata) {
-                continue;
-            }
             if entry_metadata.is_file() && entry_metadata.permissions().readonly() {
                 continue;
             }
-            #[cfg(not(windows))]
             if entry_metadata.is_dir() && entry_metadata.permissions().readonly() {
                 continue;
             }
@@ -270,15 +264,4 @@ fn visit(
         ancestors.remove(&canonical);
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn is_hidden(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    metadata.file_attributes() & 0x2 != 0
-}
-
-#[cfg(not(windows))]
-fn is_hidden(_: &fs::Metadata) -> bool {
-    false
 }

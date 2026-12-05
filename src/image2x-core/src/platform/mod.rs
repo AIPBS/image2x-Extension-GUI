@@ -7,11 +7,8 @@
 
 //! OS-specific helpers and platform-only entry points.
 //
-// `finish_disconnect` and `transport_windows` are declared by the binary, not by
-// this crate module, so they are pulled in there with `#[path]`.
+// `finish_disconnect` is declared by the binary, not by this crate module, so it
+// is pulled in there with `#[path]`.
 
-pub(crate) mod compatibility_windows;
 pub(crate) mod finish_seccomp;
 pub(crate) mod finish_unix;
-#[cfg(windows)]
-pub(crate) mod windows_job;

@@ -66,7 +66,6 @@ impl AttemptDirectory {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
@@ -94,7 +93,6 @@ impl AttemptDirectory {
             .ok_or("invalid staging directory path".into())
     }
 
-    #[cfg(unix)]
     fn cleanup_confirmed(&self) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt;
         let current = std::fs::symlink_metadata(&self.path).map_err(|error| {
@@ -111,14 +109,6 @@ impl AttemptDirectory {
         }
         std::fs::remove_dir_all(&self.path)
             .map_err(|error| format!("image staging retained at {}: {error}", self.path.display()))
-    }
-
-    #[cfg(not(unix))]
-    fn cleanup_confirmed(&self) -> Result<(), String> {
-        Err(format!(
-            "image staging ownership cannot be confirmed; retained at {}",
-            self.path.display()
-        ))
     }
 }
 
@@ -179,7 +169,6 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
             alpha: job.alpha || job.reprocessing,
             enabled: job.preprocess,
         },
-        application,
         &cancel,
     )
     .map_err(|error| {
@@ -197,7 +186,6 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
             ImageMediaRequest::Inspect {
                 input_path: source.clone(),
             },
-            application,
             &cancel,
         )?;
         let width = dimensions["width"]
@@ -363,7 +351,6 @@ fn run_in_scope(
                 alpha: job.preprocess_alpha,
                 enabled: job.preprocess_enabled,
             },
-            application,
             cancel,
         )
         .map_err(|error| {
@@ -507,7 +494,6 @@ fn run_in_scope(
             ImageMediaRequest::FinishStill {
                 request: job.finish.clone(),
             },
-            application,
             &cancel,
         )?;
         if finished["retry_alpha"].as_bool() != Some(true) {
@@ -535,7 +521,6 @@ fn run_in_scope(
                 alpha: true,
                 enabled: job.preprocess_enabled,
             },
-            application,
             &cancel,
         )?;
         let path = prepared["output_path"]

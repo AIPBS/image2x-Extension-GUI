@@ -146,7 +146,6 @@ pub(crate) fn retain_directory(source: &Path, parent: &Path) -> Result<PathBuf, 
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);

@@ -90,7 +90,6 @@ pub(super) fn finish(id: Option<&str>, operation: Movement) -> io::Result<Value>
                 // so an output-folder choice never removes the new original.
                 let staging = parent.join(format!(".image2x-output-{identity}"));
                 let mut builder = fs::DirBuilder::new();
-                #[cfg(unix)]
                 {
                     use std::os::unix::fs::DirBuilderExt;
                     builder.mode(0o700);

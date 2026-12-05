@@ -47,8 +47,8 @@ pub(super) fn prepare<'a>(application: &Path, request: &'a EngineRequest, video:
     let names = frame_names(&input, request.expected_frames)?;
     let runtime = fs::canonicalize(runtime_root(application).join(engine))
         .map_err(|e| format!("animation runtime: {e}"))?;
-    let executable = crate::runtime::executable(&runtime, crate::runtime::definition(engine)
-        .ok_or("unknown animation runtime")?);
+    let executable = runtime.join(crate::runtime::definition(engine)
+        .ok_or("unknown animation runtime")?.executable);
     if !executable.is_file() || !is_executable(&executable) {
         return Err("animation engine executable is unavailable".into());
     }

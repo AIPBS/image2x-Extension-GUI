@@ -2075,16 +2075,14 @@ QString MainWindow::SrmdCudaRuntimeGuidance() const
     if (directory.isEmpty())
         return tr("SRMD-CUDA runtime discovery is unavailable. Refresh engine availability and try again.");
     const QDir root(directory);
-    return tr("Place the Linux executable at:\n%1\n\n"
-              "Or on WSL, place the Windows executables and DLLs in:\n%3\n\n"
+    return tr("Place your independently obtained Linux executable at:\n%1\n\n"
               "Place the model files in:\n%2\n\n"
               "Use sr_x2.acc, sr_x3.acc or sr_x4.acc for denoising, and "
               "srnf_x2.acc, srnf_x3.acc or srnf_x4.acc when denoising is disabled, "
               "as needed for the selected scale. Make the executable executable. "
               "Compatible CUDA, cuDNN and any shared libraries used by your executable are required. "
               "Then select Refresh engine availability and choose [BETA] srmd-cuda.")
-        .arg(root.filePath(QStringLiteral("sr-cuda")), root.filePath(QStringLiteral("model")),
-             root.filePath(QStringLiteral("windows")));
+        .arg(root.filePath(QStringLiteral("sr-cuda")), root.filePath(QStringLiteral("model")));
 }
 
 QString MainWindow::EngineRuntimeGuidance(const QString &engine) const

@@ -295,19 +295,12 @@ fn run_in(application: &str, directory: &Path, cancel: &Cancellation) -> Result<
             "-o".to_owned(), output.to_string_lossy().into_owned()];
         arguments.extend(args.into_iter().map(str::to_owned));
         let deadline = Instant::now().checked_add(Duration::from_secs(60)).ok_or("probe deadline overflow")?;
-        let executable = if engine == "srmd-cuda" {
-            let definition = crate::runtime::definition(engine).ok_or("unknown SRMD CUDA runtime")?;
-            crate::runtime::executable(&root, definition)
-        } else {
-            root.join(program)
-        };
-        let result = crate::frame_process::run(&executable, &arguments, &root, deadline, cancel);
+        let result = crate::frame_process::run(&root.join(program), &arguments, &root, deadline, cancel);
         if cancel.is_cancelled() { return Err("Compatibility suite cancelled.".into()); }
         if result.started && !result.finished {
             return Err("compatibility process cleanup unconfirmed".into());
         }
-        option["tested"] = (result.started
-            && !result.diagnostic.starts_with("WSL path conversion")).into();
+        option["tested"] = result.started.into();
         let passed = result.started && result.finished && result.exit_code == Some(0)
             && !result.timed_out && result.diagnostic.is_empty()
             && crate::engine_probe::decode_png(&output).is_ok()

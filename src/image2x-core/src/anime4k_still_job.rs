@@ -9,6 +9,13 @@ use crate::image_media_request::ImageMediaRequest;
 use crate::waifu2x_image::{run_in_scope, Request};
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum EngineSettings {
+    Anime(Settings),
+    Converter(crate::converter_image::Settings),
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Job {
     original: String,
     directory: String,
@@ -17,7 +24,7 @@ pub struct Job {
     scale: f64,
     custom: Option<[i32; 2]>,
     denoise: i32,
-    settings: Settings,
+    settings: EngineSettings,
     allocate_gpu: bool,
     timeout_ms: u64,
     retry_count: u32,
@@ -70,15 +77,24 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             }
         };
     }
+    let engine = match &job.settings {
+        EngineSettings::Anime(_) => "anime4k",
+        EngineSettings::Converter(_) => "waifu2x-converter",
+    };
     let runtime = crate::runtime::runtime_records(application).into_iter()
-        .find(|record| record.engine == "anime4k" && record.available)
-        .ok_or("Anime4K runtime is unavailable")?;
-    let program = runtime.executable.to_str().ok_or("invalid Anime4K executable path")?;
-    if let Some(filters) = filters(job.pre_filter_enabled, job.pre_filter_flags)? {
-        job.settings.pre_processing_filters = filters;
+        .find(|record| record.engine == engine && record.available)
+        .ok_or_else(|| format!("{engine} runtime is unavailable"))?;
+    if engine == "waifu2x-converter" {
+        crate::converter_image::validate_models(&runtime.directory, job.denoise)?;
     }
-    if let Some(filters) = filters(job.post_filter_enabled, job.post_filter_flags)? {
-        job.settings.post_processing_filters = filters;
+    let program = runtime.executable.to_str().ok_or("invalid engine executable path")?;
+    if let EngineSettings::Anime(settings) = &mut job.settings {
+        if let Some(filters) = filters(job.pre_filter_enabled, job.pre_filter_flags)? {
+            settings.pre_processing_filters = filters;
+        }
+        if let Some(filters) = filters(job.post_filter_enabled, job.post_filter_flags)? {
+            settings.post_processing_filters = filters;
+        }
     }
     let scale_label = match (&job.scale_text, job.custom, &job.scale_label) {
         (Some(_), Some([width, height]), _) => format!("{width}x{height}"),
@@ -100,7 +116,9 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
     let inspection = preparation!(crate::image_media::run_in_scope(
         ImageMediaRequest::Inspect { input_path: job.original.clone() }, application, &cancel,
     ));
-    job.settings.preserve_alpha = inspection["alpha"].as_bool().ok_or("invalid alpha inspection")?;
+    if let EngineSettings::Anime(settings) = &mut job.settings {
+        settings.preserve_alpha = inspection["alpha"].as_bool().ok_or("invalid alpha inspection")?;
+    }
     for attempt in 0..2 {
         if cancel.is_cancelled() {
             return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
@@ -132,25 +150,38 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 .next().ok_or("missing Anime4K GPU selection")?;
             let platform_id = device.gpu.ok_or("missing Anime4K GPU platform")?
                 .parse::<u32>().map_err(|_| "invalid Anime4K GPU platform")?;
-            job.settings.gpu = Some(crate::anime4k_image::Gpu {
-                platform_id, device_id: device.tile,
-            });
+            match &mut job.settings {
+                EngineSettings::Anime(settings) => settings.gpu = Some(crate::anime4k_image::Gpu {
+                    platform_id, device_id: device.tile,
+                }),
+                EngineSettings::Converter(_) => return Err("invalid Converter GPU allocation".into()),
+            }
         }
-        let request = ImageRequest {
-            input_path: source.clone(), output_path: scaled.clone(),
-            scale: u32::try_from(scale).map_err(|_| "invalid image scale")?,
-            denoise: job.denoise, settings: job.settings, timeout_ms: job.timeout_ms,
-            retry_count: job.retry_count,
+        let scale_value = u32::try_from(scale).map_err(|_| "invalid image scale")?;
+        let stage = match &job.settings {
+            EngineSettings::Anime(settings) => {
+                let request = ImageRequest {
+                    input_path: source.clone(), output_path: scaled.clone(), scale: scale_value,
+                    denoise: job.denoise, settings: settings.clone(), timeout_ms: job.timeout_ms, retry_count: job.retry_count,
+                };
+                crate::anime4k_image::plan(&request)?
+            }
+            EngineSettings::Converter(settings) => crate::converter_image::plan(
+                &source, &scaled, scale_value, job.denoise, &runtime.directory, settings)?,
         };
-        let stage = crate::anime4k_image::plan(&request)?;
-        let (result, attempts) = crate::anime4k_image::run_attempts(program, &runtime.directory, stage, &request, &cancel);
-        job.settings = request.settings;
+        let (result, attempts) = crate::anime4k_image::run_attempts(program, &runtime.directory,
+            stage, job.timeout_ms, job.retry_count, &cancel);
         if !result.succeeded() {
             let confirmed = !result.diagnostic.contains("cleanup was not confirmed")
                 && !result.diagnostic.contains("cleanup unconfirmed")
                 && (!result.started || result.finished);
+            let diagnostic = if result.stderr.trim().is_empty() {
+                result.diagnostic
+            } else {
+                format!("{} {}", result.diagnostic, result.stderr.trim())
+            };
             return Ok(json!({"succeeded": false, "cleanup_confirmed": confirmed,
-                "attempts": attempts, "diagnostic": result.diagnostic}));
+                "attempts": attempts, "diagnostic": diagnostic}));
         }
         let names = crate::file_naming::image_names(&source, &job.original, scale,
             if custom.is_none() && job.denoise != -1 { Some(job.denoise) } else { None },

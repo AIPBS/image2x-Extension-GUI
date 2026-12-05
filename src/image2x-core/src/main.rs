@@ -35,6 +35,8 @@ struct Arguments {
     #[arg(long)]
     install_components: Option<String>,
     #[arg(long)]
+    install_optional_caffe: bool,
+    #[arg(long)]
     finish_guard: Option<u8>,
     #[arg(long)]
     finish_gate: Option<PathBuf>,
@@ -51,6 +53,11 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    if arguments.install_optional_caffe {
+        let runtime = arguments.runtime_directory.as_deref().context("missing runtime directory")?;
+        return image2x_core::component_install::install_optional_caffe(runtime)
+            .context("optional Caffe installation failed");
+    }
     if let Some(action) = arguments.finish_guard {
         let gate = arguments
             .finish_gate

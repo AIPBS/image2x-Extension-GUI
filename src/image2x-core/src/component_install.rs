@@ -9,6 +9,10 @@ use serde::Serialize;
 
 use crate::installer_support::{InstallLock, Workspace};
 
+mod phases;
+
+pub use phases::install;
+
 #[derive(Serialize)]
 pub struct Inventory {
     pub missing_distributable: bool,
@@ -25,6 +29,8 @@ pub struct InstallStatus {
     pub finished: bool,
     pub success: bool,
     pub error: String,
+    pub caffe_outcome: String,
+    pub caffe_detail: String,
     pub status_text: String,
     pub poll_after_ms: u64,
     pub status_timeout_ms: u64,
@@ -91,6 +97,16 @@ fn push_line(state: &Mutex<InstallStatus>, line: String) {
                 return;
             }
         }
+        if let Some(rest) = line.strip_prefix("IMAGE2X_CAFFE ") {
+            let (outcome, detail) = rest.split_once(' ').unwrap_or((rest, ""));
+            state.caffe_outcome = outcome.to_owned();
+            state.caffe_detail = detail.to_owned();
+            return;
+        }
+        if let Some(rest) = line.strip_prefix("IMAGE2X_INSTALL_ERROR ") {
+            state.error = rest.to_owned();
+            return;
+        }
         if state.lines.len() >= 1024 {
             state.lines.remove(0);
         }
@@ -107,7 +123,7 @@ pub fn start(
     mode: &str,
     job_id: &str,
 ) -> io::Result<()> {
-    if !matches!(mode, "distributable" | "non-free" | "all") {
+    if !matches!(mode, "distributable" | "non-free" | "all" | "caffe") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid component mode",
@@ -215,7 +231,7 @@ pub fn start(
             match result {
                 Ok(status) => {
                     state.success = status.success();
-                    if !status.success() {
+                    if !status.success() && state.error.is_empty() {
                         state.error = format!("component installer exited: {status}");
                     }
                 }
@@ -257,9 +273,12 @@ pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
             finished: state.finished,
             success: state.success,
             error: state.error.clone(),
+            caffe_outcome: state.caffe_outcome.clone(),
+            caffe_detail: state.caffe_detail.clone(),
             status_text: match state.phase.as_str() {
                 "non-free" => "Downloading proprietary W2xEX models...",
                 "distributable" => "Downloading distributable engines and public models...",
+                "caffe" => "Installing optional Caffe runtime...",
                 _ => "",
             }
             .to_owned(),
@@ -270,6 +289,12 @@ pub fn poll(job_id: &str) -> io::Result<InstallStatus> {
     Ok(result)
 }
 
+pub fn install_optional_caffe(runtime: &Path) -> io::Result<()> {
+    let _lock = InstallLock::acquire(runtime)?;
+    let work = Workspace::new(runtime)?;
+    crate::install_caffe::optional(runtime, &work)
+}
+
 pub fn inventory(runtime: &Path, models: &Path) -> Inventory {
     let still = crate::runtime::runtime_records_from_root(runtime)
         .into_iter()
@@ -277,6 +302,7 @@ pub fn inventory(runtime: &Path, models: &Path) -> Inventory {
             !matches!(
                 record.engine,
                 "rife-ncnn-vulkan" | "ifrnet-ncnn-vulkan" | "cain-ncnn-vulkan" | "dain-ncnn-vulkan"
+                    | "waifu2x-caffe" | "srmd-cuda"
             )
         })
         .any(|record| !record.available);
@@ -305,57 +331,4 @@ pub fn inventory(runtime: &Path, models: &Path) -> Inventory {
         missing_distributable: still || frames,
         missing_proprietary,
     }
-}
-
-/// Hold the destination lock through staging, publication, and child reaping.
-pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) -> io::Result<()> {
-    if !application.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "application directory does not exist",
-        ));
-    }
-    let (public, nonfree, maximum) = match mode {
-        "distributable" => (true, false, 10),
-        "non-free" => (false, true, 1),
-        "all" => (true, true, 11),
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid component mode",
-            ))
-        }
-    };
-    let _runtime_lock = if public {
-        Some(InstallLock::acquire(runtime)?)
-    } else {
-        None
-    };
-    if nonfree {
-        std::fs::create_dir_all(models)?;
-    }
-    let shared_root =
-        public && nonfree && std::fs::canonicalize(runtime)? == std::fs::canonicalize(models)?;
-    let _model_lock = if nonfree && !shared_root {
-        Some(InstallLock::acquire(models)?)
-    } else {
-        None
-    };
-    let progress = |done: usize| -> io::Result<()> {
-        writeln!(io::stdout(), "IMAGE2X_PROGRESS {done} {maximum}")?;
-        io::stdout().flush()
-    };
-    if public {
-        writeln!(io::stdout(), "IMAGE2X_PHASE distributable")?;
-        progress(0)?;
-        let work = Workspace::new(runtime)?;
-        crate::install_public::install(runtime, &work, progress)?;
-    }
-    if nonfree {
-        writeln!(io::stdout(), "IMAGE2X_PHASE non-free")?;
-        progress(if public { 10 } else { 0 })?;
-        crate::install_nonfree::install(models)?;
-        progress(maximum)?;
-    }
-    Ok(())
 }

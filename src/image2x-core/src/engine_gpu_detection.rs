@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -64,6 +65,26 @@ fn arguments(engine: &str, application: &Path, directory: &Path, id: u32) -> Res
 
 /// The cancellation registration and private fixture outlive all probe children.
 pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<Value, String> {
+    if engine == "waifu2x-converter" {
+        return converter_processors(application, request_id);
+    }
+    if engine == "anime4k" {
+        let cancel = Cancellation::register(request_id)?;
+        let runtime = crate::runtime::runtime_records(application).into_iter()
+            .find(|record| record.engine == "anime4k" && record.available)
+            .ok_or("Anime4K runtime is unavailable")?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let result = crate::frame_process::run(&runtime.executable, &["-l".into()],
+            &runtime.directory, deadline, &cancel);
+        if result.started && !result.finished {
+            return Err(format!("Anime4K device listing cleanup unconfirmed: {}", result.diagnostic));
+        }
+        if !result.started || result.exit_code != Some(0) || !result.diagnostic.is_empty() {
+            return Err(format!("Anime4K device listing failed: {} {}", result.diagnostic, result.stderr));
+        }
+        if cancel.is_cancelled() { return Err("Anime4K device listing cancelled".into()); }
+        return Ok(json!({"listing": result.stdout, "diagnostic": result.stderr}));
+    }
     let mut cancel = Cancellation::register(request_id)?;
     let directory = fixture()?;
     let mut retain = false;
@@ -114,6 +135,73 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
     match (outcome, cleanup) {
         (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
         (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(value), Ok(())) => Ok(value),
+    }
+}
+
+fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
+    let cancel = Cancellation::register(id)?;
+    let runtime = crate::runtime::runtime_records(application).into_iter()
+        .find(|record| record.engine == "waifu2x-converter" && record.available)
+        .ok_or("Waifu2x Converter runtime is unavailable")?;
+    let directory = fixture()?;
+    let mut retain = false;
+    let outcome = (|| {
+        crate::compatibility_plan::prepare(&directory).map_err(|e| format!("processor fixture: {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let list = crate::frame_process::run(&runtime.executable, &["-l".into()],
+            &runtime.directory, deadline, &cancel);
+        if list.started && !list.finished {
+            retain = true;
+            return Err(format!("processor list cleanup unconfirmed: {}", list.diagnostic));
+        }
+        if !list.started || list.exit_code != Some(0) || !list.diagnostic.is_empty() {
+            return Err(format!("processor list failed: {} {}", list.diagnostic, list.stderr));
+        }
+        let mut ids = Vec::new();
+        for line in list.stdout.lines() {
+            if cancel.is_cancelled() { return Err("processor detection cancelled".into()); }
+            let Some((prefix, _)) = line.split_once(':') else { continue };
+            let Ok(processor) = prefix.trim().parse::<u32>() else { continue };
+            let settings = crate::converter_image::Settings {
+                processor: Some(processor), block_size: 0, disable_gpu: false,
+                force_opencl: false, tta: false,
+            };
+            let input = text(&directory.join("Compatibility_Test.png"))?;
+            let output = directory.join("converter-result.png");
+            let stage = crate::converter_image::plan(&input, &text(&output)?, 2, 1,
+                &runtime.directory, &settings)?;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let result = crate::frame_process::run(&runtime.executable, &stage.args,
+                &runtime.directory, deadline, &cancel);
+            if result.started && !result.finished {
+                retain = true;
+                return Err(format!("processor test cleanup unconfirmed: {}", result.diagnostic));
+            }
+            if cancel.is_cancelled() { return Err("processor detection cancelled".into()); }
+            if !result.started || result.exit_code.is_none() {
+                return Err(format!("processor test failed: {}", result.diagnostic));
+            }
+            if result.exit_code == Some(0) && result.diagnostic.is_empty()
+                && crate::engine_probe::decode_png(&output).is_ok() {
+                ids.push(processor);
+            }
+            match fs::remove_file(&output) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("processor output cleanup: {error}")),
+            }
+        }
+        Ok(json!({"ids": ids, "listing": list.stdout}))
+    })();
+    if retain {
+        return Err(format!("{}; processor workspace retained at {}",
+            outcome.err().unwrap_or_else(|| "cleanup unconfirmed".into()), directory.display()));
+    }
+    let cleanup = fs::remove_dir_all(&directory).map_err(|e| format!("processor fixture cleanup: {e}"));
+    match (outcome, cleanup) {
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+        (Err(a), _) | (_, Err(a)) => Err(a),
         (Ok(value), Ok(())) => Ok(value),
     }
 }

@@ -49,6 +49,9 @@ pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
         layouts.insert(engine, layout(application, engine, None)?);
         choices.insert(choice.to_string(), engine);
     }
+    for engine in ["waifu2x-caffe", "srmd-cuda", "anime4k", "waifu2x-converter"] {
+        layouts.insert(engine, layout(application, engine, None)?);
+    }
     let base = layouts
         .get("waifu2x-ncnn-vulkan")
         .ok_or_else(|| io::Error::other("runtime layout unavailable"))?;
@@ -69,7 +72,7 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
             "empty application directory",
         ));
     }
-    if !UI_ENGINES.contains(&engine) {
+    if !UI_ENGINES.contains(&engine) && !matches!(engine, "waifu2x-caffe" | "srmd-cuda" | "anime4k" | "waifu2x-converter") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unknown runtime engine",
@@ -116,6 +119,15 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     if !executable.is_file() || !crate::runtime::is_executable(&executable) {
         missing.push(executable.clone());
     }
+    #[cfg(target_os = "linux")]
+    if let Some(library) = match engine {
+        "anime4k" => Some("libAnime4KCPPCore.so"),
+        "waifu2x-converter" => Some("libw2xc.so"),
+        _ => None,
+    } {
+        let library = directory.join(library);
+        if !library.is_file() { missing.push(library); }
+    }
     let selected = model
         .filter(|value| !value.is_empty())
         .map(|value| vec![value])
@@ -126,6 +138,19 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
             missing.push(path);
         }
     }
+    let install_instruction = match engine {
+            "waifu2x-caffe" => "Install the optional Caffe runtime from the component panel. CUDA and cuDNN libraries must be available separately.".into(),
+            "srmd-cuda" => format!("Place your independently obtained Linux sr-cuda executable at {} and its model files under {}. Refresh engine availability after placement.",
+                directory.join("sr-cuda").display(), directory.join("model").display()),
+            _ if std::env::var_os("FLATPAK_ID").is_some() =>
+                "Use the component installer in the application.".into(),
+            _ => {
+                let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+                format!("{} --install-components distributable --application-directory {} --runtime-directory {} --model-directory {}",
+                    quote(&application.join("image2x-core")), quote(application),
+                    quote(&runtime_directory), quote(&model_directory))
+            }
+        };
     Ok(Layout {
         runtime_directory,
         model_directory,
@@ -134,10 +159,7 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
         executable,
         available: missing.is_empty(),
         missing,
-        install_instruction: format!(
-            "./scripts/install_linux_runtime.sh '{}'",
-            application.to_string_lossy().replace('\'', "'\\''")
-        ),
+        install_instruction,
     })
 }
 

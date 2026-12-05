@@ -48,6 +48,16 @@ const RUNTIMES: &[RuntimeDefinition] = &[
         models: &["IFRNet_Vimeo90K"],
     },
     RuntimeDefinition {
+        engine: "anime4k",
+        executable: "Anime4KCPP_CLI",
+        models: &[],
+    },
+    RuntimeDefinition {
+        engine: "waifu2x-converter",
+        executable: "waifu2x-converter-cpp",
+        models: &["models_rgb"],
+    },
+    RuntimeDefinition {
         engine: "waifu2x-ncnn-vulkan",
         executable: "waifu2x-ncnn-vulkan",
         models: &[
@@ -60,6 +70,16 @@ const RUNTIMES: &[RuntimeDefinition] = &[
         engine: "srmd-ncnn-vulkan",
         executable: "srmd-ncnn-vulkan",
         models: &["models-srmd"],
+    },
+    RuntimeDefinition {
+        engine: "srmd-cuda",
+        executable: "sr-cuda",
+        models: &["model"],
+    },
+    RuntimeDefinition {
+        engine: "waifu2x-caffe",
+        executable: "waifu2x-caffe",
+        models: &["models"],
     },
     RuntimeDefinition {
         engine: "realsr-ncnn-vulkan",
@@ -162,6 +182,15 @@ pub(crate) fn runtime_records_from_root(runtime_root: &Path) -> Vec<RuntimeRecor
             if !executable.is_file() || !is_executable(&executable) {
                 missing.push(executable.clone());
             }
+            #[cfg(target_os = "linux")]
+            if let Some(library) = match definition.engine {
+                "anime4k" => Some("libAnime4KCPPCore.so"),
+                "waifu2x-converter" => Some("libw2xc.so"),
+                _ => None,
+            } {
+                let library = directory.join(library);
+                if !library.is_file() { missing.push(library); }
+            }
             for model in definition.models {
                 let model_path = directory.join(model);
                 // CAIN/DAIN detection passes -m to these sentinel directories,
@@ -205,7 +234,7 @@ mod tests {
     #[test]
     fn missing_application_reports_all_public_runtimes() {
         let records = runtime_records(Path::new("/does/not/exist/image2x"));
-        assert_eq!(records.len(), 9);
+        assert_eq!(records.len(), 13);
         assert!(records.iter().all(|record| !record.available));
     }
 }

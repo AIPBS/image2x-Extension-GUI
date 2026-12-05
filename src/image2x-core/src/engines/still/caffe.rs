@@ -4,9 +4,57 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ipc::cancel::frames::Cancellation;
 use crate::media::animation::engine::{CaffeDevice, CaffeSettings};
 use crate::runtime::process::ProcessResult;
+
+const MODELS_2D: [&str; 7] = [
+    "anime_style_art",
+    "anime_style_art_rgb",
+    "cunet",
+    "photo",
+    "upconv_7_anime_style_art_rgb",
+    "upconv_7_photo",
+    "upresnet10",
+];
+const MODELS_3D: [&str; 2] = ["upconv_7_photo", "photo"];
+const PROCESSES: [&str; 3] = ["cpu", "gpu", "cudnn"];
+
+/// The still-image Caffe model and processor widgets.
+#[derive(Debug, Deserialize)]
+pub struct StillSelection {
+    pub style_index: i32,
+    pub model_2d_index: i32,
+    pub model_3d_index: i32,
+    pub process_index: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Selected {
+    pub model: String,
+    pub process: String,
+}
+
+/// A style selection owns its model list; an out-of-range widget index is
+/// rejected instead of falling back to another model.
+pub fn still_selection(request: &StillSelection) -> Result<Selected, String> {
+    let (models, index): (&[&str], i32) = if request.style_index == 0 {
+        (&MODELS_2D, request.model_2d_index)
+    } else {
+        (&MODELS_3D, request.model_3d_index)
+    };
+    let index = usize::try_from(index).map_err(|_| "invalid Caffe model")?;
+    let process = usize::try_from(request.process_index).map_err(|_| "invalid Caffe process")?;
+    Ok(Selected {
+        model: models.get(index).ok_or("invalid Caffe model")?.to_string(),
+        process: PROCESSES
+            .get(process)
+            .ok_or("invalid Caffe process")?
+            .to_string(),
+    })
+}
 
 fn text(path: &Path) -> Result<String, String> {
     path.to_str()
@@ -220,4 +268,37 @@ pub(crate) fn run(request: RunRequest<'_>) -> Result<ProcessResult, String> {
             None => Err("Caffe has no frames".into()),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{still_selection, StillSelection};
+
+    fn selection(style: i32, model: i32, process: i32) -> StillSelection {
+        StillSelection {
+            style_index: style,
+            model_2d_index: model,
+            model_3d_index: model,
+            process_index: process,
+        }
+    }
+
+    #[test]
+    fn the_style_selects_its_own_model_list() {
+        let two = still_selection(&selection(0, 4, 1)).expect("2D model");
+        assert_eq!(two.model, "upconv_7_anime_style_art_rgb");
+        assert_eq!(two.process, "gpu");
+        let three = still_selection(&selection(1, 1, 2)).expect("3D model");
+        assert_eq!(three.model, "photo");
+        assert_eq!(three.process, "cudnn");
+    }
+
+    #[test]
+    fn out_of_range_widget_indexes_are_rejected() {
+        // The 3D list has two entries, the 2D list seven, and three processors.
+        assert!(still_selection(&selection(1, 2, 0)).is_err());
+        assert!(still_selection(&selection(0, 7, 0)).is_err());
+        assert!(still_selection(&selection(0, 0, 3)).is_err());
+        assert!(still_selection(&selection(0, -1, 0)).is_err());
+    }
 }

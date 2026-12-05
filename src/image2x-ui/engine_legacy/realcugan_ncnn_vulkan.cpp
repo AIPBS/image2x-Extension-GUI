@@ -43,6 +43,7 @@
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
 #include "cancellable_request.h"
+#include "device_control_request.h"
 #include "ui_mainwindow.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
@@ -91,11 +92,6 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
-    QJsonValue sourceAlpha(QJsonValue::Null);
-    if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
-        const QImage image(SourceFile_fullPath_Original);
-        if (!image.isNull()) sourceAlpha = image.hasAlphaChannel();
-    }
     const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "real_image"}, {"id", requestId}, {"engine", "realcugan-ncnn-vulkan"},
@@ -113,8 +109,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel},
-        {"source_has_alpha", sourceAlpha}
+        {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
@@ -213,23 +208,23 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     const int engineIndex = ui->comboBox_Engine_GIF->currentIndex();
     QJsonObject settings = GifEngineSettings::read(ui, engineIndex,
         EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex));
-    const QString engine = settings.value("engine").toString();
-    const bool realcugan = engineIndex == 8;
-    const int denoise = realcugan ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
-                                  : ui->spinBox_DenoiseLevel_gif->value();
-    const QStringList variants{QStringLiteral("models-se"), QStringLiteral("models-pro"),
-                               QStringLiteral("models-nose")};
     const int variant = ui->comboBox_ModelVariant_RealCUGAN->currentIndex();
-    if (engine.isEmpty() || settings.value("model").toString().isEmpty()
-        || (realcugan && (variant < 0 || variant >= variants.size())))
+    const QJsonObject gifPlan = MediaPlanning::gifPlan(backendClient, {
+        {"engine", settings.value("engine")}, {"model", settings.value("model")},
+        {"variant", variant}, {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
+        {"realcugan_denoise", ui->comboBox_Denoise_RealCUGAN->currentIndex()},
+        {"gpu_on_demand", settings.value("gpu_on_demand").toBool()},
+        {"aspect_mode", static_cast<int>(CustRes_AspectRatioMode)}});
+    if (gifPlan.isEmpty())
     {
         emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
         emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
         emit Send_progressbar_Add();
         return 0;
     }
+    const QString engine = gifPlan.value("engine").toString();
     QStringList options;
-    if (realcugan) {
+    if (gifPlan.value("realcugan").toBool()) {
         QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
@@ -252,37 +247,32 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         const QJsonArray composed = plan.value("options").toArray();
         for (const QJsonValue &option : composed) options.append(option.toString());
     }
-    if (engineIndex == 1 && settings.value("gpu_on_demand").toBool()) {
+    if (gifPlan.value("converter_devices_required").toBool()) {
         QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
-            for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter) {
-                if (device.value("isEnabled") != "true") continue;
-                bool validId = false, validTile = false;
-                const uint id = device.value("ID").toUInt(&validId);
-                const uint tile = device.value("TileSize").toUInt(&validTile);
-                if (!validId || !validTile) {
-                    emit Send_TextBrowser_NewMessage(tr("Invalid Converter processor settings."));
-                    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                    emit Send_progressbar_Add();
-                    return 0;
-                }
-                devices.append(QJsonObject{{"id", QString::number(id)}, {"tile", double(tile)}});
-            }
+            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
         }
-        if (devices.isEmpty()) {
-            emit Send_TextBrowser_NewMessage(tr("No Converter processor is enabled."));
+        const QJsonObject control = DeviceControl::converter(backendClient, devices);
+        if (control.isEmpty() || control.value("notice").toString() != QStringLiteral("none")) {
+            emit Send_TextBrowser_NewMessage(
+                control.value("notice").toString() == QStringLiteral("no_device")
+                ? tr("No Converter processor is enabled.")
+                : tr("Invalid Converter processor settings."));
             emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
             emit Send_progressbar_Add();
             return 0;
         }
-        settings.insert("devices", devices);
+        QJsonArray rows;
+        for (const QJsonValue &value : control.value("devices").toArray()) {
+            const QJsonObject device = value.toObject();
+            rows.append(QJsonObject{{"id", device.value("id")},
+                {"tile", device.value("tile").toString().toInt()}});
+        }
+        settings.insert("devices", rows);
         settings.insert("gpu_on_demand", false);
     }
-    const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
-    const QString aspect = CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("exact")
-        : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit")
-        : QStringLiteral("expand");
+    const bool gpuOnDemand = gifPlan.value("gpu_on_demand").toBool();
     QString retryDiagnostic;
     const QJsonObject retry = MediaPlanning::retryCount(backendClient,
         ui->spinBox_retry->value(), ForceRetryCount, &retryDiagnostic);
@@ -302,10 +292,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         {QStringLiteral("requested_scale"), requestedScale},
         {QStringLiteral("custom_width"), custom ? QJsonValue(customResolution.record.value("width").toInt()) : QJsonValue(QJsonValue::Null)},
         {QStringLiteral("custom_height"), custom ? QJsonValue(customResolution.record.value("height").toInt()) : QJsonValue(QJsonValue::Null)},
-        {QStringLiteral("aspect"), aspect},
+        {QStringLiteral("aspect"), gifPlan.value("aspect")},
         {QStringLiteral("always_use_2x"), ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
-        {QStringLiteral("denoise"), denoise},
-        {QStringLiteral("model"), settings.value("model")},
+        {QStringLiteral("denoise"), gifPlan.value("denoise")},
+        {QStringLiteral("model"), gifPlan.value("model")},
         {QStringLiteral("options"), QJsonArray::fromStringList(options)},
         {QStringLiteral("disable_resize"), ui->checkBox_DisableResize_gif->isChecked()},
         {QStringLiteral("optimize"), ui->checkBox_OptGIF->isChecked()},
@@ -321,7 +311,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         {QStringLiteral("keep_parent"), ui->checkBox_KeepParentFolder->isChecked()},
         {QStringLiteral("overwrite"), ui->checkBox_OutPath_Overwrite->isChecked()},
     };
-    if (!realcugan) request.insert(QStringLiteral("engine_settings"), settings);
+    if (gifPlan.value("include_engine_settings").toBool())
+        request.insert(QStringLiteral("engine_settings"), settings);
     bool cancelled = false, cancellationAccepted = false;
     QMap<qint64, QPair<QString, QString>> allocations;
     const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
@@ -353,7 +344,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
                     QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
                     devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
                 } else if (engine == "anime4k") {
-                    devices = GpuSelection::anime4kDevices(ui->lineEdit_GPUs_Anime4k->text());
+                    devices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
                 } else if (engine == "srmd-ncnn-vulkan") {
                     QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
                     devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
@@ -487,31 +478,15 @@ void MainWindow::on_checkBox_MultiGPU_RealCUGAN_stateChanged(int)
 
 void MainWindow::on_checkBox_MultiGPU_RealCUGAN_clicked()
 {
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
+    QJsonArray devices;
     {
-        if(GPUIDs_List_MultiGPU_RealCUGAN.size()==0)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Notification"));
-            MSG->setText(tr("Please detect available GPU ID before enable Multi-GPU."));
-            MSG->setIcon(QMessageBox::Information);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_OutPath_isEnabled->setChecked(0);
-            return;
-        }
-        if(GPUIDs_List_MultiGPU_RealCUGAN.size()<2)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Insufficient number of available GPUs."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_OutPath_isEnabled->setChecked(0);
-            return;
-        }
+        QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
     }
+    const QJsonObject control = DeviceControl::multiGpu(backendClient,
+        ui->checkBox_OutPath_isEnabled->isChecked(), devices);
+    DeviceControl::applyToggle(control, ui->checkBox_OutPath_isEnabled);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_comboBox_GPUIDs_MultiGPU_RealCUGAN_currentIndexChanged(int)
@@ -527,38 +502,18 @@ void MainWindow::on_comboBox_GPUIDs_MultiGPU_RealCUGAN_currentIndexChanged(int)
 
 void MainWindow::on_checkBox_isEnable_CurrentGPU_MultiGPU_RealCUGAN_clicked()
 {
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_RealCUGAN.at(ui->comboBox_GPUID_RealCUGAN->currentIndex());
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
+    const int index = ui->comboBox_GPUID_RealCUGAN->currentIndex();
+    QJsonArray devices;
     {
-        GPUInfo["isEnabled"] = "true";
+        QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
     }
-    else
-    {
-        GPUInfo["isEnabled"] = "false";
-    }
-    GPUIDs_List_MultiGPU_RealCUGAN.replace(ui->comboBox_GPUID_RealCUGAN->currentIndex(),GPUInfo);
-    int enabledGPUs = 0;
-    for (int i=0; i<GPUIDs_List_MultiGPU_RealCUGAN.size(); i++)
-    {
-        QMap<QString,QString> GPUInfo_tmp = GPUIDs_List_MultiGPU_RealCUGAN.at(i);
-        if(GPUInfo_tmp["isEnabled"] == "true")
-        {
-            enabledGPUs++;
-        }
-    }
-    if(enabledGPUs<2)
-    {
-        QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_RealCUGAN.at(ui->comboBox_GPUID_RealCUGAN->currentIndex());
-        GPUInfo["isEnabled"] = "true";
-        GPUIDs_List_MultiGPU_RealCUGAN.replace(ui->comboBox_GPUID_RealCUGAN->currentIndex(),GPUInfo);
-        ui->checkBox_OutPath_isEnabled->setChecked(1);
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("At least 2 GPUs need to be enabled !!"));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
+    const QJsonObject control = DeviceControl::enable(backendClient, devices, index,
+        ui->checkBox_OutPath_isEnabled->isChecked());
+    if (control.isEmpty()) return;
+    GPUIDs_List_MultiGPU_RealCUGAN = DeviceControl::rows(control);
+    DeviceControl::applyDevice(control, index, ui->checkBox_OutPath_isEnabled);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_spinBox_TileSize_CurrentGPU_MultiGPU_RealCUGAN_valueChanged(int)

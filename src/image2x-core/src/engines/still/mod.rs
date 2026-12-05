@@ -10,6 +10,7 @@
 pub(crate) mod anime4k;
 pub(crate) mod caffe;
 pub(crate) mod converter;
+pub(crate) mod devices;
 pub(crate) mod gpu;
 pub(crate) mod image;
 pub(crate) mod real;

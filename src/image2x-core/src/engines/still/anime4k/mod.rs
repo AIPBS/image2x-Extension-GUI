@@ -5,7 +5,8 @@
 // by the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-//! Anime4K still-image invocation and job.
+//! Anime4K still-image invocation, job and device list text.
 
+pub(crate) mod devices;
 pub(crate) mod image;
 pub(crate) mod job;

@@ -20,6 +20,7 @@
 
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
+#include "device_control_request.h"
 #include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
@@ -164,10 +165,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
         return 0;
     }
-    if (OutPutPath_Final.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
     //================== 检查是否丢失了透明通道 =====================
     //============================= 删除原文件 & 更新table status ============================
     FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
@@ -243,41 +240,16 @@ int MainWindow::Waifu2x_DetectGPU_finished()
 
 void MainWindow::on_checkBox_MultiGPU_Waifu2xNCNNVulkan_clicked()
 {
-    if(ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked())
+    QJsonArray devices;
     {
-        if(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.size()==0)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Notification"));
-            MSG->setText(tr("Please detect available GPU ID before enable Multi-GPU."));
-            MSG->setIcon(QMessageBox::Information);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->setChecked(0);
-            return;
-        }
-        if(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.size()<2)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Insufficient number of available GPUs."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->setChecked(0);
-            return;
-        }
-        if(ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()!=0)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Warning"));
-            MSG->setText(tr("Old versions of Waifu2x-NCNN-Vulkan doesn't support Multi-GPUs when processing Video and GIF."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            return;
-        }
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
     }
+    const QJsonObject control = DeviceControl::multiGpu(backendClient,
+        ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked(), devices,
+        QJsonValue(ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()));
+    DeviceControl::applyToggle(control, ui->checkBox_MultiGPU_Waifu2xNCNNVulkan);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::AddGPU_MultiGPU_Waifu2xNCNNVulkan(QString GPUID)
@@ -311,38 +283,18 @@ void MainWindow::on_spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan_value
 
 void MainWindow::on_checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan_clicked()
 {
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.at(ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex());
-    if(ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan->isChecked())
+    const int index = ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex();
+    QJsonArray devices;
     {
-        GPUInfo["isEnabled"] = "true";
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
     }
-    else
-    {
-        GPUInfo["isEnabled"] = "false";
-    }
-    GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.replace(ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex(),GPUInfo);
-    int enabledGPUs = 0;
-    for (int i=0; i<GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.size(); i++)
-    {
-        QMap<QString,QString> GPUInfo_tmp = GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.at(i);
-        if(GPUInfo_tmp["isEnabled"] == "true")
-        {
-            enabledGPUs++;
-        }
-    }
-    if(enabledGPUs<2)
-    {
-        QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.at(ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex());
-        GPUInfo["isEnabled"] = "true";
-        GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.replace(ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->currentIndex(),GPUInfo);
-        ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan->setChecked(1);
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("At least 2 GPUs need to be enabled !!"));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
+    const QJsonObject control = DeviceControl::enable(backendClient, devices, index,
+        ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan->isChecked());
+    if (control.isEmpty()) return;
+    GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan = DeviceControl::rows(control);
+    DeviceControl::applyDevice(control, index, ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xNCNNVulkan);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_checkBox_MultiGPU_Waifu2xNCNNVulkan_stateChanged(int)

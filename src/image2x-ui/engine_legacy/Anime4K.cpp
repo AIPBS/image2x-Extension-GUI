@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QUuid>
 #include "ui_mainwindow.h"
+#include "device_control_request.h"
 #include "gpu_selection_request.h"
 /*
 处理图片
@@ -74,7 +75,7 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"post_processing_filters", QJsonValue(QJsonValue::Null)},
         {"gpu", QJsonValue(QJsonValue::Null)}};
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonArray animeDevices = GpuSelection::anime4kDevices(ui->lineEdit_GPUs_Anime4k->text());
+    const QJsonArray animeDevices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -182,38 +183,30 @@ void MainWindow::ListGPUs_Anime4k()
 
 void MainWindow::on_lineEdit_GPUs_Anime4k_editingFinished()
 {
-    QString Format_str="0123456789:,";
-    QString GPUs_str = ui->lineEdit_GPUs_Anime4k->text().trimmed().replace("：",":").replace("，",",").remove(" ").remove("　");
-    for (int i=0; i<GPUs_str.length(); i++)
-    {
-        if(Format_str.contains(GPUs_str.at(i))==false)
-        {
-            GPUs_str.remove(GPUs_str.at(i));
-        }
-    }
-    ui->lineEdit_GPUs_Anime4k->setText(GPUs_str);
+    const QJsonObject parsed = Anime4kDevices::parse(backendClient, ui->lineEdit_GPUs_Anime4k->text());
+    if (!parsed.isEmpty())
+        ui->lineEdit_GPUs_Anime4k->setText(parsed.value("normalized").toString());
 }
 
 void MainWindow::on_pushButton_VerifyGPUsConfig_Anime4k_clicked()
 {
-    on_lineEdit_GPUs_Anime4k_editingFinished();
-    QStringList GPU_List = ui->lineEdit_GPUs_Anime4k->text().trimmed().remove(" ").remove("　").split(":");
-    GPU_List.removeDuplicates();
-    GPU_List.removeAll("");
-    //======
+    const QJsonObject parsed = Anime4kDevices::parse(backendClient, ui->lineEdit_GPUs_Anime4k->text());
+    if (parsed.isEmpty()) return;
+    ui->lineEdit_GPUs_Anime4k->setText(parsed.value("normalized").toString());
     QString VerRes = "";
-    //======
-    for (int i=0; i<GPU_List.size(); i++)
+    const QJsonArray entries = parsed.value("entries").toArray();
+    for (int i = 0; i < entries.size(); ++i)
     {
-        QStringList PID_DID = GPU_List.at(i).split(",");
-        PID_DID.removeAll("");
-        if(PID_DID.size()==2)
+        const QJsonObject entry = entries.at(i).toObject();
+        if (entry.value("valid").toBool())
         {
-            VerRes.append("GPU ["+QString::number(i,10)+tr("]: Platform ID:[")+PID_DID.at(0).trimmed()+"]"+tr(" Device ID:[")+PID_DID.at(1).trimmed()+"]\n\n");
+            VerRes.append("GPU [" + QString::number(i, 10) + tr("]: Platform ID:[")
+                + entry.value("platform").toString() + "]" + tr(" Device ID:[")
+                + entry.value("device").toString() + "]\n\n");
         }
         else
         {
-            VerRes.append("Error:["+GPU_List.at(i)+"]\n\n");
+            VerRes.append("Error:[" + entry.value("text").toString() + "]\n\n");
         }
     }
     //=====

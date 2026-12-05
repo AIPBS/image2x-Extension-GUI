@@ -7,6 +7,8 @@
   binaries and build targets. Linux is the only supported platform.
 
 ### Changed
+- Move multi-GPU device rules, Anime4K device parsing, GIF engine choice and
+  still-image alpha probes into the Rust backend.
 - Move GPU cursor selection, Real-CUGAN frame-engine options, video output
   flags, media retry totals and animated PNG geometry into the Rust backend.
 - Split the Rust core into a nested module tree for IPC, runtime, engines,

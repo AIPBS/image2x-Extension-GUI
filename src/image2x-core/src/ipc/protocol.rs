@@ -745,6 +745,25 @@ pub enum Request {
         #[serde(flatten)]
         job: crate::engines::still::anime4k::job::Job,
     },
+    Anime4kDevices {
+        id: String,
+        text: String,
+    },
+    DeviceControl {
+        id: String,
+        #[serde(flatten)]
+        request: crate::engines::still::devices::Request,
+    },
+    GifPlan {
+        id: String,
+        #[serde(flatten)]
+        request: crate::media::gif::plan::Request,
+    },
+    CaffeSelection {
+        id: String,
+        #[serde(flatten)]
+        selection: crate::engines::still::caffe::StillSelection,
+    },
     PlanSrmdImage {
         id: String,
         #[serde(flatten)]

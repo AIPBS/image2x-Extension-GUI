@@ -62,6 +62,26 @@ inline QJsonObject realcuganOptions(const BackendClient *client, QJsonObject val
     return data;
 }
 
+// Engine, denoise source and resize mode for one GIF or APNG job.
+inline QJsonObject gifPlan(const BackendClient *client, QJsonObject values)
+{
+    const QJsonObject data = run(client, QStringLiteral("gif_plan"),
+        QStringLiteral("gif_plan"), values);
+    if (!data.value("engine").isString() || !data.value("aspect").isString()
+        || !data.value("denoise").isDouble())
+        return {};
+    return data;
+}
+
+// The Caffe style owns its model list; the core rejects an invalid selection.
+inline QJsonObject caffeSelection(const BackendClient *client, QJsonObject values)
+{
+    const QJsonObject data = run(client, QStringLiteral("caffe_selection"),
+        QStringLiteral("caffe_selection"), values);
+    if (!data.value("model").isString() || !data.value("process").isString()) return {};
+    return data;
+}
+
 inline QJsonObject apngGeometry(const BackendClient *client, qint64 sourceWidth,
                                 qint64 sourceHeight, double requestedScale,
                                 const QJsonValue &customWidth, const QJsonValue &customHeight,

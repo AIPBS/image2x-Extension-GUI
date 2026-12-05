@@ -295,6 +295,10 @@ pub fn handle_line_with_disconnect(
                 capabilities.push(serde_json::json!("runtime_preflight"));
                 capabilities.push(serde_json::json!("runtime_guidance"));
                 capabilities.push(serde_json::json!("image_force_retry"));
+                capabilities.push(serde_json::json!("device_control"));
+                capabilities.push(serde_json::json!("anime4k_devices"));
+                capabilities.push(serde_json::json!("gif_plan"));
+                capabilities.push(serde_json::json!("caffe_selection"));
             }
             hello
         }),
@@ -911,6 +915,27 @@ pub fn handle_line_with_disconnect(
         Request::Anime4kStill { id, job } => {
             match engines::still::anime4k::job::run(&id, job, application_directory) {
                 Ok(data) => Response::ok(id, "anime4k_still_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::Anime4kDevices { id, text } => Response::ok(
+            id,
+            "anime4k_devices",
+            serde_json::to_value(engines::still::anime4k::devices::parse(&text))?,
+        ),
+        Request::DeviceControl { id, request } => {
+            match engines::still::devices::control_request(request) {
+                Ok(data) => Response::ok(id, "device_control", serde_json::to_value(data)?),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::GifPlan { id, request } => match gif::plan::plan(&request) {
+            Ok(data) => Response::ok(id, "gif_plan", serde_json::to_value(data)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::CaffeSelection { id, selection } => {
+            match engines::still::caffe::still_selection(&selection) {
+                Ok(data) => Response::ok(id, "caffe_selection", serde_json::to_value(data)?),
                 Err(message) => Response::error(id, message),
             }
         }

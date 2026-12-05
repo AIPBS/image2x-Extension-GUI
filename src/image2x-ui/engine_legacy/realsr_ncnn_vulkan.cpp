@@ -19,6 +19,7 @@
 
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
+#include "device_control_request.h"
 #include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 #include "processing_names.h"
@@ -63,11 +64,6 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
-    QJsonValue sourceAlpha(QJsonValue::Null);
-    if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
-        const QImage image(SourceFile_fullPath_Original);
-        if (!image.isNull()) sourceAlpha = image.hasAlphaChannel();
-    }
     const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "real_image"}, {"id", requestId}, {"engine", "realsr-ncnn-vulkan"},
@@ -84,8 +80,7 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel},
-        {"source_has_alpha", sourceAlpha}
+        {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
     QString gpuSelectionError;
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
@@ -256,31 +251,15 @@ void MainWindow::on_checkBox_MultiGPU_RealsrNcnnVulkan_stateChanged(int)
 
 void MainWindow::on_checkBox_MultiGPU_RealsrNcnnVulkan_clicked()
 {
-    if(ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked())
+    QJsonArray devices;
     {
-        if(GPUIDs_List_MultiGPU_RealsrNcnnVulkan.size()==0)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Notification"));
-            MSG->setText(tr("Please detect available GPU ID before enable Multi-GPU."));
-            MSG->setIcon(QMessageBox::Information);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_RealsrNcnnVulkan->setChecked(0);
-            return;
-        }
-        if(GPUIDs_List_MultiGPU_RealsrNcnnVulkan.size()<2)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Insufficient number of available GPUs."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_RealsrNcnnVulkan->setChecked(0);
-            return;
-        }
+        QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
     }
+    const QJsonObject control = DeviceControl::multiGpu(backendClient,
+        ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked(), devices);
+    DeviceControl::applyToggle(control, ui->checkBox_MultiGPU_RealsrNcnnVulkan);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan_currentIndexChanged(int)
@@ -296,38 +275,18 @@ void MainWindow::on_comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan_currentIndexChange
 
 void MainWindow::on_checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan_clicked()
 {
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_RealsrNcnnVulkan.at(ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex());
-    if(ui->checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan->isChecked())
+    const int index = ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex();
+    QJsonArray devices;
     {
-        GPUInfo["isEnabled"] = "true";
+        QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
     }
-    else
-    {
-        GPUInfo["isEnabled"] = "false";
-    }
-    GPUIDs_List_MultiGPU_RealsrNcnnVulkan.replace(ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex(),GPUInfo);
-    int enabledGPUs = 0;
-    for (int i=0; i<GPUIDs_List_MultiGPU_RealsrNcnnVulkan.size(); i++)
-    {
-        QMap<QString,QString> GPUInfo_tmp = GPUIDs_List_MultiGPU_RealsrNcnnVulkan.at(i);
-        if(GPUInfo_tmp["isEnabled"] == "true")
-        {
-            enabledGPUs++;
-        }
-    }
-    if(enabledGPUs<2)
-    {
-        QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_RealsrNcnnVulkan.at(ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex());
-        GPUInfo["isEnabled"] = "true";
-        GPUIDs_List_MultiGPU_RealsrNcnnVulkan.replace(ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->currentIndex(),GPUInfo);
-        ui->checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan->setChecked(1);
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("At least 2 GPUs need to be enabled !!"));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
+    const QJsonObject control = DeviceControl::enable(backendClient, devices, index,
+        ui->checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan->isChecked());
+    if (control.isEmpty()) return;
+    GPUIDs_List_MultiGPU_RealsrNcnnVulkan = DeviceControl::rows(control);
+    DeviceControl::applyDevice(control, index, ui->checkBox_isEnable_CurrentGPU_MultiGPU_RealsrNcnnVulkan);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_spinBox_TileSize_CurrentGPU_MultiGPU_RealsrNcnnVulkan_valueChanged(int)

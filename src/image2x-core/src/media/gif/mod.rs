@@ -10,5 +10,6 @@
 pub(crate) mod engine;
 pub(crate) mod job;
 pub(crate) mod media;
+pub(crate) mod plan;
 pub(crate) mod policy;
 pub(crate) mod progress;

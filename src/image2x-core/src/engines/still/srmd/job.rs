@@ -41,6 +41,7 @@ pub struct Job {
     quality: u32,
     auto_alpha: bool,
     check_alpha: bool,
+    #[serde(default)]
     source_has_alpha: Option<bool>,
 }
 

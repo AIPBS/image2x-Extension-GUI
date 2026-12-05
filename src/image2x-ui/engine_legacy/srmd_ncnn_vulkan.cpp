@@ -20,7 +20,9 @@
 #include "mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
 #include "caffe_settings.h"
+#include "device_control_request.h"
 #include "gpu_selection_request.h"
+#include "media_planning_request.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
 #include <QJsonObject>
@@ -66,18 +68,17 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         Image_ProcessingFailed(rowNum, tr("Invalid Caffe GPU settings."));
         return 0;
     }
-    const QStringList caffe2d{"anime_style_art", "anime_style_art_rgb", "cunet", "photo",
-        "upconv_7_anime_style_art_rgb", "upconv_7_photo", "upresnet10"};
-    const QStringList caffe3d{"upconv_7_photo", "photo"};
-    const QStringList &caffeModels = ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0 ? caffe2d : caffe3d;
-    const int caffeModelIndex = ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0
-        ? ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex() : ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex();
-    const QStringList caffeModes{"cpu", "gpu", "cudnn"};
-    const int caffeModeIndex = ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex();
-    if (caffe && (caffeModelIndex < 0 || caffeModelIndex >= caffeModels.size()
-        || caffeModeIndex < 0 || caffeModeIndex >= caffeModes.size())) {
-        Image_ProcessingFailed(rowNum, tr("Invalid Caffe model or processor."));
-        return 0;
+    QJsonObject caffeChoice;
+    if (caffe) {
+        caffeChoice = MediaPlanning::caffeSelection(backendClient, {
+            {"style_index", ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex()},
+            {"model_2d_index", ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()},
+            {"model_3d_index", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex()},
+            {"process_index", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()}});
+        if (caffeChoice.isEmpty()) {
+            Image_ProcessingFailed(rowNum, tr("Invalid Caffe model or processor."));
+            return 0;
+        }
     }
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
@@ -85,17 +86,12 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     const bool multiGpu = !cuda && !caffe && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
     const QString gpu = ui->comboBox_GPUID_srmd->currentText();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
-    QJsonValue sourceAlpha(QJsonValue::Null);
-    if ((format == "jpg" || format == "tga") && ui->checkBox_AutoDetectAlphaChannel->isChecked()) {
-        const QImage image(SourceFile_fullPath_Original);
-        if (!image.isNull()) sourceAlpha = image.hasAlphaChannel();
-    }
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "srmd_image"}, {"id", requestId},
         {"engine", engine},
-        {"caffe_model", caffe ? caffeModels.value(caffeModelIndex) : QString()},
-        {"caffe_process", caffe ? caffeModes.value(caffeModeIndex) : QString()},
+        {"caffe_model", caffeChoice.value("model")},
+        {"caffe_process", caffeChoice.value("process")},
         {"caffe_gpu", ui->spinBox_GPUID_Waifu2xCaffe->value()},
         {"caffe_batch", ui->spinBox_BatchSize_Waifu2xCaffe->value()},
         {"caffe_crop", ui->spinBox_SplitSize_Waifu2xCaffe->value()},
@@ -113,8 +109,7 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"force_retry_count", ForceRetryCount},
         {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel},
-        {"source_has_alpha", sourceAlpha}
+        {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
@@ -265,67 +260,31 @@ void MainWindow::on_checkBox_MultiGPU_SrmdNCNNVulkan_stateChanged(int)
 
 void MainWindow::on_checkBox_MultiGPU_SrmdNCNNVulkan_clicked()
 {
-    if(ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked())
+    QJsonArray devices;
     {
-        if(GPUIDs_List_MultiGPU_SrmdNcnnVulkan.size()==0)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Notification"));
-            MSG->setText(tr("Please detect available GPU ID before enable Multi-GPU."));
-            MSG->setIcon(QMessageBox::Information);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_SrmdNCNNVulkan->setChecked(0);
-            return;
-        }
-        if(GPUIDs_List_MultiGPU_SrmdNcnnVulkan.size()<2)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Insufficient number of available GPUs."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_SrmdNCNNVulkan->setChecked(0);
-            return;
-        }
+        QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
     }
+    const QJsonObject control = DeviceControl::multiGpu(backendClient,
+        ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked(), devices);
+    DeviceControl::applyToggle(control, ui->checkBox_MultiGPU_SrmdNCNNVulkan);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan_clicked()
 {
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_SrmdNcnnVulkan.at(ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex());
-    if(ui->checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan->isChecked())
+    const int index = ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex();
+    QJsonArray devices;
     {
-        GPUInfo["isEnabled"] = "true";
+        QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
     }
-    else
-    {
-        GPUInfo["isEnabled"] = "false";
-    }
-    GPUIDs_List_MultiGPU_SrmdNcnnVulkan.replace(ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex(),GPUInfo);
-    int enabledGPUs = 0;
-    for (int i=0; i<GPUIDs_List_MultiGPU_SrmdNcnnVulkan.size(); i++)
-    {
-        QMap<QString,QString> GPUInfo_tmp = GPUIDs_List_MultiGPU_SrmdNcnnVulkan.at(i);
-        if(GPUInfo_tmp["isEnabled"] == "true")
-        {
-            enabledGPUs++;
-        }
-    }
-    if(enabledGPUs<2)
-    {
-        QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_SrmdNcnnVulkan.at(ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex());
-        GPUInfo["isEnabled"] = "true";
-        GPUIDs_List_MultiGPU_SrmdNcnnVulkan.replace(ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->currentIndex(),GPUInfo);
-        ui->checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan->setChecked(1);
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("At least 2 GPUs need to be enabled !!"));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
+    const QJsonObject control = DeviceControl::enable(backendClient, devices, index,
+        ui->checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan->isChecked());
+    if (control.isEmpty()) return;
+    GPUIDs_List_MultiGPU_SrmdNcnnVulkan = DeviceControl::rows(control);
+    DeviceControl::applyDevice(control, index, ui->checkBox_isEnable_CurrentGPU_MultiGPU_SrmdNCNNVulkan);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan_currentIndexChanged(int)

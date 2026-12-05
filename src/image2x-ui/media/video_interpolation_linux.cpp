@@ -1,6 +1,5 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "cancellable_request.h"
 #include <QFileInfo>
 #include <QJsonArray>
@@ -202,4 +201,3 @@ int MainWindow::Video_Interpolation(int row)
     emit Send_progressbar_Add();
     return 0;
 }
-#endif

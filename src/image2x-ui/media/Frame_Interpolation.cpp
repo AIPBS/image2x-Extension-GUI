@@ -19,14 +19,12 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "processing_names.h"
-#ifdef PLATFORM_LINUX
 #include "../ipc/frame_request.h"
 #include "../ipc/gpu_detection_request.h"
 #include <chrono>
 #include <future>
 #include <QUuid>
 #include <QThread>
-#endif
 /*
 对视频进行仅插帧(分段)
 */
@@ -134,10 +132,6 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     //================================== 开始分段处理视频 =================================================
     int StartTime = 0;//起始时间(秒)
     int VideoDuration = video_get_duration(video_mp4_fullpath);
-#ifndef PLATFORM_LINUX
-    bool isSplitComplete = false;
-    bool isScaleComplete = false;
-#endif
     /*
     ============================================
                   开始之前先读取进度
@@ -145,27 +139,10 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
     */
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
-#ifndef PLATFORM_LINUX
-    int LastVideoClipNo = -1;
-#endif
-#ifdef PLATFORM_LINUX
     QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
     if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
     StartTime = segmentState.value("start_time").toInt();
     OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
-#else
-    if(QFile::exists(VideoConfiguration_fullPath))
-    {
-        QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
-        configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
-        //=================== 加载进度 =========================
-        StartTime = configIniRead->value("/Progress/StartTime").toInt();
-        isSplitComplete = configIniRead->value("/Progress/isSplitComplete").toBool();
-        isScaleComplete = configIniRead->value("/Progress/isScaleComplete").toBool();
-        OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
-        LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
-    }
-#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -195,7 +172,6 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
                     正式开始处理
     ============================================
     */
-#ifdef PLATFORM_LINUX
     const QString workflowId = QStringLiteral("video-workflow-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QString workflowOutput = jobNames.value("vfi_output").toString();
@@ -290,146 +266,12 @@ int MainWindow::FrameInterpolation_Video_BySegment(int rowNum)
             return 0;
         }
     }
-#else
-    int SegmentDuration_tmp=0;
-#ifndef PLATFORM_LINUX
-    int TimeLeft_tmp=0;
-#endif
-#ifdef PLATFORM_LINUX
-    while(true)
-#else
-    while(VideoDuration>StartTime)
-#endif
-    {
-        /*==========================
-                计算视频片段时间
-        ==========================*/
-#ifdef PLATFORM_LINUX
-        segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
-        if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
-        if (segmentState.value("stage").toString() == "finished") break;
-        StartTime = segmentState.value("start_time").toInt();
-        SegmentDuration_tmp = segmentState.value("duration").toInt();
-        isSplitComplete = segmentState.value("split_complete").toBool();
-        isScaleComplete = segmentState.value("scale_complete").toBool();
-        LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
-        read_OLD_SegmentDuration = false;
-#else
-        TimeLeft_tmp = VideoDuration-StartTime;
-        if((TimeLeft_tmp)>=SegmentDuration)
-        {
-            SegmentDuration_tmp = SegmentDuration;
-        }
-        else
-        {
-            SegmentDuration_tmp = TimeLeft_tmp;
-        }
-        if(read_OLD_SegmentDuration)
-        {
-            SegmentDuration_tmp = OLD_SegmentDuration;
-            read_OLD_SegmentDuration=false;
-        }
-#endif
-        /*==========================
-                 拆分视频片段
-        ==========================*/
-        if(isSplitComplete==false)
-        {
-            if(file_isDirExist(SplitFramesFolderPath))
-            {
-                file_DelDir(SplitFramesFolderPath);
-                file_mkDir(SplitFramesFolderPath);
-            }
-            else
-            {
-                file_mkDir(SplitFramesFolderPath);
-            }
-            if (!video_video2images_ProcessBySegment(video_mp4_fullpath,SplitFramesFolderPath,StartTime,SegmentDuration_tmp)) {
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                return 0;
-            }
-        }
-        /*==========================
-               处理视频片段的帧
-        ==========================*/
-        if(isScaleComplete==false)
-        {
-            //============================== 扫描获取文件名 ===============================
-            QStringList Frame_fileName_list;
-            if (!file_getFileNames_in_Folder_nofilter(SplitFramesFolderPath, &Frame_fileName_list)) {
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                return 0;
-            }
-            if(isSplitComplete==false)
-            {
-                if(Frame_fileName_list.isEmpty())//检查是否成功拆分为帧
-                {
-                    emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to split video into pictures.]"));
-                    emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                    emit Send_progressbar_Add();
-                    return 0;//如果启用stop位,则直接return
-                }
-            }
-            /*
-            记录进度
-            帧拆分成功
-            */
-            emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,true,true,SegmentDuration_tmp,LastVideoClipNo);
-        }
-        /*==========================
-            组装视频片段(由帧到视频)
-        ==========================*/
-        if(!file_isDirExist(VideoClipsFolderPath))
-        {
-            file_mkDir(VideoClipsFolderPath);
-        }
-        int VideoClipNo = LastVideoClipNo+1;
-        QString video_mp4_scaled_clip_fullpath = VideoClipsFolderPath+"/"+QString::number(VideoClipNo,10)+".mp4";
-        const int assemblyResult = video_images2video(video_mp4_fullpath,video_mp4_scaled_clip_fullpath,SplitFramesFolderPath,"",false,1,1,false);
-        if(assemblyResult < 0 || !QFile::exists(video_mp4_scaled_clip_fullpath))//检查是否成功成功生成视频
-        {
-            if(waifu2x_STOP)
-            {
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
-                return 0;//如果启用stop位,则直接return
-            }
-            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to assemble pictures into videos.]"));
-            emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            return 0;//如果启用stop位,则直接return
-        }
-        /*==========================
-        处理完当前片段,时间后移,记录起始时间
-        ==========================*/
-        if(ui->checkBox_ShowInterPro->isChecked())
-        {
-            ReportCurrentFileAddDuration(SegmentDuration_tmp);
-        }
-#ifdef PLATFORM_LINUX
-        StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
-        if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
-#else
-        StartTime+=SegmentDuration_tmp;
-#endif
-        isSplitComplete = false;
-        isScaleComplete = false;
-        LastVideoClipNo=VideoClipNo;
-#ifndef PLATFORM_LINUX
-        emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
-#endif
-    }
-#endif
     ReportCurrentFileStop();
     //======================================================
     //                    组装(片段到成片)
     //======================================================
     QString video_mp4_scaled_fullpath = "";
     video_mp4_scaled_fullpath = jobNames.value("vfi_output").toString();
-#ifndef PLATFORM_LINUX
-    const bool clipsAssembled = video_AssembleVideoClips(VideoClipsFolderPath,VideoClipsFolderName,video_mp4_scaled_fullpath,AudioPath);
-#endif
     if(!clipsAssembled || QFile::exists(video_mp4_scaled_fullpath)==false)//检查是否成功生成视频
     {
         if(waifu2x_STOP)
@@ -616,14 +458,12 @@ int MainWindow::FrameInterpolation_Video(int rowNum)
 std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString OutputPath)
 {
     CurrentFileProgressScope progressScope(this);
-#ifdef PLATFORM_LINUX
     const int selectedEngineIndex = ui->comboBox_Engine_VFI->currentIndex();
     if (QThread::currentThread() == qApp->thread() || selectedEngineIndex < 0 || selectedEngineIndex > 3)
     {
         emit Send_TextBrowser_NewMessage(tr("Frame processing requires a supported engine and a worker thread."));
         return false;
     }
-#endif
     if(SourcePath.right(1)=="/")
     {
         SourcePath = SourcePath.left(SourcePath.length() - 1);
@@ -633,11 +473,7 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
         OutputPath = OutputPath.left(OutputPath.length() - 1);
     }
     if(file_isDirExist(SourcePath)==false)return false;
-#ifdef PLATFORM_LINUX
     if(selectedEngineIndex==3)
-#else
-    if(ui->comboBox_Engine_VFI->currentIndex()==3)
-#endif
     {
         return IFRNet_FrameInterpolation(SourcePath, OutputPath);
     }
@@ -646,7 +482,6 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
     //=======
     emit Send_TextBrowser_NewMessage(tr("Starting to interpolate frames in:[")+SourcePath+"]");
     //==== 检测是否启用了自动调整线程数量,若启用则强制设定重试次数大于6 ====
-#ifdef PLATFORM_LINUX
     int retryCount = 0;
     QString retryError;
     if (!backendClient || !FrameRequest::retryCount(backendClient, ui->spinBox_retry->value(),
@@ -656,14 +491,6 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
         emit Send_TextBrowser_NewMessage(tr("Unable to plan frame retries: ") + retryError);
         return false;
     }
-#else
-    int retry_add = 0;
-    if(ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()==true && ui->spinBox_retry->value()<6 && ui->checkBox_MultiThread_VFI->isChecked())
-    {
-        retry_add = 6-ui->spinBox_retry->value();
-    }
-#endif
-#ifdef PLATFORM_LINUX
     // Capture values once. Later widget edits must not change an active job's
     // backend route, model, CLI settings, frame multiplier, or retry budget.
     const int selectedFpsMultiple = ui->spinBox_MultipleOfFPS_VFI->value();
@@ -674,23 +501,16 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
         selectedFpsMultiple,
         retryCount,
         ui->checkBox_ShowInterPro->isChecked()};
-#endif
     //==== 检查是否正在使用rife,若使用则检测是否需要启用uhd模式 ====
     bool isUhdInput=false;
-#ifdef PLATFORM_LINUX
     if(frameSettings.engineIndex == 0 && !frameSettings.options.contains(QStringLiteral("-u")))
-#else
-    if(ui->comboBox_Engine_VFI->currentIndex()==0 && ui->checkBox_UHD_VFI->isChecked()==false)
-#endif
     {
         const QStringList &SourceImagesNames = sourceFrames;
         QString ImgName_tmp;
         QMap<QString,int> res_map;
         int original_height;
         int original_width;
-#ifdef PLATFORM_LINUX
         bool inspectedFrame = false;
-#endif
         for(int i=0; i<SourceImagesNames.size(); i++)
         {
             ImgName_tmp = SourceImagesNames.at(i);
@@ -704,72 +524,25 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                 original_width = res_map["width"];
                 if(original_height>0 && original_width>0)//判断是否读取失败
                 {
-#ifdef PLATFORM_LINUX
                     inspectedFrame = true;
-#endif
                     isUhdInput = ((original_height*original_width)>=8294400);
                     break;
                 }
             }
         }
-#ifdef PLATFORM_LINUX
         if (!inspectedFrame) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect frame dimensions for UHD detection: ") + SourcePath);
             return false;
         }
-#endif
     }
     if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================
-#ifdef PLATFORM_LINUX
     int FileNum_MAX = sourceFrames.size() * frameSettings.fpsMultiple;
-#else
-    int FileNum_MAX = sourceFrames.size() * ui->spinBox_MultipleOfFPS_VFI->value();
-#endif
     int FileNum_New = 0;
     int FileNum_Old = 0;
     //========
-#ifndef PLATFORM_LINUX
-    QString FrameInterpolation_ProgramPath="";
-    switch (ui->comboBox_Engine_VFI->currentIndex())
-    {
-        case 0:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "rife-ncnn-vulkan", "rife-ncnn-vulkan");
-                break;
-            }
-        case 1:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "cain-ncnn-vulkan", "cain-ncnn-vulkan");
-                break;
-            }
-        case 2:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "dain-ncnn-vulkan", "dain-ncnn-vulkan");
-                break;
-            }
-        case 3:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "ifrnet-ncnn-vulkan", "ifrnet-ncnn-vulkan");
-                break;
-            }
-    }
-    QString CMD ="";
     //========
-    bool FrameInterpolation_QProcess_failed = false;
-    QString ErrorMSG="";
-    QString StanderMSG="";
-#endif
-#ifndef PLATFORM_LINUX
-    int FrameNumDigits = CalNumDigits(FileNum_MAX);
-#endif
-    //========
-#ifdef PLATFORM_LINUX
     int MultiFPS_MAX = frameSettings.fpsMultiple;
-#else
-    int MultiFPS_MAX = ui->spinBox_MultipleOfFPS_VFI->value();
-#endif
-#ifdef PLATFORM_LINUX
     const QJsonObject initialPlan = FrameRequest::plan(backendClient, frameSettings, SourcePath, OutputPath,
         sourceFrames.size(), FileNum_MAX, isUhdInput);
     const int MultiFPS_Init = initialPlan.value("initial_multiplier").toInt();
@@ -777,17 +550,9 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
         emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
         return false;
     }
-#else
-    int MultiFPS_Init = 2;
-    if(ui->comboBox_Engine_VFI->currentIndex()==2)MultiFPS_Init=MultiFPS_MAX;
-#endif
     //初始化进度讯息
     bool is_progressBar_CurrentFile_available = false;
-#ifdef PLATFORM_LINUX
     if(frameSettings.showProgress && ui->progressBar_CurrentFile->isVisible()==false)
-#else
-    if(ui->checkBox_ShowInterPro->isChecked()==true && ui->progressBar_CurrentFile->isVisible()==false)
-#endif
     {
         is_progressBar_CurrentFile_available=true;
         ReportCurrentFileStart(SourcePath.split("/").last(),FileNum_MAX);
@@ -822,7 +587,6 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
         file_DelDir(OutputPath_Curr);
         file_mkDir(OutputPath_Curr);
         //=======
-#ifdef PLATFORM_LINUX
         {
             const QJsonObject plan = FrameRequest::plan(backendClient, frameSettings, SourcePath_Curr, OutputPath_Curr,
                 currentSourceFrames.size(), FileNum_MAX, isUhdInput);
@@ -902,113 +666,6 @@ std::optional<bool> MainWindow::FrameInterpolation(QString SourcePath,QString Ou
                 emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable for frame processing."));
             }
         }
-#else
-        for(int retry=0; retry<(ui->spinBox_retry->value()+retry_add); retry++)
-        {
-            FrameInterpolation_QProcess_failed = false;
-            ErrorMSG="";
-            StanderMSG="";
-            //=====
-            QProcess FrameInterpolation_QProcess;
-            CMD ="\""+FrameInterpolation_ProgramPath+"\" -i \""+SourcePath_Curr+"\" -o \""+OutputPath_Curr+"\" -f %0"+QString("%1").arg(FrameNumDigits)+"d.png"+FrameInterpolation_ReadConfig(isUhdInput,FileNum_MAX);
-            StartProcessCommand(FrameInterpolation_QProcess, CMD);
-            while(!FrameInterpolation_QProcess.waitForStarted(200)&&!QProcess_stop) {}
-            while(!FrameInterpolation_QProcess.waitForFinished(200)&&!QProcess_stop)
-            {
-                if(waifu2x_STOP)
-                {
-                    FrameInterpolation_QProcess.close();
-                    file_DelDir(OutputPath_Curr);
-                    if(SourcePath_Curr != SourcePath)file_DelDir(SourcePath_Curr);
-                    if(is_progressBar_CurrentFile_available)
-                    {
-                        ReportCurrentFileStop();//停止当前文件进度条
-                    }
-                    return false;
-                }
-                //=========
-                ErrorMSG.append(FrameInterpolation_QProcess.readAllStandardError().toLower());
-                StanderMSG.append(FrameInterpolation_QProcess.readAllStandardOutput().toLower());
-                if(ErrorMSG.contains("failed")||StanderMSG.contains("failed"))
-                {
-                    FrameInterpolation_QProcess_failed = true;
-                    FrameInterpolation_QProcess.close();
-                    file_DelDir(OutputPath_Curr);
-                    break;
-                }
-                //=========
-                if(ui->checkBox_ShowInterPro->isChecked())
-                {
-                    QStringList outputFrames;
-                    if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)) {
-                        FrameInterpolation_QProcess.close();
-                        if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
-                        return std::nullopt;
-                    }
-                    FileNum_New = outputFrames.size();
-                    if(FileNum_New!=FileNum_Old)
-                    {
-                        if(is_progressBar_CurrentFile_available==false)
-                        {
-                            emit Send_TextBrowser_NewMessage(tr("Interpolating frames in:[")+SourcePath_Curr+tr("] Progress:[")+QString::number(FileNum_New,10)+"/"+QString::number(FileNum_MAX,10)+"]");
-                        }
-                        else
-                        {
-                            ReportCurrentFileSet(FileNum_New);
-                        }
-                        FileNum_Old=FileNum_New;
-                    }
-                }
-            }
-            if (QProcess_stop) {
-                FrameInterpolation_QProcess.close();
-                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
-                return false;
-            }
-            if(FrameInterpolation_QProcess_failed==false)
-            {
-                ErrorMSG.append(FrameInterpolation_QProcess.readAllStandardError().toLower());
-                StanderMSG.append(FrameInterpolation_QProcess.readAllStandardOutput().toLower());
-                if(ErrorMSG.contains("failed")||StanderMSG.contains("failed"))
-                {
-                    FrameInterpolation_QProcess_failed = true;
-                    file_DelDir(OutputPath_Curr);
-                }
-            }
-            //========= 检测是否成功,是否需要重试 ============
-            QStringList verifiedSourceFrames, outputFrames;
-            if (!FrameInterpolation_QProcess_failed &&
-                (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &verifiedSourceFrames) ||
-                 !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames))) {
-                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
-                return std::nullopt;
-            }
-            if(FrameInterpolation_QProcess_failed==false && !verifiedSourceFrames.isEmpty()
-               && (verifiedSourceFrames.size() * MultiFPS_Init == outputFrames.size()))
-            {
-                isThisRoundSucceed = true;
-                break;
-            }
-            else
-            {
-                file_DelDir(OutputPath_Curr);
-                //===
-                if(retry==(ui->spinBox_retry->value()+retry_add-1))
-                {
-                    break;
-                }
-                //===
-                if(retry>=2 && ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()==true)
-                {
-                    isSuccessiveFailuresDetected_VFI=true;
-                }
-                //===
-                file_mkDir(OutputPath_Curr);
-                emit Send_TextBrowser_NewMessage(tr("Automatic retry, please wait."));
-                Delay_sec_sleep(5);
-            }
-        }
-#endif
         if(isThisRoundSucceed==true)
         {
             if(MultiFPS_curr == MultiFPS_MAX)
@@ -1165,29 +822,17 @@ QString MainWindow::FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrame
     {
         case 0://rife
             {
-#ifdef PLATFORM_LINUX
                 VFI_Config.append("-m \""+ui->comboBox_Model_VFI->currentText().trimmed()+"\" ");
-#else
-                VFI_Config.append("-m \""+resolveModelPath(Current_Path, "rife-ncnn-vulkan", ui->comboBox_Model_VFI->currentText().trimmed())+"\" ");
-#endif
                 break;
             }
         case 1://cain
             {
-#ifdef PLATFORM_LINUX
                 VFI_Config.append("-m cain ");
-#else
-                VFI_Config.append("-m \""+resolveModelPath(Current_Path, "cain-ncnn-vulkan", "cain")+"\" ");
-#endif
                 break;
             }
         case 2://dain
             {
-#ifdef PLATFORM_LINUX
                 VFI_Config.append("-m best ");
-#else
-                VFI_Config.append("-m \""+resolveModelPath(Current_Path, "dain-ncnn-vulkan", "best")+"\" ");
-#endif
                 //顺便把帧数倍率塞进去
                 VFI_Config.append("-n "+QString("%1").arg(NumOfFrames)+" ");
                 break;
@@ -1205,13 +850,11 @@ QString MainWindow::FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrame
 
 void MainWindow::on_pushButton_DetectGPU_VFI_clicked()
 {
-#ifdef PLATFORM_LINUX
     const QStringList engines{QStringLiteral("rife-ncnn-vulkan"), QStringLiteral("cain-ncnn-vulkan"),
                               QStringLiteral("dain-ncnn-vulkan"), QStringLiteral("ifrnet-ncnn-vulkan")};
     const int selected = ui->comboBox_Engine_VFI->currentIndex();
     frameGpuDetectionEngine = selected >= 0 && selected < engines.size() ? engines.at(selected) : QString();
     ui->comboBox_Engine_VFI->setEnabled(false);
-#endif
     //====
     ui->pushButton_DetectGPU_VFI->setText(tr("Detecting, please wait..."));
     //====
@@ -1219,94 +862,19 @@ void MainWindow::on_pushButton_DetectGPU_VFI_clicked()
     ui->comboBox_GPUID_VFI->setEnabled(0);
     ui->pushButton_DetectGPU_VFI->setEnabled(0);
     Available_GPUID_FrameInterpolation.clear();
-#ifdef PLATFORM_LINUX
     gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::FrameInterpolation_DetectGPU));
-#else
-    QtConcurrent::run(this, &MainWindow::FrameInterpolation_DetectGPU);
-#endif
 }
 
 int MainWindow::FrameInterpolation_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
     //===============
-#ifndef PLATFORM_LINUX
-    QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
-    QString InputPath_1 = Current_Path + "/Compatibility_Test/Compatibility_Test_1.jpg";
-    QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
-    QFile::remove(OutputPath);
-#endif
     //==============
-#ifdef PLATFORM_LINUX
     QString diagnostic;
     const bool detected = GpuDetectionRequest::run(backendClient, frameGpuDetectionEngine, &Available_GPUID_FrameInterpolation, &diagnostic,
                                                     [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
     if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
     if (!detected) { emit Send_FrameInterpolation_DetectGPU_finished(); return 0; }
-#else
-    QString FrameInterpolation_ProgramPath = "";
-    QString FrameInterpolation_ModelPath = "";
-    QString TileSize_qstr = "";
-    switch (ui->comboBox_Engine_VFI->currentIndex())
-    {
-        case 0:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "rife-ncnn-vulkan", "rife-ncnn-vulkan");
-                FrameInterpolation_ModelPath = resolveModelPath(Current_Path, "rife-ncnn-vulkan", "rife-v2.4");
-                break;
-            }
-        case 1:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "cain-ncnn-vulkan", "cain-ncnn-vulkan");
-                FrameInterpolation_ModelPath = resolveModelPath(Current_Path, "cain-ncnn-vulkan", "cain");
-                break;
-            }
-        case 2:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "dain-ncnn-vulkan", "dain-ncnn-vulkan");
-                FrameInterpolation_ModelPath = resolveModelPath(Current_Path, "dain-ncnn-vulkan", "best");
-                TileSize_qstr = " -t 128 ";
-                break;
-            }
-        case 3:
-            {
-                FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "ifrnet-ncnn-vulkan", "ifrnet-ncnn-vulkan");
-                FrameInterpolation_ModelPath = resolveModelPath(Current_Path, "ifrnet-ncnn-vulkan", "IFRNet_Vimeo90K");
-                break;
-            }
-    }
-    //=========
-    int GPU_ID=-1;
-    //=========
-    while(true)
-    {
-        QFile::remove(OutputPath);
-        QProcess *Waifu2x = new QProcess();
-        QString gpu_str = " -g "+QString::number(GPU_ID,10)+" ";
-        QString cmd = "\"" + FrameInterpolation_ProgramPath + "\"" + " -0 " + "\"" + InputPath + "\"" + " -1 " + "\"" + InputPath_1 + "\" -o " + "\"" + OutputPath + "\"" + " -j 1:1:1 " + gpu_str + " -m \""+FrameInterpolation_ModelPath+"\"" + TileSize_qstr;
-        StartProcessCommand(Waifu2x, cmd);
-        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {}
-        while(!Waifu2x->waitForFinished(100)&&!QProcess_stop) {}
-        if(QFile::exists(OutputPath) && (Waifu2x->readAllStandardError().toLower().contains("failed")||Waifu2x->readAllStandardOutput().toLower().contains("failed"))==false)
-        {
-            Available_GPUID_FrameInterpolation.append(QString::number(GPU_ID,10));
-            GPU_ID++;
-            QFile::remove(OutputPath);
-        }
-        else
-        {
-            if(GPU_ID > -1)
-            {
-                break;
-            }
-            else
-            {
-                GPU_ID++;
-            }
-        }
-    }
-    QFile::remove(OutputPath);
-#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_FrameInterpolation.isEmpty())
@@ -1319,9 +887,7 @@ int MainWindow::FrameInterpolation_DetectGPU()
 
 int MainWindow::FrameInterpolation_DetectGPU_finished()
 {
-#ifdef PLATFORM_LINUX
     ui->comboBox_Engine_VFI->setEnabled(true);
-#endif
     pushButton_Start_setEnabled_self(1);
     ui->pushButton_DetectGPU_VFI->setEnabled(1);
     if(ui->checkBox_MultiGPU_VFI->isChecked()==false)ui->comboBox_GPUID_VFI->setEnabled(1);
@@ -1417,11 +983,9 @@ void MainWindow::on_checkBox_isCompatible_DainNcnnVulkan_clicked()
 
 void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
 {
-#ifdef PLATFORM_LINUX
     const bool ifrnet = ui->comboBox_Engine_VFI->currentIndex() == 3;
     ui->comboBox_Model_VFI->setVisible(!ifrnet);
     ui->comboBox_Model_IFRNet->setVisible(ifrnet);
-#endif
     if(Old_FrameInterpolation_Engine_Index!=ui->comboBox_Engine_VFI->currentIndex())
     {
         Available_GPUID_FrameInterpolation.clear();
@@ -1458,7 +1022,6 @@ void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
         ui->comboBox_Model_VFI->setEnabled(0);
         ui->spinBox_TileSize_VFI->setEnabled(1);
     }
-#ifdef PLATFORM_LINUX
     if (ifrnet)
     {
         ui->checkBox_TTA_VFI->setEnabled(1);
@@ -1468,7 +1031,6 @@ void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
         if ((MultipleOfFPS & (MultipleOfFPS - 1)) != 0)
             ui->spinBox_MultipleOfFPS_VFI->setValue(2);
     }
-#endif
     Old_FrameInterpolation_Engine_Index = ui->comboBox_Engine_VFI->currentIndex();
 }
 

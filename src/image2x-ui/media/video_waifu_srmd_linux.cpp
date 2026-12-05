@@ -1,6 +1,5 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "cancellable_request.h"
 #include "caffe_settings.h"
 #include "gif_engine_settings.h"
@@ -340,4 +339,3 @@ int MainWindow::Video_WaifuSrmd_Segmented(int rowNum, int engineIndex)
 {
     return Video_WaifuSrmd_Whole(rowNum, engineIndex);
 }
-#endif

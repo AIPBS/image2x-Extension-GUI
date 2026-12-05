@@ -39,12 +39,12 @@
     Based on the original Waifu2x-Extension-GUI by Aaron Feng:
     https://github.com/AaronFeng753/Waifu2x-Extension-GUI
 
-    Cross-platform compatibility header.
-    Provides platform detection macros, path resolution, and engine path helpers.
+    Compatibility header.
+    Provides path resolution and engine path helpers.
 */
 
-#ifndef PLATFORM_COMPAT_H
-#define PLATFORM_COMPAT_H
+#ifndef ENGINE_COMPATIBILITY_H
+#define ENGINE_COMPATIBILITY_H
 
 #include <QString>
 #include <QStringList>
@@ -123,4 +123,4 @@ inline QString resolveModelPath(const QString &baseDir,
     return QDir::toNativeSeparators(QDir(engineDirectory).filePath(modelDir));
 }
 
-#endif // PLATFORM_COMPAT_H
+#endif // ENGINE_COMPATIBILITY_H

@@ -19,33 +19,17 @@
 */
 
 #include "mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "../ipc/gpu_detection_request.h"
-#endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QTemporaryDir>
-#ifdef PLATFORM_LINUX
-#include "image_request.h"
-#endif
-#ifdef PLATFORM_LINUX
-#include <cstdio>
-#endif
 
 int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
-#ifndef PLATFORM_LINUX
-    const QString modelRecord = ui->comboBox_model_vulkan->currentIndex() == 1
-        ? QStringLiteral("waifu2x-cunet")
-        : (ui->comboBox_ImageStyle->currentIndex() == 0
-               ? QStringLiteral("waifu2x-upconv-anime")
-               : QStringLiteral("waifu2x-upconv-photo"));
-    bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
-#endif
     QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
@@ -64,7 +48,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
-#ifdef PLATFORM_LINUX
     QTemporaryDir staging(QFileInfo(SourceFile_fullPath_Original).absolutePath()
                           + QStringLiteral("/.image2x-XXXXXX"));
     if (!staging.isValid())
@@ -77,13 +60,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         mutex_ThreadNumRunning.unlock();
         return 0;
     }
-#else
-    SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
-    if (SourceFile_fullPath.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
-        return 0;
-    }
-#endif
     //===============
     int ScaleRatio=2;
     bool CustRes_isEnabled = false;
@@ -95,7 +71,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + customResolution.error);
         return 0;
     }
-#ifdef PLATFORM_LINUX
     const QJsonValue customSize = customResolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{customResolution.record.value("width").toInt(),
                                customResolution.record.value("height").toInt()})
@@ -209,236 +184,14 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
         return 0;
     }
-#else
-    if(customResolution.status == ResolutionLookup::Status::Found)
-    {
-        CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = customResolution.record;
-        ScaleRatio = CustRes_CalNewScaleRatio(SourceFile_fullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
-        CustRes_height=Res_map["height"].toInt();
-        CustRes_width=Res_map["width"].toInt();
-    }
-    else
-    {
-        double ScaleRatio_double_tmp = ui->doubleSpinBox_ScaleRatio_image->value();
-        if(ScaleRatio_double_tmp == (int)ScaleRatio_double_tmp)
-        {
-            ScaleRatio = qRound(ScaleRatio_double_tmp);
-        }
-        else
-        {
-            CustRes_isEnabled=true;
-            QMap<QString, QString> Res_map = DoubleScaleRatio_Cal_NewScaleRatio_NewHW(SourceFile_fullPath,ScaleRatio_double_tmp);
-            //====
-            if(Res_map.isEmpty())
-            {
-                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to read the resolution of the source file.]"));
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();//线程数量统计-1
-                return 0;
-            }
-            //====
-            ScaleRatio = Res_map["ScaleRatio"].toInt();
-            CustRes_height = Res_map["Height_new"].toInt();
-            CustRes_width = Res_map["width_new"].toInt();
-        }
-    }
-    //===============
-    const QString namingSource = SourceFile_fullPath;
-    QJsonObject names;
-    if (!processingImageNames(backendClient, SourceFile_fullPath, namingSource, ScaleRatio,
-                              DenoiseLevel, CustRes_isEnabled, CustRes_width, CustRes_height, &names))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to plan image output names."));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
-        return 0;
-    }
-    const QString file_name = names.value("base_name").toString();
-    const QString file_ext = names.value("extension").toString();
-    const QString file_path = names.value("directory").toString();
-    const QString OutPut_Path = names.value("output").toString();
-    //============================== 放大 =======================================
-    QList<BackendImageStage> stages;
-    int ScaleRatio_tmp = 0;
-    QString planningError;
-    BackendProcessResult result;
-    QString OutputPath_tmp;
-    QString program = backendClient->runtimeExecutable(
-        QStringLiteral("waifu2x-ncnn-vulkan"));
-    ScaleRatio_tmp=Calculate_Temporary_ScaleRatio_W2xNCNNVulkan(ScaleRatio);
-    QString inputPath = SourceFile_fullPath;
-    int denoiseLevel = DenoiseLevel;
-    for(int i=2; i<=ScaleRatio_tmp; i*=2)
-    {
-        const QString outputPath = file_path + "/" + file_name + "_waifu2x_"
-            + QString::number(i, 10) + "x_" + QString::number(DenoiseLevel, 10)
-            + "n_" + file_ext + ".png";
-        const QString cmd = "\"" + program + "\" -i \"" + inputPath
-            + "\" -o \"" + outputPath + "\" -s 2 -n "
-            + QString::number(denoiseLevel, 10) + " "
-            + Waifu2x_NCNN_Vulkan_ReadSettings();
-        const QStringList commandParts = QProcess::splitCommand(cmd);
-        stages.append(BackendImageStage{inputPath, outputPath, commandParts.mid(1)});
-        inputPath = outputPath;
-        denoiseLevel = -1;
-    }
-    if (planningError.isEmpty())
-        result = backendClient->runImageStagesBlocking(
-            QStringLiteral("waifu2x-ncnn-vulkan"), modelRecord, stages, 120000,
-            ui->spinBox_retry->value() + ForceRetryCount - 1);
-    else
-        result.diagnostic = planningError;
-    OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
-    if (!result.succeeded())
-    {
-        qWarning().noquote() << "[image2x] waifu2x-ncnn-vulkan failed:"
-                             << result.diagnostic;
-    }
-    if(!result.succeeded() || !QFile::exists(OutputPath_tmp))
-    {
-        if(SourceFile_fullPath_Original!=SourceFile_fullPath)
-        {
-            QFile::remove(SourceFile_fullPath);
-        }
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original
-            +tr("]. Error: [Unable to scale the picture.] ") + result.diagnostic);
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
-        return 0;
-    }
-    OutPutPath_Final = OutputPath_tmp;
-    //============================ 调整大小 ====================================================
-    if(ScaleRatio_tmp != ScaleRatio||CustRes_isEnabled)
-    {
-        int New_height=0;
-        int New_width=0;
-        if(CustRes_isEnabled)
-        {
-            New_height= CustRes_height;
-            New_width= CustRes_width;
-        }
-        else
-        {
-            const auto dimensions = Image_Gif_Read_Resolution(SourceFile_fullPath);
-            if (!dimensions) {
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();
-                return 0;
-            }
-            const auto &res_map_OriginalFile = *dimensions;
-            New_height = res_map_OriginalFile.value("height")*ScaleRatio;
-            New_width = res_map_OriginalFile.value("width")*ScaleRatio;
-        }
-        QImage qimage_adj(OutputPath_tmp);
-        //读取放大后的图片并调整大小
-        QImage qimage_adj_scaled = qimage_adj.scaled(New_width,New_height,CustRes_AspectRatioMode,Qt::SmoothTransformation);
-        QImageWriter qimageW_adj;
-        qimageW_adj.setFormat("png");
-        qimageW_adj.setFileName(OutPut_Path);
-        if(qimageW_adj.canWrite())
-        {
-            qimageW_adj.write(qimage_adj_scaled);
-        }
-        QFile::remove(OutputPath_tmp);
-        if(QFile::exists(OutPut_Path)==false)
-        {
-            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to resize the scaled picture to the target size]"));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();//线程数量统计-1
-            return 0;
-        }
-        OutPutPath_Final = OutPut_Path;
-    }
-    if(CustRes_isEnabled)
-    {
-        QString OutPut_Path_CustRes = names.value("custom_output").toString();
-        QFile::remove(OutPut_Path_CustRes);
-        QFile::rename(OutPut_Path,OutPut_Path_CustRes);
-        OutPutPath_Final = OutPut_Path_CustRes;
-    }
-    //=========================== 另存为JPG&压缩JPG ===========================================
-    OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPutPath_Final,true,DenoiseLevel);
-#endif
     if (OutPutPath_Final.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
         return 0;
     }
     //================== 检查是否丢失了透明通道 =====================
-#ifndef PLATFORM_LINUX
-    if(ReProcess_MissingAlphaChannel==false && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()==0)
-    {
-QImage QImage_source(SourceFile_fullPath_Original);
-        QImage QImage_Final(OutPutPath_Final);
-        if(QImage_source.hasAlphaChannel()==true && QImage_Final.hasAlphaChannel()==false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-        {
-            QFile::remove(OutPutPath_Final);
-            emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-            return Waifu2x_NCNN_Vulkan_Image(rowNum,true);
-        }
-    }
-#endif
     //============================= 删除原文件 & 更新table status ============================
-#ifdef PLATFORM_LINUX
     FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
     return 0;
-#else
-    if(SourceFile_fullPath_Original!=SourceFile_fullPath)
-    {
-        QFile::remove(SourceFile_fullPath);
-        SourceFile_fullPath = SourceFile_fullPath_Original;
-    }
-    if(DelOriginal)
-    {
-        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final);
-        if (replacement == ReplacementResult::Failed) { Image_ProcessingFailed(rowNum, tr("Unable to replace the original file.")); return 0; }
-        bool originalDeleted = replacement == ReplacementResult::Replaced;
-        if (replacement == ReplacementResult::NotRequested)
-        {
-            if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
-            {
-                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
-            }
-            else
-            {
-                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
-            }
-        }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
-    }
-    else
-    {
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished");
-    }
-    //========== 移动到输出路径 =========
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
-    {
-        MoveFileToOutputPath(OutPutPath_Final,SourceFile_fullPath);
-    }
-    //============================ 更新进度条 =================================
-    emit Send_progressbar_Add();
-    //=========================== 更新线程数量统计==============================
-    mutex_ThreadNumRunning.lock();
-    ThreadNumRunning--;
-    mutex_ThreadNumRunning.unlock();//线程数量统计-1
-    qInfo().noquote() << "[image2x] image worker complete" << ThreadNumRunning;
-    return 0;
-#endif
 }
 
 /*
@@ -533,13 +286,11 @@ int MainWindow::Waifu2x_NCNN_Vulkan_GIF(int rowNum)
     if(CustRes_isEnabled == true)
     {
         ScaleRatio_Original = CustRes_CalNewScaleRatio(SourceFile_fullPath,CustRes_height,CustRes_width);
-#ifdef PLATFORM_LINUX
         if (ScaleRatio_Original <= 0) {
             emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
             emit Send_progressbar_Add();
             return 0;
         }
-#endif
     }
     else
     {
@@ -781,7 +532,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video(int rowNum)
     QFileInfo fileinfo_SourceFile_fullPath(SourceFile_fullPath);
     QString SourceFile_fullPath_BaseName = file_getBaseName(SourceFile_fullPath);
     QString SourceFile_fullPath_suffix = fileinfo_SourceFile_fullPath.suffix();
-    QString SourceFile_fullPath_FolderPath = file_getFolderPath(fileinfo_SourceFile_fullPath);
     //===================================================================
     //生成mp4
     QString video_mp4_fullpath=video_To_CFRMp4(SourceFile_fullPath);
@@ -997,7 +747,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video(int rowNum)
             QFileInfo finfo(Full_Path_File);
             if(finfo.suffix()=="png")break;
         }
-#ifdef PLATFORM_LINUX
         const auto dimensions = Image_Gif_Read_Resolution(Full_Path_File);
         if (!dimensions) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect cached frame dimensions: ") + Full_Path_File);
@@ -1006,11 +755,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video(int rowNum)
             return 0;
         }
         const int Frame_height = dimensions->value("height");
-#else
-        QImage qimage_original;
-        qimage_original.load(Full_Path_File);
-        int Frame_height = qimage_original.height();
-#endif
         QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
         int Video_height = res_map["height"];
         if(Frame_height>0 && Video_height>0 && Frame_height>=Video_height)//判断是否读取失败
@@ -1463,7 +1207,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
     int LastVideoClipNo = -1;
-#ifdef PLATFORM_LINUX
     QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
     if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
     StartTime = segmentState.value("start_time").toInt();
@@ -1471,19 +1214,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
     isScaleComplete = segmentState.value("scale_complete").toBool();
     OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
     LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
-#else
-    if(QFile::exists(VideoConfiguration_fullPath))
-    {
-        QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
-        configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
-        //=================== 加载进度 =========================
-        StartTime = configIniRead->value("/Progress/StartTime").toInt();
-        isSplitComplete = configIniRead->value("/Progress/isSplitComplete").toBool();
-        isScaleComplete = configIniRead->value("/Progress/isScaleComplete").toBool();
-        OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
-        LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
-    }
-#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -1514,22 +1244,14 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
     ============================================
     */
     int SegmentDuration_tmp=0;
-#ifndef PLATFORM_LINUX
-    int TimeLeft_tmp=0;
-#endif
     bool isOverScaled = false;
     QString video_mp4_scaled_clip_fullpath="";
     //==========================
-#ifdef PLATFORM_LINUX
     while(true)
-#else
-    while(VideoDuration>StartTime)
-#endif
     {
         /*==========================
                 计算视频片段时间
         ==========================*/
-#ifdef PLATFORM_LINUX
         segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
         if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
         if (segmentState.value("stage").toString() == "finished") break;
@@ -1539,22 +1261,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
         isScaleComplete = segmentState.value("scale_complete").toBool();
         LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
         read_OLD_SegmentDuration = false;
-#else
-        TimeLeft_tmp = VideoDuration-StartTime;
-        if((TimeLeft_tmp)>=SegmentDuration)
-        {
-            SegmentDuration_tmp = SegmentDuration;
-        }
-        else
-        {
-            SegmentDuration_tmp = TimeLeft_tmp;
-        }
-        if(read_OLD_SegmentDuration)
-        {
-            SegmentDuration_tmp = OLD_SegmentDuration;
-            read_OLD_SegmentDuration=false;
-        }
-#endif
         /*==========================
                  拆分视频片段
         ==========================*/
@@ -1652,7 +1358,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
                     QFileInfo finfo(Full_Path_File);
                     if(finfo.suffix()=="png")break;
                 }
-#ifdef PLATFORM_LINUX
                 const auto dimensions = Image_Gif_Read_Resolution(Full_Path_File);
                 if (!dimensions) {
                     emit Send_TextBrowser_NewMessage(tr("Unable to inspect cached frame dimensions: ") + Full_Path_File);
@@ -1661,11 +1366,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
                     return 0;
                 }
                 const int Frame_height = dimensions->value("height");
-#else
-                QImage qimage_original;
-                qimage_original.load(Full_Path_File);
-                int Frame_height = qimage_original.height();
-#endif
                 QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
                 int Video_height = res_map["height"];
                 if(Frame_height>0 && Video_height>0 && Frame_height>=Video_height)//判断是否读取失败
@@ -1888,18 +1588,11 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum)
         {
             ReportCurrentFileAddDuration(SegmentDuration_tmp);
         }
-#ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
         if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
-#else
-        StartTime+=SegmentDuration_tmp;
-#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo=VideoClipNo;
-#ifndef PLATFORM_LINUX
-        emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
-#endif
     }
     ReportCurrentFileStop();
     //======================================================
@@ -1988,64 +1681,17 @@ void MainWindow::on_pushButton_DetectGPU_clicked()
     ui->pushButton_compatibilityTest->setEnabled(0);
     ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(0);
     Available_GPUID.clear();
-#ifdef PLATFORM_LINUX
     gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::Waifu2x_DetectGPU));
-#else
-    QtConcurrent::run(this, &MainWindow::Waifu2x_DetectGPU);
-#endif
 }
 
 int MainWindow::Waifu2x_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
-#ifdef PLATFORM_LINUX
     QString diagnostic;
     const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("waifu2x-ncnn-vulkan"), &Available_GPUID, &diagnostic,
                                                     [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
     if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
     if (!detected) { emit Send_Waifu2x_DetectGPU_finished(); return 0; }
-#else
-    //===============
-    QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
-    QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
-    QFile::remove(OutputPath);
-    //==============
-    QString Waifu2x_folder_path = Waifu2x_ncnn_vulkan_FolderPath;
-    QString program = Waifu2x_ncnn_vulkan_ProgramPath;
-    QString model_path = Waifu2x_folder_path+"/models-upconv_7_anime_style_art_rgb";
-    //=========
-    int GPU_ID=-1;
-    //=========
-    while(true)
-    {
-        QFile::remove(OutputPath);
-        QProcess *Waifu2x = new QProcess();
-        QString gpu_str = " -g "+QString::number(GPU_ID,10)+" ";
-        QString cmd = "\"" + program + "\"" + " -i " + "\"" + InputPath + "\"" + " -o " + "\"" + OutputPath + "\"" + " -s 2 -n 0 -t 32 -m " + "\"" + model_path + "\"" + " -j 1:1:1"+gpu_str;
-        const QStringList commandParts = QProcess::splitCommand(cmd);
-        Waifu2x->start(commandParts.first(), commandParts.mid(1));
-        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {}
-        while(!Waifu2x->waitForFinished(100)&&!QProcess_stop) {}
-        if(QFile::exists(OutputPath) && (Waifu2x->readAllStandardError().toLower().contains("failed")||Waifu2x->readAllStandardOutput().toLower().contains("failed"))==false)
-        {
-            Available_GPUID.append(QString::number(GPU_ID,10));
-            GPU_ID++;
-            QFile::remove(OutputPath);
-        }
-        else
-        {
-            if(GPU_ID > -1)
-            {
-                break;
-            }
-            else
-            {
-                GPU_ID++;
-            }
-        }
-    }
-    QFile::remove(OutputPath);
-#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID.isEmpty())
@@ -2138,9 +1784,7 @@ Waifu2x_NCNN_Vulkan
 QString MainWindow::Waifu2x_NCNN_Vulkan_ReadSettings()
 {
     QString Waifu2x_NCNN_Vulkan_Settings_str = "";
-#ifdef PLATFORM_LINUX
     Waifu2x_NCNN_Vulkan_Settings_str.append("-g 0 ");
-#endif
     Waifu2x_NCNN_Vulkan_Settings_str.append(Waifu2x_NCNN_Vulkan_PreLoad_Settings_Str);
     if(ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked())
     {

@@ -137,13 +137,13 @@ inline bool fieldMulti(const Ui::MainWindow *ui, const QJsonValue &field)
     if (name.isEmpty()) return entry.value(QStringLiteral("value")).toBool();
     QCheckBox *box = check(ui, name);
     if (!box || !box->isChecked()) return false;
-    const QJsonObject requires = entry.value(QStringLiteral("requires")).toObject();
-    if (requires.isEmpty()) return true;
-    const QString required = requires.value(QStringLiteral("widget")).toString();
-    if (!requires.contains(QStringLiteral("value")))
+    const QJsonObject requirements = entry.value(QStringLiteral("requires")).toObject();
+    if (requirements.isEmpty()) return true;
+    const QString required = requirements.value(QStringLiteral("widget")).toString();
+    if (!requirements.contains(QStringLiteral("value")))
         return check(ui, required) && check(ui, required)->isChecked();
     QComboBox *version = combo(ui, required);
-    return version && version->currentIndex() == requires.value(QStringLiteral("value")).toInt();
+    return version && version->currentIndex() == requirements.value(QStringLiteral("value")).toInt();
 }
 
 // The converter row validates its processor and adds its own settings block.

@@ -10,7 +10,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QUuid>
 
 class ProcessingClipReservation
 {
@@ -72,78 +71,4 @@ inline bool processingImageNames(BackendClient *backend, const QString &input, c
     return true;
 }
 
-inline bool processingVideoNames(BackendClient *backend, const QString &path, QJsonObject *names)
-{
-    if (!backend || !names) return false;
-    const QJsonObject response = backend->runRequestBlocking({
-        {"type", "file_operation"}, {"id", "video-names"}, {"operation", "video_names"}, {"path", path}
-    }, 5000);
-    const QJsonObject data = response.value("data").toObject();
-    if (!response.value("ok").toBool() || response.value("id").toString() != "video-names"
-        || response.value("event").toString() != "file_operation"
-        || !data.value("base_name").isString() || !data.value("directory").isString()
-        || !data.value("extension").isString() || !data.value("audio").isString()
-        || !data.value("split").isString() || !data.value("scaled").isString()
-        || !data.value("config").isString() || !data.value("pre").isString()
-        || !data.value("vfi_config").isString() || !data.value("vfi_output").isString()
-        || !data.value("rtx_output").isString() || !data.value("maxine_output").isString()
-        || !data.value("post").isString() || !data.value("marker").isString()
-        || !data.value("cfr").isString()
-        || data.value("pre").toString().isEmpty() || data.value("post").toString().isEmpty()
-        || data.value("marker").toString().isEmpty() || data.value("cfr").toString().isEmpty()
-        || data.value("audio").toString().isEmpty() || data.value("split").toString().isEmpty()
-        || data.value("scaled").toString().isEmpty() || data.value("config").toString().isEmpty()
-        || data.value("vfi_config").toString().isEmpty() || data.value("vfi_output").toString().isEmpty()
-        || data.value("rtx_output").toString().isEmpty() || data.value("maxine_output").toString().isEmpty()) {
-        qWarning() << "Unable to plan video file names:" << data.value("message").toString();
-        return false;
-    }
-    *names = data;
-    return true;
-}
-
-inline bool processingVideoOutput(BackendClient *backend, const QString &source,
-                                  const QString &dimensions, const QJsonValue &denoise,
-                                  QString *output)
-{
-    if (!backend || !output) return false;
-    const QJsonObject response = backend->runRequestBlocking({
-        {"type", "file_operation"}, {"id", "video-output-name"},
-        {"operation", "video_output_name"}, {"path", source},
-        {"dimensions", dimensions}, {"denoise", denoise}
-    }, 5000);
-    const QJsonValue value = response.value("data").toObject().value("path");
-    if (!response.value("ok").toBool() || response.value("id").toString() != "video-output-name"
-        || response.value("event").toString() != "file_operation"
-        || !value.isString() || value.toString().isEmpty()) return false;
-    *output = value.toString();
-    return true;
-}
-
-inline bool processingVideoClips(BackendClient *backend, const QString &source, const QString &token,
-                                 QString *path, QString *name)
-{
-    if (!backend || !path || !name) return false;
-    const QString identity = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QJsonObject request{
-        {"type", "file_operation"}, {"id", identity}, {"operation", "video_clip_name"},
-        {"path", source}, {"token", token}, {"reservation", identity}
-    };
-    QJsonObject response;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        response = backend->runRequestBlocking(request, 5000);
-        if (response.value("id").toString() == identity) break;
-    }
-    const QJsonObject data = response.value("data").toObject();
-    if (!response.value("ok").toBool() || response.value("id").toString() != identity
-        || response.value("event").toString() != "file_operation"
-        || !data.value("path").isString() || data.value("path").toString().isEmpty()
-        || !data.value("name").isString() || data.value("name").toString().isEmpty()) {
-        qWarning() << "Unable to plan video clips:" << data.value("message").toString();
-        return false;
-    }
-    *path = data.value("path").toString();
-    *name = data.value("name").toString();
-    return true;
-}
 #endif

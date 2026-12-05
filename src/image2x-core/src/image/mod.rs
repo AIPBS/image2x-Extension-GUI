@@ -13,3 +13,4 @@ pub(crate) mod image_publish;
 pub(crate) mod image_rename;
 pub(crate) mod image_still;
 pub(crate) mod resolution;
+pub(crate) mod still_options;

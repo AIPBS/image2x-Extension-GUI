@@ -142,3 +142,86 @@ pub fn plan(request: &RealsrPlanRequest) -> Result<RealsrPlan, String> {
         model,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{plan, RealsrDevice, RealsrPlanRequest, RealsrSettings};
+
+    fn request(scale: i32, variant: i32, multi_gpu: bool) -> RealsrPlanRequest {
+        let devices = if multi_gpu {
+            vec![
+                RealsrDevice {
+                    gpu: "0".into(),
+                    tile: "100".into(),
+                },
+                RealsrDevice {
+                    gpu: "1".into(),
+                    tile: "64".into(),
+                },
+            ]
+        } else {
+            vec![RealsrDevice {
+                gpu: "0".into(),
+                tile: "100".into(),
+            }]
+        };
+        RealsrPlanRequest {
+            input_path: "/work/input.png".into(),
+            directory: "/work".into(),
+            base_name: "input".into(),
+            extension: "png".into(),
+            scale,
+            settings: Some(RealsrSettings {
+                variant,
+                engine_directory: "/runtime".into(),
+                tta: true,
+                multi_gpu,
+                devices,
+            }),
+        }
+    }
+
+    #[test]
+    fn derives_the_model_id_from_the_variant() {
+        for (variant, model) in [(0, "realsr-df2k-jpeg"), (1, "realsr-df2k")] {
+            let plan = plan(&request(4, variant, false)).expect("valid RealSR plan");
+            assert_eq!(plan.model.as_deref(), Some(model));
+            assert!(plan.stages[0].args.windows(2).any(|pair| pair
+                == [
+                    "-m",
+                    &format!(
+                        "/runtime/{}",
+                        if variant == 0 {
+                            "models-DF2K_JPEG"
+                        } else {
+                            "models-DF2K"
+                        }
+                    )
+                ]));
+        }
+        assert!(plan(&request(4, 2, false)).is_err());
+    }
+
+    #[test]
+    fn splits_each_pass_to_its_own_gpu() {
+        let plan = plan(&request(16, 1, true)).expect("valid RealSR plan");
+        assert_eq!(plan.stages.len(), 2);
+        for (index, (gpu, tile)) in [("0", "100"), ("1", "64")].into_iter().enumerate() {
+            let args = &plan.stages[index].args;
+            assert!(args.windows(2).any(|pair| pair == ["-g", gpu]));
+            assert!(args.windows(2).any(|pair| pair == ["-t", tile]));
+            assert!(args.windows(2).any(|pair| pair == ["-j", "1:1:1"]));
+            assert!(args.contains(&"-x".to_owned()));
+        }
+    }
+
+    #[test]
+    fn keeps_the_same_device_for_every_pass_without_multi_gpu() {
+        let plan = plan(&request(16, 0, false)).expect("valid RealSR plan");
+        assert_eq!(plan.stages.len(), 2);
+        for stage in &plan.stages {
+            assert!(stage.args.windows(2).any(|pair| pair == ["-g", "0"]));
+            assert!(stage.args.windows(2).any(|pair| pair == ["-t", "100"]));
+        }
+    }
+}

@@ -497,9 +497,11 @@ QJsonObject BackendClient::runAnime4kStillBlocking(
     const QString id = request.value(QStringLiteral("id")).toString();
     quint64 generation = anime4kRetryGeneration.load();
     quint64 cycle = 0;
-    qint64 remaining = qMax(0, request.value(QStringLiteral("retry_count")).toInt()) + qint64(1);
+    // The retries the core derived for this request, minus what earlier runs used.
+    qint64 spent = 0;
     for (;;) {
-        request.insert(QStringLiteral("retry_count"), int(qMin<qint64>(remaining - 1, std::numeric_limits<int>::max())));
+        request.insert(QStringLiteral("spent_retry_count"),
+            int(qMin<qint64>(qMax<qint64>(0, spent), std::numeric_limits<int>::max())));
         bool observed = false, accepted = false;
         QJsonObject response = CancellableRequest::run(this, request, timeoutMs, id,
             [this, generation] { return imageJobsStopped.load() || anime4kRetryGeneration.load() != generation; },
@@ -513,9 +515,8 @@ QJsonObject BackendClient::runAnime4kStillBlocking(
             && data.value(QStringLiteral("attempts")).isDouble();
         if (observed && accepted && !imageJobsStopped.load() && next != generation
             && confirmed && !data.value(QStringLiteral("succeeded")).toBool()) {
-            remaining = qBound<qint64>(1, remaining - data.value(QStringLiteral("attempts")).toInt()
-                + qint64(qMin<quint64>(next - generation, quint64(std::numeric_limits<int>::max()))),
-                std::numeric_limits<int>::max());
+            spent += qint64(data.value(QStringLiteral("attempts")).toInt())
+                - qint64(qMin<quint64>(next - generation, quint64(std::numeric_limits<int>::max())));
             generation = next;
             ++cycle;
             continue;

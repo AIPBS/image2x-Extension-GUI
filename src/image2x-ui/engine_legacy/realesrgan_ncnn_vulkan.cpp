@@ -76,10 +76,7 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"reprocessing", ReProcess_MissingAlphaChannel},
-        {"scale_text", QString("%1").arg(ui->doubleSpinBox_ScaleRatio_image->value())},
-        {"custom_label", hasCustom ? QJsonValue(QJsonArray{
-            resolution.record.value("width"), resolution.record.value("height")}) : QJsonValue(QJsonValue::Null)}
+        {"reprocessing", ReProcess_MissingAlphaChannel}
     };
     const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647,
         [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {

@@ -147,3 +147,139 @@ pub fn plan(request: &Waifu2xPlanRequest) -> Result<Waifu2xPlan, String> {
     }
     Ok(Waifu2xPlan { scale, stages })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{executable_stages, plan, Waifu2xDevice, Waifu2xOptions, Waifu2xPlanRequest};
+    use std::path::Path;
+
+    fn request(scale: u32) -> Waifu2xPlanRequest {
+        Waifu2xPlanRequest {
+            input_path: "/work/input.png".into(),
+            directory: "/work".into(),
+            base_name: "input".into(),
+            extension: "png".into(),
+            scale,
+            denoise: 2,
+        }
+    }
+
+    fn options(model: &str, devices: Vec<Waifu2xDevice>) -> Waifu2xOptions {
+        Waifu2xOptions {
+            model: model.into(),
+            tta: true,
+            devices,
+        }
+    }
+
+    #[test]
+    fn plans_each_power_of_two_pass_with_one_denoise() {
+        let plan = plan(&request(3)).expect("valid waifu2x plan");
+        assert_eq!(plan.scale, 4);
+        assert_eq!(plan.stages.len(), 2);
+        assert!(plan.stages[0]
+            .args
+            .windows(2)
+            .any(|pair| pair == ["-n", "2"]));
+        assert!(plan.stages[1]
+            .args
+            .windows(2)
+            .any(|pair| pair == ["-n", "-1"]));
+        assert_eq!(plan.stages[1].input_path, plan.stages[0].output_path);
+        assert!(plan.stages[0].output_path.contains("_waifu2x_2x_2n_"));
+    }
+
+    #[test]
+    fn derives_model_arguments_and_per_pass_devices() {
+        let plan = plan(&request(4)).expect("valid waifu2x plan");
+        let stages = executable_stages(
+            &plan,
+            &options(
+                "waifu2x-cunet",
+                vec![
+                    Waifu2xDevice {
+                        gpu: Some("1".into()),
+                        tile: 200,
+                    },
+                    Waifu2xDevice {
+                        gpu: None,
+                        tile: 100,
+                    },
+                ],
+            ),
+            Path::new("/runtime"),
+        )
+        .expect("valid waifu2x options");
+        assert_eq!(stages.len(), 2);
+        for (index, stage) in stages.iter().enumerate() {
+            assert!(stage
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-m", "/runtime/models-cunet"]));
+            assert!(stage.args.windows(2).any(|pair| pair == ["-j", "1:1:1"]));
+            assert!(stage.args.contains(&"-x".to_owned()));
+            let tile = if index == 0 { "200" } else { "100" };
+            assert!(stage.args.windows(2).any(|pair| pair == ["-t", tile]));
+        }
+        assert!(stages[0].args.windows(2).any(|pair| pair == ["-g", "1"]));
+    }
+
+    #[test]
+    fn maps_every_model_directory() {
+        let plan = plan(&request(2)).expect("valid waifu2x plan");
+        for (model, directory) in [
+            ("waifu2x-cunet", "models-cunet"),
+            (
+                "waifu2x-upconv-anime",
+                "models-upconv_7_anime_style_art_rgb",
+            ),
+            ("waifu2x-upconv-photo", "models-upconv_7_photo"),
+        ] {
+            let stages = executable_stages(
+                &plan,
+                &options(
+                    model,
+                    vec![Waifu2xDevice {
+                        gpu: None,
+                        tile: 100,
+                    }],
+                ),
+                Path::new("/runtime"),
+            )
+            .expect("valid waifu2x model");
+            assert!(stages[0]
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-m", &format!("/runtime/{directory}")]));
+        }
+        assert!(executable_stages(
+            &plan,
+            &options(
+                "waifu2x-missing",
+                vec![Waifu2xDevice {
+                    gpu: None,
+                    tile: 100,
+                }],
+            ),
+            Path::new("/runtime"),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_a_device_count_that_does_not_match_the_passes() {
+        let plan = plan(&request(4)).expect("valid waifu2x plan");
+        assert!(executable_stages(
+            &plan,
+            &options(
+                "waifu2x-cunet",
+                vec![Waifu2xDevice {
+                    gpu: None,
+                    tile: 100,
+                }],
+            ),
+            Path::new("/runtime"),
+        )
+        .is_err());
+    }
+}

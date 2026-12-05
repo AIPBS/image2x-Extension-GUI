@@ -34,15 +34,13 @@ pub struct Job {
     gpu: Option<String>,
     tile: i32,
     timeout_ms: u64,
-    retry_count: u32,
+    configured_retry_count: i32,
+    force_retry_count: i32,
     aspect: String,
     format: String,
     quality: u32,
     auto_alpha: bool,
     check_alpha: bool,
-    scale_label: Option<String>,
-    scale_text: Option<String>,
-    custom_label: Option<[String; 2]>,
     source_has_alpha: Option<bool>,
 }
 
@@ -121,18 +119,19 @@ fn run_in_workspace(
     if engine == "srmd-cuda" && !(-1..=10).contains(&job.denoise) {
         return Err("invalid SRMD CUDA denoise level".into());
     }
-    if engine == "srmd-cuda" && (job.tta || job.gpu.is_some() || job.tile != 0) {
+    let gpu = crate::image::still_options::gpu(job.gpu.clone());
+    if engine == "srmd-cuda" && (job.tta || gpu.is_some() || job.tile != 0) {
         return Err("SRMD CUDA does not support TTA, GPU or tile selection".into());
     }
     if engine != "srmd-ncnn-vulkan" && job.multi_gpu {
         return Err("multi-GPU allocation is unavailable for this engine".into());
     }
-    let scale_label = match (&job.custom_label, &job.scale_text, &job.scale_label) {
-        (Some([width, height]), _, _) => format!("{width}x{height}"),
-        (None, Some(scale), _) => format!("{scale}x"),
-        (None, None, Some(label)) => label.clone(),
-        _ => return Err("missing image scale label".into()),
-    };
+    let scale_label = crate::image::still_options::scale_label(job.scale, job.custom);
+    let retry_count = crate::image::still_options::retry_count(
+        engine,
+        job.configured_retry_count,
+        job.force_retry_count,
+    )?;
     let runtime = crate::runtime::runtime_records(application)
         .into_iter()
         .find(|record| record.engine == engine && record.available)
@@ -289,7 +288,7 @@ fn run_in_workspace(
             model_path: model.to_owned(),
             tta: job.tta,
             devices: vec![SrmdDevice {
-                gpu: job.gpu.clone(),
+                gpu: gpu.clone(),
                 tile: job.tile,
             }],
         })?;
@@ -376,7 +375,7 @@ fn run_in_workspace(
             })
             .collect();
         let mut assigned = vec![None; stages.len()];
-        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let mut attempts_left = u64::from(retry_count) + 1;
         let result = loop {
             let child = cancel.interruptible(retry_signal.generation.clone(), retry_generation);
             let mut attempted = 0u64;

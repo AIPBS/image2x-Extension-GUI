@@ -46,9 +46,6 @@ pub struct FullJob {
     pub quality: u32,
     pub auto_alpha: bool,
     pub reprocessing: bool,
-    pub scale_label: Option<String>,
-    pub scale_text: Option<String>,
-    pub custom_label: Option<[String; 2]>,
 }
 
 struct AttemptDirectory {
@@ -153,11 +150,9 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
         )
     };
     let retry_count = match (job.configured_retry_count, job.force_retry_count) {
-        (Some(configured), Some(forced)) => configured
-            .checked_add(forced)
-            .and_then(|value| value.checked_sub(1))
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or("invalid Real-ESRGAN retry count")?,
+        (Some(configured), Some(forced)) => {
+            crate::image::still_options::retry_count("Real-ESRGAN", configured, forced)?
+        }
         (None, None) => job.retry_count.ok_or("missing Real-ESRGAN retry count")?,
         _ => return Err("incomplete Real-ESRGAN retry settings".into()),
     };
@@ -246,18 +241,7 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
         gpu_cursor: 0,
     };
     let initial = realesrgan_plan::plan(&plan)?;
-    let scale_label = match (
-        job.custom_label,
-        job.scale_text,
-        job.scale_label,
-        job.custom,
-    ) {
-        (Some([width, height]), _, _, _) => format!("{width}x{height}"),
-        (None, Some(scale), _, _) => format!("{scale}x"),
-        (None, None, Some(label), _) => label,
-        (None, None, None, Some([width, height])) => format!("{width}x{height}"),
-        _ => return Err("missing image scale label".into()),
-    };
+    let scale_label = crate::image::still_options::scale_label(job.scale, job.custom);
     let finish = FinishStill {
         original_path: job.original,
         prepared_path: source,

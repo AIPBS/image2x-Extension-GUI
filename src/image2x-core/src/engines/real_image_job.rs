@@ -26,15 +26,13 @@ pub struct Job {
     gpu_ids: Option<String>,
     tile: String,
     timeout_ms: u64,
-    retry_count: u32,
+    configured_retry_count: i32,
+    force_retry_count: i32,
     aspect: String,
     format: String,
     quality: u32,
     auto_alpha: bool,
     check_alpha: bool,
-    scale_text: Option<String>,
-    custom_label: Option<[String; 2]>,
-    scale_label: Option<String>,
     source_has_alpha: Option<bool>,
 }
 
@@ -82,12 +80,12 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
         .executable
         .to_str()
         .ok_or("invalid image executable path")?;
-    let scale_label = match (&job.custom_label, &job.scale_text, &job.scale_label) {
-        (Some([width, height]), _, _) => format!("{width}x{height}"),
-        (None, Some(scale), _) => format!("{scale}x"),
-        (None, None, Some(label)) => label.clone(),
-        _ => return Err("missing image scale label".into()),
-    };
+    let scale_label = crate::image::still_options::scale_label(job.scale, job.custom);
+    let retry_count = crate::image::still_options::retry_count(
+        &job.engine,
+        job.configured_retry_count,
+        job.force_retry_count,
+    )?;
     let lease = if job.multi_gpu {
         Some(crate::engines::srmd_gpu::Lease::register_with_devices(
             id, devices,
@@ -227,7 +225,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
             .collect();
         // Keep assignments for the lifetime of this scale plan, including forced retries.
         let mut devices: Vec<Option<(String, String)>> = vec![None; stages.len()];
-        let mut attempts_left = u64::from(job.retry_count) + 1;
+        let mut attempts_left = u64::from(retry_count) + 1;
         let result = loop {
             let child = cancel.interruptible(retry.generation.clone(), retry_generation);
             let mut attempted = 0u64;

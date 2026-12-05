@@ -1,9 +1,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#if defined(PLATFORM_LINUX) || defined(PLATFORM_WINDOWS)
 #include "image_request.h"
 
-#ifdef PLATFORM_LINUX
 QString MainWindow::Image_AspectMode() const
 {
     return CustRes_AspectRatioMode == Qt::IgnoreAspectRatio ? QStringLiteral("ignore")
@@ -57,7 +55,6 @@ bool MainWindow::ImagesResize_Folder_MultiThread(int New_width,int New_height,QS
     if (!result.value("ok").toBool()) emit Send_TextBrowser_NewMessage(tr("Unable to resize image frames: ") + ImagesFolderPath);
     return result.value("ok").toBool() && !waifu2x_STOP && !QProcess_stop;
 }
-#endif
 
 std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)
 {
@@ -74,7 +71,6 @@ std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString S
     return QMap<QString,int>{{"width", width}, {"height", height}};
 }
 
-#ifdef PLATFORM_LINUX
 QString MainWindow::SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel)
 {
     QString format = ui->comboBox_ImageSaveFormat->currentText();
@@ -119,5 +115,3 @@ QString MainWindow::Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChann
     }
     return response.value("data").toObject().value("output_path").toString();
 }
-#endif
-#endif

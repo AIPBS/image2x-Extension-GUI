@@ -29,57 +29,12 @@
 bool MainWindow::APNG_Split2Frames(QString sourceFileFullPath,QString splitFramesFolder, bool *workspaceOwned)
 {
     if (workspaceOwned) *workspaceOwned = false;
-#ifdef PLATFORM_LINUX
     const QJsonObject response = AnimationRequest::run(backendClient, {{"operation", "split"}, {"input", sourceFileFullPath}, {"folder", splitFramesFolder}, {"format", "apng"}}, [this] { return waifu2x_STOP || QProcess_stop; });
     if (!response.value("ok").toBool()) {
         emit Send_TextBrowser_NewMessage(tr("Unable to split APNG: ") + response.value("data").toObject().value("message").toString());
         return false;
     }
     return !waifu2x_STOP && !QProcess_stop;
-#else
-    emit Send_TextBrowser_NewMessage(tr("Start splitting APNG:[")+sourceFileFullPath+"]");
-    //========================
-    const QJsonObject reserved = backendClient->runRequestBlocking({
-        {"type", "file_operation"}, {"id", "apng-reserve"},
-        {"operation", "reserve_directory"}, {"path", splitFramesFolder}
-    }, 30000);
-    if (!reserved.value("ok").toBool()) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to reserve APNG frame folder: ")
-            + reserved.value("data").toObject().value("message").toString());
-        return false;
-    }
-    if (workspaceOwned) *workspaceOwned = true;
-    //========================
-    QString sourceFileFullPath_baseName = file_getBaseName(sourceFileFullPath);
-    QString splitCopy = splitFramesFolder+"/W2xEX_"+sourceFileFullPath_baseName+".apng";
-    if (!QFile::copy(sourceFileFullPath,splitCopy)) return false;
-    //========================
-    QString program = Current_Path+"/apngdis_waifu2xEX.exe";
-    QString cmd = "\""+program+"\" \""+splitCopy+"\" \"0\"";
-    QProcess SplitAPNG;
-    StartProcessCommand(SplitAPNG, cmd);
-    while(!SplitAPNG.waitForStarted(100) && !QProcess_stop && !waifu2x_STOP)
-    {
-        if (SplitAPNG.state() == QProcess::NotRunning) return false;
-    }
-    while(!SplitAPNG.waitForFinished(100) && !QProcess_stop && !waifu2x_STOP) {}
-    if (waifu2x_STOP || QProcess_stop) {
-        SplitAPNG.close();
-        return false;
-    }
-    if (SplitAPNG.exitStatus() != QProcess::NormalExit || SplitAPNG.exitCode() != 0) return false;
-    //========================
-    QStringList framesFileName_qStrList;
-    if (!file_getFileNames_in_Folder_nofilter(splitFramesFolder, &framesFileName_qStrList)) return false;
-    QFile::remove(splitCopy);
-    foreach (QString fname, framesFileName_qStrList)
-    {
-        if(fname.toLower().contains(".txt"))QFile::remove(splitFramesFolder+"/"+fname);
-    }
-    //========================
-    emit Send_TextBrowser_NewMessage(tr("Finish splitting APNG:[")+sourceFileFullPath+"]");
-    return true;
-#endif
 }
 /*
 组装apng

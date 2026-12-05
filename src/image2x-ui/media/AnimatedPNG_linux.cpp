@@ -1,6 +1,5 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "animation_request.h"
 #include "cancellable_request.h"
 #include "gif_engine_settings.h"
@@ -241,4 +240,3 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     status(finalStatus);
     emit Send_progressbar_Add();
 }
-#endif

@@ -250,6 +250,7 @@ mod tests {
             inventory: crate::install::component::Inventory {
                 missing_distributable: false,
                 missing_proprietary: false,
+                download_required: false,
             },
         }
     }

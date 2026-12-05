@@ -17,6 +17,8 @@ pub use phases::install;
 pub struct Inventory {
     pub missing_distributable: bool,
     pub missing_proprietary: bool,
+    /// Whether any component download is required at all.
+    pub download_required: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -343,9 +345,11 @@ pub fn inventory(runtime: &Path, models: &Path) -> Inventory {
                     .is_file()
             })
         });
+    let missing_distributable = still || frames;
     Inventory {
-        missing_distributable: still || frames,
+        missing_distributable,
         missing_proprietary,
+        download_required: missing_distributable || missing_proprietary,
     }
 }
 

@@ -288,9 +288,8 @@ void MainWindow::UpdateProprietaryModelAvailability(const QJsonObject &event)
     }
     proprietaryCompatibilityPolicy = policy;
     proprietaryCompatibilityGroup->setEnabled(policy.value(QStringLiteral("group_enabled")).toBool());
-    if (policy.value(QStringLiteral("status")).toString() != QStringLiteral("runtime_missing")
-        && policy.value(QStringLiteral("status")).toString() != QStringLiteral("models_missing")
-        && policy.value(QStringLiteral("status")).toString() != QStringLiteral("available")) {
+    // The core decides whether the policy status is one it can render.
+    if (!policy.value(QStringLiteral("status_valid")).toBool()) {
         proprietaryCompatibilityGroup->setEnabled(false);
         qWarning() << "Invalid proprietary model policy status:" << policy.value(QStringLiteral("status")).toString();
     }
@@ -435,8 +434,9 @@ bool MainWindow::showComponentDownloadDialog()
         return false;
     }
     const bool missingDistributable = inventory.value(QStringLiteral("missing_distributable")).toBool();
-    const bool missingProprietary = inventory.value(QStringLiteral("missing_proprietary")).toBool();
-    if (!missingDistributable && !missingProprietary)
+    // The core decides whether any component download is required at all.
+    const bool downloadRequired = inventory.value(QStringLiteral("download_required")).toBool();
+    if (!downloadRequired)
     {
         return true;
     }
@@ -459,7 +459,7 @@ bool MainWindow::showComponentDownloadDialog()
     layout.addWidget(&distributableButton);
     layout.addWidget(&allButton);
     distributableButton.setEnabled(missingDistributable);
-    allButton.setEnabled(missingDistributable || missingProprietary);
+    allButton.setEnabled(downloadRequired);
     componentDownloadDialog = &dialog;
     componentDownloadStatus = &description;
     componentDownloadProgress = &progress;

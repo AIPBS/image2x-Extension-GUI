@@ -22,12 +22,18 @@ pub(crate) fn proprietary(
         "available"
     };
     json!({
-        "status":status, "group_enabled":runtime_available,
+        "status":status, "status_valid":known_status(status),
+        "group_enabled":runtime_available,
         "available_count":count, "total_count":models.len(),
         "models":models.iter().map(|model| json!({
             "name":model.name, "enabled":runtime_available && model.available
         })).collect::<Vec<_>>()
     })
+}
+
+/// The statuses the presentation can render; an unknown status is not trusted.
+fn known_status(status: &str) -> bool {
+    matches!(status, "runtime_missing" | "models_missing" | "available")
 }
 
 pub(crate) fn unsupported() -> Vec<Value> {
@@ -311,4 +317,18 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
         }
     }
     (summary, details)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_status;
+
+    #[test]
+    fn only_rendered_policy_statuses_are_valid() {
+        for status in ["runtime_missing", "models_missing", "available"] {
+            assert!(known_status(status));
+        }
+        assert!(!known_status(""));
+        assert!(!known_status("downloading"));
+    }
 }

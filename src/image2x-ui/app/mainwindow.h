@@ -800,49 +800,17 @@ private slots:
 
     void on_checkBox_EnablePostProcessing_Anime4k_stateChanged(int arg1);
 
-    void on_checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_clicked();
-
-    void on_checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P_clicked();
-
-    void on_checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD_clicked();
-
-    void on_checkBox_isCompatible_SRMD_NCNN_Vulkan_clicked();
-
-    void on_checkBox_isCompatible_Waifu2x_Converter_clicked();
-
-    void on_checkBox_isCompatible_Anime4k_CPU_clicked();
-
-    void on_checkBox_isCompatible_Anime4k_GPU_clicked();
-
     void on_checkBox_SpecifyGPU_Anime4k_stateChanged(int arg1);
 
     void on_pushButton_ListGPUs_Anime4k_clicked();
-
-    void on_checkBox_isCompatible_FFmpeg_clicked();
-
-    void on_checkBox_isCompatible_FFprobe_clicked();
-
-    void on_checkBox_isCompatible_ImageMagick_clicked();
-
-    void on_checkBox_isCompatible_Gifsicle_clicked();
-
-    void on_checkBox_isCompatible_SoX_clicked();
 
     void on_checkBox_GPUMode_Anime4K_stateChanged(int arg1);
 
     void on_checkBox_ShowInterPro_stateChanged(int arg1);
 
-    void on_checkBox_isCompatible_Waifu2x_Caffe_CPU_clicked();
-
-    void on_checkBox_isCompatible_Waifu2x_Caffe_GPU_clicked();
-
-    void on_checkBox_isCompatible_Waifu2x_Caffe_cuDNN_clicked();
-
     void on_pushButton_SplitSize_Add_Waifu2xCaffe_clicked();
 
     void on_pushButton_SplitSize_Minus_Waifu2xCaffe_clicked();
-
-    void on_checkBox_isCompatible_Realsr_NCNN_Vulkan_clicked();
 
     void on_pushButton_DetectGPU_RealsrNCNNVulkan_clicked();
 
@@ -1031,8 +999,6 @@ private slots:
     void on_pushButton_Patreon_clicked();
 
     void on_pushButton_SupportersList_clicked();
-
-    void on_checkBox_isCompatible_SRMD_CUDA_clicked();
 
 signals:
     void Send_Table_EnableSorting(bool EnableSorting);

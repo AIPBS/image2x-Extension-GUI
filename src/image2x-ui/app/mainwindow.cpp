@@ -2160,45 +2160,6 @@ void MainWindow::on_checkBox_SpecifyGPU_Anime4k_stateChanged(int)
         ui->pushButton_VerifyGPUsConfig_Anime4k->setEnabled(0);
     }
 }
-void MainWindow::on_checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Waifu2x_NCNN_Vulkan_NEW_FP16P_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Waifu2x_NCNN_Vulkan_OLD_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_SRMD_NCNN_Vulkan_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_SRMD_CUDA_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Waifu2x_Converter_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Anime4k_CPU_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Anime4k_GPU_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_FFmpeg_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_FFprobe_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_ImageMagick_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Gifsicle_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_SoX_clicked()
-{
-}
 void MainWindow::on_checkBox_GPUMode_Anime4K_stateChanged(int)
 {
     if(ui->checkBox_GPUMode_Anime4K->isChecked())
@@ -2222,15 +2183,6 @@ void MainWindow::on_checkBox_ShowInterPro_stateChanged(int)
         CurrentFileProgress_ForceStop();
     }
 }
-void MainWindow::on_checkBox_isCompatible_Waifu2x_Caffe_CPU_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Waifu2x_Caffe_GPU_clicked()
-{
-}
-void MainWindow::on_checkBox_isCompatible_Waifu2x_Caffe_cuDNN_clicked()
-{
-}
 void MainWindow::on_pushButton_SplitSize_Add_Waifu2xCaffe_clicked()
 {
     int VAL = ui->spinBox_SplitSize_Waifu2xCaffe->value()*2;
@@ -2246,9 +2198,6 @@ void MainWindow::on_pushButton_SplitSize_Minus_Waifu2xCaffe_clicked()
     {
         ui->spinBox_SplitSize_Waifu2xCaffe->setValue(VAL);
     }
-}
-void MainWindow::on_checkBox_isCompatible_Realsr_NCNN_Vulkan_clicked()
-{
 }
 void MainWindow::on_checkBox_ACNet_Anime4K_stateChanged(int)
 {

@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
+### Removed
+- Drop Windows and macOS support, including their platform branches, engine
+  binaries and build targets. Linux is the only supported platform.
+
 ### Changed
+- Split the Rust core into grouped modules for IPC, runtime, engines, media,
+  image, compatibility, state, files, install and platform.
 - Add optional Linux Caffe source installation and parallel multi-GPU frame processing.
 - Add Linux Anime4K processing for images, animations, and video.
 - Add Linux Waifu2x Converter processing for images, animations, and video.

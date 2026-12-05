@@ -1325,18 +1325,26 @@ void MainWindow::on_comboBox_ImageStyle_currentIndexChanged(int)
     ApplyStyleWidgetPolicy();
 }
 
+void MainWindow::ApplyVideoDefaults()
+{
+    const QJsonObject row = widgetPolicyTable.value(QStringLiteral("video_defaults")).toObject();
+    if (row.isEmpty()) return;
+    ui->lineEdit_pixformat->setText(row.value(QStringLiteral("pixel_format")).toString());
+    ui->lineEdit_encoder_vid->setText(row.value(QStringLiteral("video_encoder")).toString());
+    ui->lineEdit_encoder_audio->setText(row.value(QStringLiteral("audio_encoder")).toString());
+    ui->spinBox_bitrate_vid->setValue(row.value(QStringLiteral("video_bitrate")).toInt());
+    ui->spinBox_bitrate_audio->setValue(row.value(QStringLiteral("audio_bitrate")).toInt());
+    ui->spinBox_bitrate_vid_2mp4->setValue(row.value(QStringLiteral("video_bitrate_2mp4")).toInt());
+    ui->spinBox_bitrate_audio_2mp4->setValue(
+        row.value(QStringLiteral("audio_bitrate_2mp4")).toInt());
+    ui->checkBox_vcodec_copy_2mp4->setChecked(row.value(QStringLiteral("video_copy")).toBool());
+    ui->checkBox_acodec_copy_2mp4->setChecked(row.value(QStringLiteral("audio_copy")).toBool());
+}
+
 void MainWindow::on_pushButton_ResetVideoSettings_clicked()
 {
-    ui->lineEdit_pixformat->setText("yuv420p");
-    ui->lineEdit_encoder_vid->setText("libx264");
-    ui->lineEdit_encoder_audio->setText("aac");
-    ui->spinBox_bitrate_vid->setValue(6000);
-    ui->spinBox_bitrate_audio->setValue(320);
+    ApplyVideoDefaults();
     //====
-    ui->spinBox_bitrate_vid_2mp4->setValue(2500);
-    ui->spinBox_bitrate_audio_2mp4->setValue(320);
-    ui->checkBox_acodec_copy_2mp4->setChecked(0);
-    ui->checkBox_vcodec_copy_2mp4->setChecked(0);
     ui->spinBox_bitrate_vid_2mp4->setEnabled(1);
     ui->spinBox_bitrate_audio_2mp4->setEnabled(1);
     //====
@@ -1599,8 +1607,6 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
                 + data.value(QStringLiteral("message")).toString());
             return;
         }
-        if (family == QStringLiteral("client"))
-            backendClient->forceRetryAnime4k();
     }
     emit Send_TextBrowser_NewMessage(tr("Force retry."));
 }
@@ -1842,13 +1848,6 @@ void MainWindow::on_checkBox_ProcessVideoBySegment_stateChanged(int)
 }
 void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int)
 {
-    RuntimeDependencies dependencies(Current_Path, backendClient);
-    const QString directory = dependencies.engineDirectory(RuntimeEngine::Waifu2xNcnnVulkan);
-    const QString executable = dependencies.executable(RuntimeEngine::Waifu2xNcnnVulkan);
-    if (!directory.isEmpty() && !executable.isEmpty())
-    {
-        Waifu2x_ncnn_vulkan_FolderPath = directory;
-    }
     ui->checkBox_TTA_vulkan->setEnabled(true);
     return;
 }
@@ -1880,23 +1879,14 @@ QString MainWindow::EngineRuntimeGuidance(const QString &engine) const
 
 bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
-    bool scheduledGif = false;
-    bool hasGif = false;
-    bool hasApng = false;
-    bool unsupportedGif = false;
+    QJsonArray gifRows;
     for (int row = 0; row < Table_model_gif->rowCount(); ++row)
     {
-        if (validateVideo && !queuePhases[1].at(row).toObject().value(QStringLiteral("run")).toBool())
-            continue;
-        scheduledGif = true;
         const QStandardItem *item = Table_model_gif->item(row, 2);
-        const QString extension = item ? QFileInfo(item->text()).suffix().toLower() : QString();
-        if (extension == QStringLiteral("gif"))
-            hasGif = true;
-        else if (extension == QStringLiteral("apng"))
-            hasApng = true;
-        else
-            unsupportedGif = true;
+        gifRows.append(QJsonObject{
+            {QStringLiteral("path"), item ? item->text() : QString()},
+            {QStringLiteral("run"),
+             queuePhases[1].at(row).toObject().value(QStringLiteral("run")).toBool()}});
     }
     const int gifEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
     const QJsonObject gifSettings = GifEngineSettings::read(ui, gifEngineIndex,
@@ -1930,10 +1920,8 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         {QStringLiteral("has_model_records"), backendClient->hasModelRecords()},
         {QStringLiteral("snapshot_ready"), backendClient->runtimeSnapshotReady()},
         {QStringLiteral("gif"), QJsonObject{
-            {QStringLiteral("scheduled"), scheduledGif},
-            {QStringLiteral("has_gif"), hasGif},
-            {QStringLiteral("has_apng"), hasApng},
-            {QStringLiteral("unsupported"), unsupportedGif},
+            {QStringLiteral("enabled"), validateVideo},
+            {QStringLiteral("rows"), gifRows},
             {QStringLiteral("settings_resolved"), !gifSettings.isEmpty()},
             {QStringLiteral("engine"), gifSettings.value(QStringLiteral("engine")).toString()},
             {QStringLiteral("model"), gifSettings.value(QStringLiteral("model")).toString()}}},
@@ -2091,19 +2079,11 @@ void MainWindow::on_checkBox_ShowInterPro_stateChanged(int)
 }
 void MainWindow::on_pushButton_SplitSize_Add_Waifu2xCaffe_clicked()
 {
-    int VAL = ui->spinBox_SplitSize_Waifu2xCaffe->value()*2;
-    if(VAL<=999999999)
-    {
-        ui->spinBox_SplitSize_Waifu2xCaffe->setValue(VAL);
-    }
+    ApplySpinStep(ui->spinBox_SplitSize_Waifu2xCaffe, -1, 1);
 }
 void MainWindow::on_pushButton_SplitSize_Minus_Waifu2xCaffe_clicked()
 {
-    int VAL = ui->spinBox_SplitSize_Waifu2xCaffe->value()/2;
-    if(VAL>=2)
-    {
-        ui->spinBox_SplitSize_Waifu2xCaffe->setValue(VAL);
-    }
+    ApplySpinStep(ui->spinBox_SplitSize_Waifu2xCaffe, -1, -1);
 }
 void MainWindow::on_checkBox_ACNet_Anime4K_stateChanged(int)
 {
@@ -2260,18 +2240,23 @@ void MainWindow::on_pushButton_ResizeFilesListSplitter_clicked()
 {
     ui->splitter_FilesList->setSizes(QList<int>() << 1 << 1 << 1);
 }
+void MainWindow::ApplyAnime4kGpgpuWidgetPolicy()
+{
+    const QJsonObject row = widgetPolicyTable.value(QStringLiteral("anime4k_opencl")).toObject();
+    if (row.isEmpty()) return;
+    const auto *gate = findChild<QCheckBox *>(row.value(QStringLiteral("requires_widget")).toString());
+    const bool opencl = ui->comboBox_GPGPUModel_A4k->currentText().toLower().trimmed()
+        == row.value(QStringLiteral("model_text")).toString();
+    const bool enabled = opencl && (!gate || gate->isChecked());
+    for (const QJsonValue &name : row.value(QStringLiteral("widgets")).toArray())
+    {
+        if (QWidget *widget = findChild<QWidget *>(name.toString()))
+            widget->setEnabled(enabled);
+    }
+}
 void MainWindow::on_comboBox_GPGPUModel_A4k_currentIndexChanged(int)
 {
-    if(ui->comboBox_GPGPUModel_A4k->currentText().toLower().trimmed()=="opencl" && ui->checkBox_GPUMode_Anime4K->isChecked())
-    {
-        ui->spinBox_OpenCLCommandQueues_A4k->setEnabled(1);
-        ui->checkBox_OpenCLParallelIO_A4k->setEnabled(1);
-    }
-    else
-    {
-        ui->spinBox_OpenCLCommandQueues_A4k->setEnabled(0);
-        ui->checkBox_OpenCLParallelIO_A4k->setEnabled(0);
-    }
+    ApplyAnime4kGpgpuWidgetPolicy();
 }
 void MainWindow::on_checkBox_DisableGPU_converter_stateChanged(int)
 {
@@ -2359,36 +2344,29 @@ void MainWindow::pushButton_Stop_setEnabled_self(bool isEnabled)
 }
 
 
+void MainWindow::ApplySpinStep(QSpinBox *spinBox, int engineIndex, int direction)
+{
+    const QJsonObject row = widgetPolicyTable.value(QStringLiteral("spin_steps")).toObject()
+        .value(spinBox->objectName()).toObject();
+    if (row.isEmpty()) return;
+    const QString arithmetic = row.value(QStringLiteral("per_engine")).toObject()
+        .value(QString::number(engineIndex)).toString();
+    const int factor = qMax(2, row.value(QStringLiteral("factor")).toInt());
+    const int stepped = arithmetic == QStringLiteral("linear")
+        ? spinBox->value() + direction
+        : (direction > 0 ? spinBox->value() * factor : spinBox->value() / factor);
+    if (stepped < row.value(QStringLiteral("minimum")).toInt()
+        || stepped > row.value(QStringLiteral("maximum")).toInt())
+        return;
+    spinBox->setValue(stepped);
+}
+
 void MainWindow::on_pushButton_MultipleOfFPS_VFI_MIN_clicked()
 {
-    int VAL = 2;
-    if(ui->comboBox_Engine_VFI->currentIndex()==2)
-    {
-        VAL = ui->spinBox_MultipleOfFPS_VFI->value()-1;
-    }
-    else
-    {
-        VAL = ui->spinBox_MultipleOfFPS_VFI->value()/2;
-    }
-    if(VAL>=2)
-    {
-        ui->spinBox_MultipleOfFPS_VFI->setValue(VAL);
-    }
+    ApplySpinStep(ui->spinBox_MultipleOfFPS_VFI, ui->comboBox_Engine_VFI->currentIndex(), -1);
 }
 
 void MainWindow::on_pushButton_MultipleOfFPS_VFI_ADD_clicked()
 {
-    int VAL = 2;
-    if(ui->comboBox_Engine_VFI->currentIndex()==2)
-    {
-        VAL = ui->spinBox_MultipleOfFPS_VFI->value()+1;
-    }
-    else
-    {
-        VAL = ui->spinBox_MultipleOfFPS_VFI->value()*2;
-    }
-    if(VAL<=999999999)
-    {
-        ui->spinBox_MultipleOfFPS_VFI->setValue(VAL);
-    }
+    ApplySpinStep(ui->spinBox_MultipleOfFPS_VFI, ui->comboBox_Engine_VFI->currentIndex(), 1);
 }

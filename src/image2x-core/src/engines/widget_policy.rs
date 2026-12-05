@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::runtime::engine_identity::Workload;
+use crate::runtime::DAIN_NCNN_VULKAN;
+
 const NO_REDUCTION: &str = "range_no_reduction";
 const RANGE: &str = "range";
 const AUTO: &str = "auto";
@@ -332,6 +335,57 @@ fn video_denoise() -> BTreeMap<i64, EnginePolicy> {
     rows
 }
 
+/// The video encoder values the reset button restores.
+fn video_defaults() -> Value {
+    json!({
+        "pixel_format": "yuv420p",
+        "video_encoder": "libx264",
+        "audio_encoder": "aac",
+        "video_bitrate": 6000,
+        "audio_bitrate": 320,
+        "video_bitrate_2mp4": 2500,
+        "audio_bitrate_2mp4": 320,
+        "video_copy": false,
+        "audio_copy": false,
+    })
+}
+
+/// How the frame multiplier steps for each interpolation engine.
+///
+/// DAIN accepts any integer multiple; the other engines halve and double.
+fn frame_multiple_steps() -> BTreeMap<i64, &'static str> {
+    let mut steps = BTreeMap::new();
+    for (index, selector) in Workload::FrameInterpolation.selectors().iter().enumerate() {
+        let step = if selector.engine == DAIN_NCNN_VULKAN {
+            "linear"
+        } else {
+            "power_of_two"
+        };
+        steps.insert(index as i64, step);
+    }
+    steps
+}
+
+/// The step policy of every button that doubles, halves or increments a level.
+///
+/// `per_engine` names the arithmetic for a selector index; a row without it
+/// always multiplies by `factor`.
+fn spin_steps() -> Value {
+    json!({
+        "spinBox_MultipleOfFPS_VFI": {
+            "minimum": 2,
+            "maximum": 999_999_999,
+            "factor": 2,
+            "per_engine": frame_multiple_steps(),
+        },
+        "spinBox_SplitSize_Waifu2xCaffe": {
+            "minimum": 2,
+            "maximum": 999_999_999,
+            "factor": 2,
+        },
+    })
+}
+
 /// The whole widget policy table, sent once and cached by the Qt owner.
 pub fn table() -> Value {
     let still = still_denoise();
@@ -365,6 +419,14 @@ pub fn table() -> Value {
         },
         // The animation settings row per still selector index.
         "gif_engines": gif_engines(),
+        "video_defaults": video_defaults(),
+        "spin_steps": spin_steps(),
+        // The Anime4K model whose OpenCL controls follow the GPU mode.
+        "anime4k_opencl": {
+            "model_text": "opencl",
+            "requires_widget": "checkBox_GPUMode_Anime4K",
+            "widgets": ["spinBox_OpenCLCommandQueues_A4k", "checkBox_OpenCLParallelIO_A4k"],
+        },
     })
 }
 
@@ -602,5 +664,61 @@ mod tests {
         }
         assert_eq!(rows["6"].get("gpu"), None);
         assert_eq!(rows["7"]["multi"]["widget"], "checkBox_TTA_RealESRGAN");
+    }
+
+    #[test]
+    fn video_reset_restores_the_encoder_defaults() {
+        assert_eq!(
+            table()["video_defaults"],
+            json!({
+                "pixel_format": "yuv420p",
+                "video_encoder": "libx264",
+                "audio_encoder": "aac",
+                "video_bitrate": 6000,
+                "audio_bitrate": 320,
+                "video_bitrate_2mp4": 2500,
+                "audio_bitrate_2mp4": 320,
+                "video_copy": false,
+                "audio_copy": false,
+            })
+        );
+    }
+
+    #[test]
+    fn frame_multiple_steps_only_dain_linearly() {
+        let steps = &table()["spin_steps"];
+        assert_eq!(steps["spinBox_MultipleOfFPS_VFI"]["minimum"], json!(2));
+        assert_eq!(
+            steps["spinBox_MultipleOfFPS_VFI"]["maximum"],
+            json!(999_999_999)
+        );
+        assert_eq!(steps["spinBox_MultipleOfFPS_VFI"]["factor"], json!(2));
+        assert_eq!(
+            steps["spinBox_MultipleOfFPS_VFI"]["per_engine"],
+            json!({
+                "0": "power_of_two",
+                "1": "power_of_two",
+                "2": "linear",
+                "3": "power_of_two",
+            })
+        );
+        // The Caffe block size has no per-engine row: it always doubles.
+        assert_eq!(
+            steps["spinBox_SplitSize_Waifu2xCaffe"],
+            json!({"minimum": 2, "maximum": 999_999_999, "factor": 2})
+        );
+    }
+
+    #[test]
+    fn opencl_controls_follow_the_anime4k_gpu_mode() {
+        assert_eq!(
+            table()["anime4k_opencl"],
+            json!({
+                "model_text": "opencl",
+                "requires_widget": "checkBox_GPUMode_Anime4K",
+                "widgets": ["spinBox_OpenCLCommandQueues_A4k",
+                            "checkBox_OpenCLParallelIO_A4k"],
+            })
+        );
     }
 }

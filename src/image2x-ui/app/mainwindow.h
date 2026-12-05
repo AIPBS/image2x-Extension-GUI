@@ -202,7 +202,6 @@ public:
     QString EngineRuntimeGuidance(const QString &engine) const;
     bool isForceRetryEnabled=true;
     //==========================
-    QString Waifu2x_ncnn_vulkan_FolderPath = "";
     //===
     int Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//vulkan放大图片线程
     int Video_WaifuSrmd_Whole(int rowNum, int engineIndex);
@@ -387,6 +386,9 @@ public:
     void ApplyStyleWidgetPolicy();
     void ApplyRealCuganDenoiseWidgetPolicy();
     void ApplyWidgetPolicy(bool resetValues);
+    void ApplyAnime4kGpgpuWidgetPolicy();
+    void ApplyVideoDefaults();
+    void ApplySpinStep(QSpinBox *spinBox, int engineIndex, int direction);
 
     void pushButton_Start_setEnabled_self(bool isEnabled);
     void pushButton_Stop_setEnabled_self(bool isEnabled);

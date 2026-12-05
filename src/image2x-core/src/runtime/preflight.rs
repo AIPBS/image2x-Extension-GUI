@@ -79,21 +79,58 @@ pub struct Selection {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub struct GifRow {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub run: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct GifFacts {
+    /// The video validation applies each row's run flag.
     #[serde(default)]
-    pub scheduled: bool,
+    pub enabled: bool,
     #[serde(default)]
-    pub has_gif: bool,
-    #[serde(default)]
-    pub has_apng: bool,
-    #[serde(default)]
-    pub unsupported: bool,
+    pub rows: Vec<GifRow>,
     #[serde(default)]
     pub settings_resolved: bool,
     #[serde(default)]
     pub engine: String,
     #[serde(default)]
     pub model: String,
+}
+
+/// The animation rows that will run, split by the capability each one needs.
+#[derive(Debug, Default, PartialEq)]
+struct GifClassification {
+    scheduled: bool,
+    has_gif: bool,
+    has_apng: bool,
+    unsupported: bool,
+}
+
+impl GifFacts {
+    fn classify(&self) -> GifClassification {
+        let mut classification = GifClassification::default();
+        for row in &self.rows {
+            if self.enabled && !row.run {
+                continue;
+            }
+            classification.scheduled = true;
+            match Path::new(&row.path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("gif") => classification.has_gif = true,
+                Some("apng") => classification.has_apng = true,
+                _ => classification.unsupported = true,
+            }
+        }
+        classification
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -306,9 +343,9 @@ pub fn run(application: &Path, request: PreflightRequest) -> Value {
         capabilities: request.capabilities,
     };
     let guidance_for = |engine: &str| guidance(application, engine, request.snapshot_ready);
+    let gif = request.gif.classify();
 
-    let unsupported_gif =
-        request.gif.unsupported || (request.gif.scheduled && !request.gif.settings_resolved);
+    let unsupported_gif = gif.unsupported || (gif.scheduled && !request.gif.settings_resolved);
     if unsupported_gif {
         return deny(
             "Unsupported Linux workload",
@@ -322,12 +359,12 @@ pub fn run(application: &Path, request: PreflightRequest) -> Value {
         );
     }
 
-    if request.gif.scheduled {
+    if gif.scheduled {
         let engine = request.gif.engine.as_str();
         let model = request.gif.model.as_str();
         let exempt = ANIMATION_MODEL_EXEMPT.contains(&engine);
-        if (request.gif.has_gif && !facts.capability("process_gif"))
-            || (request.gif.has_apng && !facts.capability("process_apng"))
+        if (gif.has_gif && !facts.capability("process_gif"))
+            || (gif.has_apng && !facts.capability("process_apng"))
             || !facts.available(engine)
             || (!exempt && (!request.has_model_records || !facts.model_available(model)))
         {
@@ -478,7 +515,9 @@ pub fn run(application: &Path, request: PreflightRequest) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{image_model, run, video_model, ImageFacts, PreflightRequest, Selection};
+    use super::{
+        image_model, run, video_model, GifFacts, GifRow, ImageFacts, PreflightRequest, Selection,
+    };
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -532,7 +571,10 @@ mod tests {
         let application = Path::new("/does/not/exist/image2x");
         let mut preflight = request(selection(0));
         preflight.has_runtime_records = false;
-        preflight.gif.unsupported = true;
+        preflight.gif.rows = vec![GifRow {
+            path: "/media/clip.webp".into(),
+            run: true,
+        }];
         let data = run(application, preflight);
         assert_eq!(data["allowed"], json!(false));
         assert_eq!(data["title"], json!("Unsupported Linux workload"));
@@ -547,7 +589,10 @@ mod tests {
         let application = Path::new("/does/not/exist/image2x");
         let mut preflight = request(selection(9));
         preflight.has_runtime_records = false;
-        preflight.gif.scheduled = true;
+        preflight.gif.rows = vec![GifRow {
+            path: "/media/clip.gif".into(),
+            run: true,
+        }];
         preflight.gif.settings_resolved = true;
         let data = run(application, preflight);
         assert_eq!(data["title"], json!("Runtime discovery unavailable"));
@@ -661,5 +706,63 @@ mod tests {
         assert_eq!(video_model(&selection, 8), "models-pro");
         selection.realcugan_variant = 4;
         assert_eq!(video_model(&selection, 8), "");
+    }
+
+    #[test]
+    fn animation_rows_split_by_the_capability_each_one_needs() {
+        let facts = GifFacts {
+            rows: vec![
+                GifRow {
+                    path: "/media/clip.GIF".into(),
+                    run: true,
+                },
+                GifRow {
+                    path: "/media/still.apng".into(),
+                    run: true,
+                },
+            ],
+            ..GifFacts::default()
+        };
+        let classified = facts.classify();
+        assert!(classified.scheduled);
+        assert!(classified.has_gif);
+        assert!(classified.has_apng);
+        assert!(!classified.unsupported);
+    }
+
+    #[test]
+    fn animation_rows_skipped_by_the_video_validation_do_not_count() {
+        let facts = GifFacts {
+            enabled: true,
+            rows: vec![
+                GifRow {
+                    path: "/media/skipped.gif".into(),
+                    run: false,
+                },
+                GifRow {
+                    path: "/media/clip.webp".into(),
+                    run: true,
+                },
+            ],
+            ..GifFacts::default()
+        };
+        let classified = facts.classify();
+        assert!(classified.scheduled);
+        assert!(!classified.has_gif);
+        assert!(classified.unsupported);
+        // Without the video validation every row is scheduled.
+        let all = GifFacts {
+            enabled: false,
+            ..facts
+        };
+        assert!(all.classify().has_gif);
+    }
+
+    #[test]
+    fn animation_rows_without_any_file_are_not_scheduled() {
+        assert_eq!(
+            GifFacts::default().classify(),
+            super::GifClassification::default()
+        );
     }
 }

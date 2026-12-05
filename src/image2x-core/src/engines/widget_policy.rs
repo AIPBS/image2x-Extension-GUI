@@ -384,6 +384,7 @@ fn spin_steps() -> Value {
             "factor": 2,
         },
     })
+}
 
 /// Admissible tile and block sizes for the NCNN-Vulkan style engines.
 ///
@@ -730,7 +731,9 @@ mod tests {
                             "checkBox_OpenCLParallelIO_A4k"],
             })
         );
+    }
 
+    #[test]
     fn tile_sizes_are_powers_of_two_below_one_billion() {
         let sizes = table()["tile_sizes"]
             .as_array()

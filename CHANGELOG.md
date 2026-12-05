@@ -9,6 +9,9 @@
   answers from the core's own slot table.
 
 ### Changed
+- Move animation settings blocks and model lists into the cached core widget
+  policy; the GIF settings reader applies the row instead of switching on the
+  engine index.
 - Decide proprietary-policy validity and whether any component download is
   required in the Rust backend.
 - Leave cancellation outcome confirmation to the core's cancellation token

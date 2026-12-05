@@ -81,6 +81,163 @@ fn still_capabilities() -> BTreeMap<&'static str, Capability> {
     ])
 }
 
+/// The model selector behind one animation engine row.
+///
+/// `select_widget` picks a table or text entry by its value; `index_widget`
+/// (or the per-entry `index_widgets`) picks within the chosen list. Both name
+/// widgets, so the Qt owner applies the row as data and keeps no engine switch.
+fn identity_model() -> Value {
+    json!({"kind": "identity"})
+}
+
+fn table_model(
+    select: Option<&str>,
+    select_fallback: &str,
+    index_widget: Option<&str>,
+    index_widgets: Option<Value>,
+    index_fallback: &str,
+    tables: Value,
+) -> Value {
+    let mut row = json!({"kind": "table", "index_fallback": index_fallback, "tables": tables});
+    if let Some(select) = select {
+        row["select_widget"] = select.into();
+        row["select_fallback"] = select_fallback.into();
+    }
+    if let Some(index_widget) = index_widget {
+        row["index_widget"] = index_widget.into();
+    }
+    if let Some(index_widgets) = index_widgets {
+        row["index_widgets"] = index_widgets;
+    }
+    row
+}
+
+fn text_model(select: &str, widgets: Value) -> Value {
+    json!({"kind": "text", "select_widget": select, "select_fallback": "last",
+           "text_widgets": widgets})
+}
+
+/// The animation settings row per still selector index.
+///
+/// `extra` names the only rows that add engine-specific settings on top of the
+/// shared fields: the converter processor, the Caffe settings or Anime4K.
+fn gif_engines() -> BTreeMap<i64, Value> {
+    BTreeMap::from([
+        (
+            0,
+            json!({
+                "block": "waifu2x",
+                "model": table_model(
+                    Some("comboBox_model_vulkan"), "first",
+                    Some("comboBox_ImageStyle"), None, "last",
+                    json!({
+                        "0": ["waifu2x-upconv-anime", "waifu2x-upconv-photo"],
+                        "1": ["waifu2x-cunet", "waifu2x-cunet"],
+                    })),
+                "gpu": {"widget": "comboBox_GPUID"},
+                "tile": {"widget": "spinBox_TileSize"},
+                "tta": {"widget": "checkBox_TTA_vulkan"},
+                "multi": {"widget": "checkBox_MultiGPU_Waifu2xNCNNVulkan",
+                          "requires": {"widget": "comboBox_version_Waifu2xNCNNVulkan",
+                                       "value": 0}},
+            }),
+        ),
+        (
+            1,
+            json!({
+                "block": "converter",
+                "model": identity_model(),
+                "gpu": {"widget": "comboBox_TargetProcessor_converter"},
+                "tile": {"widget": "spinBox_BlockSize_converter"},
+                "tta": {"widget": "checkBox_TTA_converter"},
+                "multi": {"widget": "checkBox_MultiGPU_Waifu2xConverter"},
+            }),
+        ),
+        (
+            2,
+            json!({
+                "block": "srmd",
+                "model": identity_model(),
+                "gpu": {"widget": "comboBox_GPUID_srmd"},
+                "tile": {"widget": "spinBox_TileSize_srmd"},
+                "tta": {"widget": "checkBox_TTA_srmd"},
+                "multi": {"widget": "checkBox_MultiGPU_SrmdNCNNVulkan"},
+            }),
+        ),
+        (
+            3,
+            json!({
+                "block": "anime4k",
+                "model": identity_model(),
+                "gpu": {"value": "auto"},
+                "multi": {"widget": "checkBox_GPUMode_Anime4K",
+                          "requires": {"widget": "checkBox_SpecifyGPU_Anime4k"}},
+            }),
+        ),
+        (
+            4,
+            json!({
+                "block": "caffe",
+                "model": table_model(
+                    Some("comboBox_ImageStyle_Waifu2xCaffe"), "last",
+                    None,
+                    Some(json!({
+                        "0": "comboBox_Model_2D_Waifu2xCaffe",
+                        "1": "comboBox_Model_3D_Waifu2xCaffe",
+                    })),
+                    "invalid",
+                    json!({
+                        "0": ["anime_style_art", "anime_style_art_rgb", "cunet", "photo",
+                              "upconv_7_anime_style_art_rgb", "upconv_7_photo", "upresnet10"],
+                        "1": ["upconv_7_photo", "photo"],
+                    })),
+                "tta": {"widget": "checkBox_TTA_Waifu2xCaffe"},
+            }),
+        ),
+        (
+            5,
+            json!({
+                "block": "realsr",
+                "model": table_model(
+                    None, "first", Some("comboBox_Model_RealsrNCNNVulkan"), None, "last",
+                    json!({"0": ["realsr-df2k-jpeg", "realsr-df2k"]})),
+                "gpu": {"widget": "comboBox_GPUID_RealsrNCNNVulkan"},
+                "tile": {"widget": "spinBox_TileSize_RealsrNCNNVulkan"},
+                "tta": {"widget": "checkBox_TTA_RealsrNCNNVulkan"},
+                "multi": {"widget": "checkBox_MultiGPU_RealsrNcnnVulkan"},
+            }),
+        ),
+        (6, json!({"block": "srmd_cuda", "model": identity_model()})),
+        (
+            7,
+            json!({
+                "block": "realesrgan",
+                "model": text_model("comboBox_ImageStyle_RealESRGAN",
+                    json!({"0": "comboBox_Model_2D_RealESRGAN",
+                           "1": "comboBox_Model_3D_RealESRGAN"})),
+                "gpu": {"widget": "comboBox_GPUID_RealESRGAN"},
+                "tile": {"widget": "spinBox_TileSize_RealESRGAN"},
+                "tta": {"widget": "checkBox_TTA_RealESRGAN"},
+                "multi": {"widget": "checkBox_TTA_RealESRGAN"},
+            }),
+        ),
+        (
+            8,
+            json!({
+                "block": "realcugan",
+                "model": table_model(
+                    None, "first", Some("comboBox_ModelVariant_RealCUGAN"), None, "invalid",
+                    json!({"0": ["models-se", "models-pro", "models-nose"]})),
+                "gpu": {"widget": "comboBox_GPUID_RealCUGAN"},
+                "tile": {"widget": "spinBox_retry"},
+                "tta": {"widget": "checkBox_OutPath_isEnabled"},
+                "multi": {"widget": "checkBox_OutPath_isEnabled"},
+                "always_use_2x": "checkBox_AlwaysUse2x_RealCUGAN",
+            }),
+        ),
+    ])
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Values {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +363,8 @@ pub fn table() -> Value {
         "capabilities": {
             "image": still_capabilities(),
         },
+        // The animation settings row per still selector index.
+        "gif_engines": gif_engines(),
     })
 }
 
@@ -353,5 +512,95 @@ mod tests {
             json!({"tta": true, "device": false, "tile": false,
                    "per_pass_devices": false, "caffe_settings": true})
         );
+    }
+
+    #[test]
+    fn animation_rows_name_their_settings_block() {
+        let table = table();
+        let rows = table["gif_engines"].as_object().expect("animation rows");
+        let blocks: Vec<&str> = (0..=8)
+            .map(|index| {
+                rows[&index.to_string()]["block"]
+                    .as_str()
+                    .expect("block name")
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                "waifu2x",
+                "converter",
+                "srmd",
+                "anime4k",
+                "caffe",
+                "realsr",
+                "srmd_cuda",
+                "realesrgan",
+                "realcugan"
+            ]
+        );
+        assert!(rows.get("9").is_none());
+    }
+
+    #[test]
+    fn animation_model_tables_match_the_widget_lists() {
+        let table = table();
+        let rows = &table["gif_engines"];
+        // Waifu2x: the variant picks the table, the style picks the entry.
+        assert_eq!(
+            rows["0"]["model"]["tables"],
+            json!({
+                "0": ["waifu2x-upconv-anime", "waifu2x-upconv-photo"],
+                "1": ["waifu2x-cunet", "waifu2x-cunet"],
+            })
+        );
+        // Caffe: the style picks both the model widget and its list.
+        assert_eq!(
+            rows["4"]["model"]["index_widgets"],
+            json!({"0": "comboBox_Model_2D_Waifu2xCaffe",
+                   "1": "comboBox_Model_3D_Waifu2xCaffe"})
+        );
+        assert_eq!(
+            rows["4"]["model"]["tables"]["1"],
+            json!(["upconv_7_photo", "photo"])
+        );
+        // RealESRGAN reads the selected model's text.
+        assert_eq!(rows["7"]["model"]["kind"], "text");
+        assert_eq!(
+            rows["7"]["model"]["text_widgets"],
+            json!({"0": "comboBox_Model_2D_RealESRGAN",
+                   "1": "comboBox_Model_3D_RealESRGAN"})
+        );
+        // Real-CUGAN rejects a variant outside its list.
+        assert_eq!(rows["8"]["model"]["index_fallback"], "invalid");
+        assert_eq!(
+            rows["8"]["model"]["tables"]["0"],
+            json!(["models-se", "models-pro", "models-nose"])
+        );
+        // Engines without their own model selector use the identity model.
+        for index in [1, 2, 3, 6] {
+            assert_eq!(rows[&index.to_string()]["model"]["kind"], "identity");
+        }
+    }
+
+    #[test]
+    fn animation_rows_name_the_shared_widgets() {
+        let table = table();
+        let rows = &table["gif_engines"];
+        assert_eq!(rows["0"]["gpu"]["widget"], "comboBox_GPUID");
+        assert_eq!(rows["0"]["multi"]["requires"]["value"], json!(0));
+        assert_eq!(rows["3"]["gpu"], json!({"value": "auto"}));
+        assert_eq!(
+            rows["3"]["multi"]["requires"]["widget"],
+            "checkBox_SpecifyGPU_Anime4k"
+        );
+        assert_eq!(rows["8"]["tile"]["widget"], "spinBox_retry");
+        assert_eq!(rows["8"]["multi"]["widget"], "checkBox_OutPath_isEnabled");
+        assert_eq!(rows["8"]["always_use_2x"], "checkBox_AlwaysUse2x_RealCUGAN");
+        for index in [1, 2, 4, 5, 7] {
+            assert!(rows[&index.to_string()]["always_use_2x"].is_null());
+        }
+        assert_eq!(rows["6"].get("gpu"), None);
+        assert_eq!(rows["7"]["multi"]["widget"], "checkBox_TTA_RealESRGAN");
     }
 }

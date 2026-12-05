@@ -801,21 +801,6 @@ int MainWindow::Waifu2xMainThread()
                 { abortQueue(); return 0; }
                 continue;
             }
-            std::optional<bool> segmentDecision = false;
-            if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
-            {
-                segmentDecision = video_isNeedProcessBySegment(currentRowNumber);
-                if (!segmentDecision)
-                {
-                    const bool interrupted = waifu2x_STOP || QProcess_stop;
-                    bool proceed = false;
-                    if (!preflight(2, currentRowNumber, interrupted ? "cancelled" : "failed",
-                                   QString(), &proceed))
-                    { abortQueue(); return 0; }
-                    if (interrupted) { abortQueue(); return 0; }
-                    continue;
-                }
-            }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
             bool isNeedRemoveFromCustResList = false;
             if(isDoubleVideoScaleRatio
@@ -854,106 +839,6 @@ int MainWindow::Waifu2xMainThread()
             else if (realVideo)
             {
                 Video_RealNCNN(currentRowNumber);
-            }
-            else
-            switch(VideoEngine)
-            {
-                case 0://w2x ncnn vulkan
-                    {
-                        if(*segmentDecision)
-                        {
-                            Waifu2x_NCNN_Vulkan_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            Waifu2x_NCNN_Vulkan_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 1://w2x converter
-                    {
-                        if(*segmentDecision)
-                        {
-                            Waifu2x_Converter_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            Waifu2x_Converter_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 2://a4k
-                    {
-                        if(*segmentDecision)
-                        {
-                            Anime4k_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            Anime4k_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 3://srmd ncnn vulkan
-                    {
-                        if(*segmentDecision)
-                        {
-                            SRMD_NCNN_Vulkan_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            SRMD_NCNN_Vulkan_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 4://w2x caffe
-                    {
-                        if(*segmentDecision)
-                        {
-                            Waifu2x_Caffe_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            Waifu2x_Caffe_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 5://realsr ncnn vulkan
-                    {
-                        if(*segmentDecision)
-                        {
-                            Realsr_NCNN_Vulkan_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            Realsr_NCNN_Vulkan_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 6://srmd cuda
-                    {
-                        if(*segmentDecision)
-                        {
-                            SRMD_CUDA_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            SRMD_CUDA_Video(currentRowNumber);
-                        }
-                        break;
-                    }
-                case 99://frame interpolation
-                    {
-                        if(*segmentDecision)
-                        {
-                            FrameInterpolation_Video_BySegment(currentRowNumber);
-                        }
-                        else
-                        {
-                            FrameInterpolation_Video(currentRowNumber);
-                        }
-                        break;
-                    }
             }
             //=======
             const bool temporaryRemoved = !isNeedRemoveFromCustResList || video_RemoveFromCustResList(currentRowNumber);

@@ -1950,7 +1950,6 @@ void MainWindow::on_comboBox_version_Waifu2xNCNNVulkan_currentIndexChanged(int)
     if (!directory.isEmpty() && !executable.isEmpty())
     {
         Waifu2x_ncnn_vulkan_FolderPath = directory;
-        Waifu2x_ncnn_vulkan_ProgramPath = executable;
     }
     ui->checkBox_TTA_vulkan->setEnabled(true);
     return;

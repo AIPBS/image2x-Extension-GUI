@@ -109,8 +109,6 @@ public:
     //=======================
     QString VERSION = "v1.6.1";
     bool isBetaVer = false;
-    QString LastStableVer = "v3.31.13";
-    QString LastBetaVer = "v3.41.02-beta";
     //=======================
     QTranslator * translator;
     BackendClient *backendClient = nullptr;
@@ -129,14 +127,12 @@ public:
     QGridLayout *proprietaryCompatibilityLayout = nullptr;
     QLabel *proprietaryCompatibilityStatus = nullptr;
     QMap<QString, QCheckBox *> proprietaryCompatibilityCheckboxes;
-    QSet<QString> compatibilityUntested;
     bool compatibilityShowGpuSupport = false;
     QJsonObject compatibilityAutoWaifuSelection;
     QJsonArray compatibilityResultRows;
     QJsonObject proprietaryCompatibilityPolicy;
     QJsonObject compatibilityRecommendation;
     QJsonObject compatibilityPairPolicy;
-    QIcon *MainIcon_QIcon = new QIcon();
     TopSupportersList *TopSupportersList_widget;
     //=======
     QString Current_Path = qApp->applicationDirPath();//当前路径
@@ -217,34 +213,17 @@ public:
     bool isForceRetryEnabled=true;
     //==========================
     QString Waifu2x_ncnn_vulkan_FolderPath = "";
-    QString Waifu2x_ncnn_vulkan_ProgramPath = "";
     //===
     int Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//vulkan放大图片线程
-    //vulkan放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int Waifu2x_NCNN_Vulkan_Video(int rowNum);
-    int Waifu2x_NCNN_Vulkan_Video_BySegment(int rowNum);
     int Video_WaifuSrmd_Whole(int rowNum, int engineIndex);
     int Video_WaifuSrmd_Segmented(int rowNum, int engineIndex);
     int Video_Interpolation(int rowNum);
     QJsonObject Video_InterpolationSettings() const;
-    QString Waifu2x_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
     //===
     int Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Realsr放大图片线程
-    //Realsr放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int Realsr_NCNN_Vulkan_Video(int rowNum);
-    int Realsr_NCNN_Vulkan_Video_BySegment(int rowNum);
-    int Calculate_Temporary_ScaleRatio_RealsrNCNNVulkan(int ScaleRatio);
-    QString Realsr_NCNN_Vulkan_ReadSettings_Video_GIF(int ThreadNum);
     //=========================
     int Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
-    //Anime4k放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int Anime4k_Video(int rowNum);
-    int Anime4k_Video_BySegment(int rowNum);
-    int Anime4k_Video_scale(QMap<QString,QString> Sub_Thread_info,int *Sub_video_ThreadNumRunning,bool *Frame_failed);
-    QString Anime4k_ReadSettings(bool PreserveAlphaChannel);
     void DenoiseLevelSpinboxSetting_Anime4k();
-    QString Anime4k_ProgramPath;
-    int Get_NumOfGPU_Anime4k();
     //=================================
     int Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Converter放大图片线程
     //Converter放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
@@ -255,11 +234,6 @@ public:
     //===================================
     int SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//SRMD放大图片线程
     int SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine);
-    //SRMD放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int SRMD_NCNN_Vulkan_Video(int rowNum);
-    int SRMD_NCNN_Vulkan_Video_BySegment(int rowNum);
-    QMap<QString,int> Calculate_ScaleRatio_SrmdNcnnVulkan(int ScaleRatio);
-    QString SrmdNcnnVulkan_ReadSettings_Video_GIF(int ThreadNum);
     //=================================
     int Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Caffe放大图片线程
     //Caffe放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
@@ -271,9 +245,6 @@ public:
     void DeleteErrorLog_Waifu2xCaffe();
     //====================================
     int SRMD_CUDA_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//SRMD放大图片线程
-    //SRMD放大视频线程:1.主线程,拆分,调度放大子线程,组装;2.放大子线程,负责放大所有帧以及调整大小
-    int SRMD_CUDA_Video(int rowNum);
-    int SRMD_CUDA_Video_BySegment(int rowNum);
     //============= RECONSTRUCTED v3.139.01 ENGINES =============
     // Real-ESRGAN-NCNN-Vulkan
     int RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
@@ -287,9 +258,6 @@ public:
     // IFRNet-NCNN-Vulkan
     std::optional<bool> IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath);
     QString IFRNet_ReadConfig(bool isUhdInput,int NumOfFrames);
-    // RTX Super-Resolution
-    int RTXSuperRes_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
-    void RTXSuperRes_ShowRequirementsMessage();
     //====================================
 
     void Wait_waifu2x_stop();//等待waifu2x主线程完全停止所有子线程的看门狗线程
@@ -312,7 +280,6 @@ public:
 
     int SRMD_DetectGPU();//检测可用gpu(for srmd)
     QStringList Available_GPUID_srmd;//可用GPU ID列表
-    QString GPU_ID_STR_SRMD="";//向srmd命令行cmd插入的gpuid命令,如果auto则为空
 
     int Realsr_ncnn_vulkan_DetectGPU();//检测可用gpu(for realsr)
     QStringList Available_GPUID_Realsr_ncnn_vulkan;//可用GPU ID列表
@@ -329,14 +296,10 @@ public:
     QStringList Available_GPUID_RealESRGAN_ncnn_vulkan;
     int RealCUGAN_ncnn_vulkan_DetectGPU();
     QStringList Available_GPUID_RealCUGAN_ncnn_vulkan;
-    int IFRNet_DetectGPU();
-    QStringList Available_GPUID_IFRNet;
     std::optional<QMap<QString,int>> Image_Gif_Read_Resolution(QString SourceFileFullPath);
     void Image_ProcessingFailed(int rowNum, const QString &reason);
     QString Image_AspectMode() const;
     void FinishStillImageOutcome(int rowNum, const QString &original, const QString &output);
-    QString Imgae_PreProcess(QString ImagePath,bool ReProcess_AlphaChannel);
-    QString SaveImageAs_FormatAndQuality(QString OriginalSourceImage_fullPath,QString ScaledImage_fullPath,bool isDenoiseLevelEnabled,int DenoiseLevel);
     //================================================================
     int Waifu2x_Compatibility_Test();//引擎兼容性检测
     void InitializeCompatibilityCpuCheckboxes();
@@ -449,8 +412,6 @@ public:
     std::optional<bool> video_DoubleScaleRatioPrep(int RowNumber);
     int CalNumDigits(int input_num);
     bool isSuccessiveFailuresDetected_VFI=false;
-    int FrameInterpolation_Video_BySegment(int rowNum);
-    int FrameInterpolation_Video(int rowNum);
     int Old_FrameInterpolation_Engine_Index=0;
     QString FrameInterpolation_ReadConfig(bool isUhdInput,int NumOfFrames);
     std::optional<bool> FrameInterpolation(QString SourcePath,QString OutputPath);
@@ -485,9 +446,7 @@ public:
     bool video_AssembleVideoClips(QString VideoClipsFolderPath,QString VideoClipsFolderName,QString video_mp4_scaled_fullpath,QString AudioPath);
     //生成视频片段文件夹编号
     QString video_getClipsFolderNo();
-    QMutex MultiLine_ErrorOutput_QMutex;
 
-    std::optional<bool> video_isNeedProcessBySegment(int rowNum);//根据视频时长,判断是否需要分段处理
     void DelVfiDir(QString VideoPath);
     //============================   custom res  ====================================
     //自定义分辨率列表
@@ -618,11 +577,8 @@ public:
     QAction *BackgroundModeAct_SystemTrayIcon = new QAction(this);
     QAction *SendFeedback_SystemTrayIcon = new QAction(this);
     QAction *About_SystemTrayIcon = new QAction(this);
-    QAction *Donate_SystemTrayIcon = new QAction(this);
     QAction *Pause_SystemTrayIcon = new QAction(this);
     QAction *Start_SystemTrayIcon = new QAction(this);
-    QAction *BecomePatron_SystemTrayIcon = new QAction(this);
-    QAction *TopSupportersList_SystemTrayIcon = new QAction(this);
     //================= 输出路径 lineEdit 的右键菜单 ==============
     void Init_ActionsMenu_lineEdit_outputPath();
     QAction *OpenFolder_lineEdit_outputPath = new QAction(this);
@@ -640,7 +596,6 @@ public:
     QAction *RemoveALL_image = new QAction(this);
     QAction *RemoveALL_gif = new QAction(this);
     QAction *RemoveALL_video = new QAction(this);
-    QMutex ExecuteCMD_batFile_QMutex;
     void Del_TempBatFile();
     //=====================================================
     void comboBox_UpdateChannel_setCurrentIndex_self(int index);
@@ -680,17 +635,9 @@ public:
     //===
     QString Anime4k_PreLoad_Settings();
     QString Anime4k_PreLoad_Settings_Str = "";
-    QString RealESRGAN_NCNN_Vulkan_PreLoad_Settings_Str = "";
-    QString RealCUGAN_NCNN_Vulkan_PreLoad_Settings_Str = "";
-    QString Rife_v4_PreLoad_Settings_Str = "";
     QString HDNDenoiseLevel_image = "";
     QString HDNDenoiseLevel_gif = "";
     QString HDNDenoiseLevel_video = "";
-    //================== 计算临时放大倍率 ====================
-    int Calculate_Temporary_ScaleRatio_W2xNCNNVulkan(int ScaleRatio);
-    int TotalNumOfThreads_ImagesResize_Folder_MultiThread;
-    int RunningNumOfThreads_ImagesResize_Folder_MultiThread;
-    QMutex QMutex_ResizeImage_MultiThread;
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
     std::optional<bool> APNG_isAnimatedPNG(int rowNum);
@@ -1043,21 +990,10 @@ private slots:
     void on_pushButton_ShowMultiGPUSettings_RealsrNcnnVulkan_clicked();
 
 private:
-    void on_pushButton_ShowMultiGPUSettings_RealESRGAN_clicked();
 
     void on_pushButton_Add_TileSize_RealESRGAN_clicked();
 
     void on_pushButton_Minus_TileSize_RealESRGAN_clicked();
-
-    void on_checkBox_MultiGPU_RealESRGAN_clicked();
-
-    void on_checkBox_MultiGPU_RealESRGAN_stateChanged(int arg1);
-
-    void on_comboBox_GPUIDs_MultiGPU_RealESRGAN_currentIndexChanged(int index);
-
-    void on_checkBox_isEnable_CurrentGPU_MultiGPU_RealESRGAN_clicked();
-
-    void on_spinBox_TileSize_CurrentGPU_MultiGPU_RealESRGAN_valueChanged(int arg1);
 
     void on_pushButton_DetectGPU_RealESRGAN_clicked();
 
@@ -1087,23 +1023,9 @@ private:
 
     void on_pushButton_Minus_TileSize_RealCUGAN_clicked();
 
-    void on_pushButton_DetectGPU_RTXSuperRes_clicked();
-
-    void on_pushButton_DetectGPU_IFRNet_clicked();
-
 private slots:
 
-    void on_checkBox_DisableDenoise_RTXSuperRes_clicked();
-
-    void on_checkBox_DisableDenoise_RTXSuperRes_stateChanged(int arg1);
-
-    void on_checkBox_PrioritizeQuality_RTXSuperRes_clicked();
-
-    void on_checkBox_PrioritizeQuality_RTXSuperRes_stateChanged(int arg1);
-
     void on_checkBox_isCompatible_RTXSuperRes_clicked();
-
-    void on_pushButton_InstallMaxineSDK_RTXSuperRes_clicked();
 
     void on_checkBox_HDNMode_Anime4k_stateChanged(int arg1);
 

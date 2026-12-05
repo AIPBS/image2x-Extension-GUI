@@ -32,7 +32,6 @@
  *
  * For this reconstructed version:
  *   - Returns an error message that Maxine is unavailable
- *   - The pushButton_InstallMaxineSDK_RTXSuperRes is shared with RTX Super-Res
  */
 
 /*

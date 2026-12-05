@@ -7920,40 +7920,6 @@ padding:10px;
                  </item>
                 </layout>
                </widget>
-               <widget class="QWidget" name="tab_RTXSuperRes">
-                <attribute name="title">
-                 <string notr="true">RTX Super-Res</string>
-                </attribute>
-                <attribute name="toolTip">
-                 <string>NVIDIA RTX Super Resolution (RTX VSR):
-- Fast, lightweight upscaler for RTX GPUs (30-series+).
-- Uses NVIDIA driver-level AI upscaling.
-- Requires NVIDIA Broadcast SDK for Maxine features.</string>
-                </attribute>
-                <layout class="QGridLayout" name="gridLayout_RTXSuperRes">
-                 <property name="leftMargin"><number>6</number></property>
-                 <property name="topMargin"><number>6</number></property>
-                 <property name="rightMargin"><number>6</number></property>
-                 <property name="bottomMargin"><number>6</number></property>
-                 <item row="0" column="0" colspan="2">
-                  <widget class="QCheckBox" name="checkBox_PrioritizeQuality_RTXSuperRes">
-                   <property name="text"><string>Prioritize Image Quality</string></property>
-                   <property name="checked"><bool>true</bool></property>
-                  </widget>
-                 </item>
-                 <item row="1" column="0" colspan="2">
-                  <widget class="QCheckBox" name="checkBox_DisableDenoise_RTXSuperRes">
-                   <property name="text"><string>Always Disable Denoise</string></property>
-                  </widget>
-                 </item>
-                 <item row="2" column="0" colspan="2">
-                  <widget class="QPushButton" name="pushButton_InstallMaxineSDK_RTXSuperRes">
-                   <property name="text"><string>Install NVIDIA Broadcast SDK (Maxine)</string></property>
-                   <property name="toolTip"><string>Install NVIDIA Maxine SDK for enhanced AI video effects.</string></property>
-                  </widget>
-                 </item>
-                </layout>
-               </widget>
               </widget>
              </item>
             </layout>

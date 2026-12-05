@@ -59,64 +59,6 @@
 // ============================================================================
 
 /*
- * Handle click on the "Install NVIDIA Broadcast SDK (Maxine)" push button.
- * This provides information about where to download the SDK.
- */
-void MainWindow::on_pushButton_InstallMaxineSDK_RTXSuperRes_clicked()
-{
-    QMessageBox *MSG = new QMessageBox();
-    MSG->setWindowTitle(tr("Install NVIDIA Broadcast SDK"));
-    MSG->setText(
-        tr("NVIDIA Maxine Video Effects SDK provides advanced AI-powered "
-           "video effects including:\n\n"
-           "- Super Resolution\n"
-           "- Artifact Reduction\n"
-           "- Video Denoising\n"
-           "- Virtual Background\n\n"
-           "Download from: https://developer.nvidia.com/maxine\n\n"
-           "After installation, make the NVIDIA VFX SDK Core and "
-           "nvvfxvideosuperres feature available to this application."));
-    MSG->setIcon(QMessageBox::Information);
-    MSG->setModal(true);
-    MSG->show();
-}
-
-/*
- * Handle state change on checkBox_PrioritizeQuality_RTXSuperRes.
- */
-void MainWindow::on_checkBox_PrioritizeQuality_RTXSuperRes_stateChanged(int)
-{
-    if (ui->checkBox_PrioritizeQuality_RTXSuperRes->isChecked())
-    {
-        emit Send_TextBrowser_NewMessage(
-            tr("RTX Super-Res: Quality mode set to [Prioritize Quality]. "
-               "Processing will be slower but quality will be higher."));
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(
-            tr("RTX Super-Res: Quality mode set to [Balanced]."));
-    }
-}
-
-/*
- * Handle state change on checkBox_DisableDenoise_RTXSuperRes.
- */
-void MainWindow::on_checkBox_DisableDenoise_RTXSuperRes_stateChanged(int)
-{
-    if (ui->checkBox_DisableDenoise_RTXSuperRes->isChecked())
-    {
-        emit Send_TextBrowser_NewMessage(
-            tr("RTX Super-Res: Denoising disabled."));
-    }
-    else
-    {
-        emit Send_TextBrowser_NewMessage(
-            tr("RTX Super-Res: Denoising enabled (default)."));
-    }
-}
-
-/*
  * Handle the isCompatible checkbox for RTX Super-Res.
  * Since this is a stub, it always reads as unchecked.
  */
@@ -141,10 +83,3 @@ void MainWindow::on_checkBox_isCompatible_RTXSuperRes_clicked()
     MSG->show();
 }
 
-void MainWindow::on_checkBox_PrioritizeQuality_RTXSuperRes_clicked()
-{
-}
-
-void MainWindow::on_checkBox_DisableDenoise_RTXSuperRes_clicked()
-{
-}

@@ -45,8 +45,6 @@ void MainWindow::FinishStillImageOutcome(int rowNum, const QString &original, co
         emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, status);
     }
     emit Send_progressbar_Add();
-    QMutexLocker locker(&mutex_ThreadNumRunning);
-    --ThreadNumRunning;
 }
 
 std::optional<QMap<QString,int>> MainWindow::Image_Gif_Read_Resolution(QString SourceFileFullPath)

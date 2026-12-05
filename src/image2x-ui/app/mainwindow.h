@@ -213,7 +213,6 @@ public:
     int Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Realsr放大图片线程
     //=========================
     int Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel);
-    void DenoiseLevelSpinboxSetting_Anime4k();
     //=================================
     int Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel);//Converter放大图片线程
     //===================================
@@ -237,10 +236,6 @@ public:
 
     void Wait_waifu2x_stop();//等待waifu2x主线程完全停止所有子线程的看门狗线程
     std::atomic_bool waifu2x_STOP{false};//负责通知waifu2x主线程及其子线程的停止信号
-
-    std::atomic_int ThreadNumRunning{0};//正在运行的waifu2x线程数量
-
-    QMutex mutex_ThreadNumRunning;//监管总线程数量的mutex
 
     int Waifu2x_DetectGPU();//检测可用gpu(for vulkan)
     QStringList Available_GPUID;//可用GPU ID列表

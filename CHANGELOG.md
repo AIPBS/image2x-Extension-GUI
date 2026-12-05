@@ -5,6 +5,8 @@
 ### Removed
 - Drop Windows and macOS support, including their platform branches, engine
   binaries and build targets. Linux is the only supported platform.
+- Remove the write-only running-worker counter and its mutex; the queue watch
+  answers from the core's own slot table.
 
 ### Changed
 - Dead members and empty compatibility handlers removed after the move into the

@@ -303,7 +303,6 @@ void MainWindow::on_pushButton_Start_clicked()
     //============== 数值初始化 ==================
     waifu2x_STOP = false;
     backendClient->setImageJobsStopped(false);
-    ThreadNumRunning = 0;
     Progressbar_MaxVal = 0;
 
 
@@ -503,10 +502,7 @@ int MainWindow::Waifu2xMainThread()
         if (!handler) return false;
         if (claimed.value(QStringLiteral("parallel")).toBool())
         {
-            // The engine finishes this job and releases its counted slot.
-            mutex_ThreadNumRunning.lock();
-            ++ThreadNumRunning;
-            mutex_ThreadNumRunning.unlock();
+            // The queue counts this worker's slot until the engine returns.
             imageFutures.append(QtConcurrent::run([this, handler, phase, row, reportRow] {
                 handler(row, 0);
                 reportRow(phase, row, QStringLiteral("finished"));
@@ -716,7 +712,6 @@ void MainWindow::Waifu2x_Finished_manual()
     ui->groupBox_CustRes->setEnabled(1);
     ui->checkBox_DisableResize_gif->setEnabled(1);
     //=================== 数值恢复 ================================
-    ThreadNumRunning = 0;
     Progressbar_MaxVal = 0;
 
 

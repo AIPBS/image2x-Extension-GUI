@@ -138,9 +138,6 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         && result.value("succeeded").toBool();
     if ((waifu2x_STOP || QProcess_stop) && !completed) {
         emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
         return 0;
     }
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
@@ -232,62 +229,4 @@ void MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k()
     Delay_sec_sleep(5);
     isForceRetryClicked_QMutex.unlock();
     emit Send_SetEnable_pushButton_ForceRetry_self();
-}
-
-void MainWindow::DenoiseLevelSpinboxSetting_Anime4k()
-{
-    if(ui->checkBox_ACNet_Anime4K->isChecked()&&ui->checkBox_HDNMode_Anime4k->isChecked())
-    {
-        if(ui->comboBox_Engine_Image->currentIndex()==3)
-        {
-            ui->spinBox_DenoiseLevel_image->setRange(1,3);
-            ui->spinBox_DenoiseLevel_image->setValue(1);
-            ui->spinBox_DenoiseLevel_image->setEnabled(1);
-            ui->spinBox_DenoiseLevel_image->setToolTip(tr("Range:1~3"));
-            ui->label_ImageDenoiseLevel->setToolTip(tr("Range:1~3"));
-        }
-        if(ui->comboBox_Engine_GIF->currentIndex()==3)
-        {
-            ui->spinBox_DenoiseLevel_gif->setRange(1,3);
-            ui->spinBox_DenoiseLevel_gif->setValue(1);
-            ui->spinBox_DenoiseLevel_gif->setEnabled(1);
-            ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Range:1~3"));
-            ui->label_GIFDenoiseLevel->setToolTip(tr("Range:1~3"));
-        }
-        if(ui->comboBox_Engine_Video->currentIndex()==2)
-        {
-            ui->spinBox_DenoiseLevel_video->setRange(1,3);
-            ui->spinBox_DenoiseLevel_video->setValue(1);
-            ui->spinBox_DenoiseLevel_video->setEnabled(1);
-            ui->spinBox_DenoiseLevel_video->setToolTip(tr("Range:1~3"));
-            ui->label_VideoDenoiseLevel->setToolTip(tr("Range:1~3"));
-        }
-    }
-    else
-    {
-        if(ui->comboBox_Engine_Image->currentIndex()==3)
-        {
-            ui->spinBox_DenoiseLevel_image->setRange(-1,0);
-            ui->spinBox_DenoiseLevel_image->setValue(-1);
-            ui->spinBox_DenoiseLevel_image->setEnabled(0);
-            ui->spinBox_DenoiseLevel_image->setToolTip(tr("Due to current settings, you can\'t adjust denoise level."));
-            ui->label_ImageDenoiseLevel->setToolTip(tr("Due to current settings, you can\'t adjust denoise level."));
-        }
-        if(ui->comboBox_Engine_GIF->currentIndex()==3)
-        {
-            ui->spinBox_DenoiseLevel_gif->setRange(-1,0);
-            ui->spinBox_DenoiseLevel_gif->setValue(-1);
-            ui->spinBox_DenoiseLevel_gif->setEnabled(0);
-            ui->spinBox_DenoiseLevel_gif->setToolTip(tr("Due to current settings, you can\'t adjust denoise level."));
-            ui->label_GIFDenoiseLevel->setToolTip(tr("Due to current settings, you can\'t adjust denoise level."));
-        }
-        if(ui->comboBox_Engine_Video->currentIndex()==2)
-        {
-            ui->spinBox_DenoiseLevel_video->setRange(-1,0);
-            ui->spinBox_DenoiseLevel_video->setValue(-1);
-            ui->spinBox_DenoiseLevel_video->setEnabled(0);
-            ui->spinBox_DenoiseLevel_video->setToolTip(tr("Due to current settings, you can\'t adjust denoise level."));
-            ui->label_VideoDenoiseLevel->setToolTip(tr("Due to current settings, you can\'t adjust denoise level."));
-        }
-    }
 }

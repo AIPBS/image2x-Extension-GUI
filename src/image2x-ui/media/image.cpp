@@ -25,8 +25,6 @@ void MainWindow::Image_ProcessingFailed(int rowNum, const QString &reason)
                                     + Table_model_image->item(rowNum,2)->text());
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
     emit Send_progressbar_Add();
-    QMutexLocker locker(&mutex_ThreadNumRunning);
-    --ThreadNumRunning;
 }
 /*
 读取图片和GIF的分辨率

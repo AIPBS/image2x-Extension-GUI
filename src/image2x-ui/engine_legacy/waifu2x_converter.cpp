@@ -106,9 +106,6 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         && result.value("succeeded").toBool();
     if ((waifu2x_STOP || QProcess_stop) && !completed) {
         emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
         return 0;
     }
     if (!completed) {

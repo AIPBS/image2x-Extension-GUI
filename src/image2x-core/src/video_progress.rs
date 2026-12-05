@@ -120,16 +120,16 @@ pub fn initialize(config: &VideoConfig) -> Result<(), String> {
 
 /// Persist one complete checkpoint without discarding other INI sections.
 pub fn write(progress: &Progress) -> Result<(), String> {
-    write_inner(progress, None, None, None)
+    write_inner(progress, None, None, None, None)
 }
 
 /// Persist interpolation EOF state together with its ordinary checkpoint fields.
-pub(crate) fn write_eof(progress: &Progress, duration: i32, pending: bool, complete: bool) -> Result<(), String> {
+pub(crate) fn write_eof(progress: &Progress, duration: i32, pending: bool, complete: bool, prepared_split: bool) -> Result<(), String> {
     if duration <= 0 || (pending && complete) { return Err("invalid video EOF checkpoint".into()); }
-    write_inner(progress, Some(duration), Some(pending), Some(complete))
+    write_inner(progress, Some(duration), Some(pending), Some(complete), Some(prepared_split))
 }
 
-fn write_inner(progress: &Progress, duration: Option<i32>, pending: Option<bool>, complete: Option<bool>) -> Result<(), String> {
+fn write_inner(progress: &Progress, duration: Option<i32>, pending: Option<bool>, complete: Option<bool>, prepared_split: Option<bool>) -> Result<(), String> {
     let mut values = vec![
         ("StartTime", progress.start_time.to_string()),
         ("isSplitComplete", progress.split_complete.to_string()),
@@ -145,6 +145,7 @@ fn write_inner(progress: &Progress, duration: Option<i32>, pending: Option<bool>
     }
     if let Some(pending) = pending { values.push(("EofSplit", pending.to_string())); }
     if let Some(complete) = complete { values.push(("EofComplete", complete.to_string())); }
+    if let Some(prepared_split) = prepared_split { values.push(("PreparedSplit", prepared_split.to_string())); }
     update(&progress.path, &[("Progress", values)])
 }
 

@@ -137,6 +137,7 @@ fn legacy_identity_matches(root: &Path, existing: &Value, identity: &Value, sour
 fn owned_workspace(
     request: &Request, media: &MediaSettings, source: &Path,
     original_source: Option<&Path>, reuse_cache: bool,
+    prepared_identity: Option<&str>,
 ) -> Result<PathBuf, String> {
     if media.cache_key.is_empty() {
         return Err("video cache settings identity is missing".into());
@@ -152,7 +153,7 @@ fn owned_workspace(
     }
     let metadata = fs::metadata(source).map_err(|e| format!("video source: {e}"))?;
     let content_identity = original_source.is_some() && reuse_cache;
-    let identity = if content_identity {
+    let mut identity = if content_identity {
         let original = original.as_ref().ok_or("original video source is missing")?;
         json!({"identity_version": "content-v1", "source": path(original)?,
             "settings": media, "upscale": request.settings, "segment_enabled": request.segment_enabled,
@@ -164,6 +165,9 @@ fn owned_workspace(
             "modified_ns": modified.to_string(), "settings": media, "upscale": request.settings,
             "segment_enabled": request.segment_enabled, "segment_duration": request.segment_duration})
     };
+    if let Some(prepared_identity) = prepared_identity {
+        identity["prepared_input"] = json!(prepared_identity);
+    }
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
@@ -188,7 +192,7 @@ fn owned_workspace(
             }
             let existing: Value = serde_json::from_slice(&fs::read(&owner).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("video cache identity: {e}"))?;
-            if existing != identity && !(content_identity
+            if existing != identity && !(prepared_identity.is_none() && content_identity
                 && legacy_identity_matches(&root, &existing, &identity, metadata.len(), &media.cache_key)) {
                 return Err("video cache belongs to another source or settings".into());
             }
@@ -260,13 +264,15 @@ pub(crate) fn run(
     progress: Option<&crate::video_job_progress::Lease>,
     allow_empty: bool,
     protect_split: bool,
+    prepared_input: Option<(&Path, &str)>,
 ) -> Result<Value, String> {
     if !matches!((media.start_seconds, media.duration_seconds), (None, None) | (Some(_), Some(1..)))
         && !(allow_empty && media.start_seconds.is_some() && media.duration_seconds.is_none()) {
         return Err("invalid video segment bounds".into());
     }
     let source = video_media::canonical_file(&request.input_path)?;
-    let workspace = owned_workspace(request, media, &source, original_source, reuse_cache)?;
+    let workspace = owned_workspace(request, media, &source, original_source, reuse_cache,
+        prepared_input.map(|(_, identity)| identity))?;
     let lock = workspace.join(".image2x-preparing");
     fs::create_dir(&lock).map_err(|e| format!("video cache is busy or recovery is required at {}: {e}", lock.display()))?;
     let mut lease = Lease { path: lock, retain: false };
@@ -274,7 +280,9 @@ pub(crate) fn run(
     let mut warnings = Vec::new();
     let outcome = (|| -> Result<Value, String> {
         let is_mp4 = source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
-        let input = if is_mp4 && !vfr {
+        let input = if let Some((input, _)) = prepared_input {
+            video_media::canonical_file(path(input)?.as_str())?
+        } else if is_mp4 && !vfr {
             source.clone()
         } else {
             if let Some(progress) = progress { progress.stage("converting")?; }
@@ -310,8 +318,11 @@ pub(crate) fn run(
         let digits = count.to_string().len();
         let audio = workspace.join("audio.wav");
         let audio_done = workspace.join("audio.done");
-        if let Some(progress) = progress { progress.stage("audio")?; }
-        let mut audio_available = has_audio(&input, &workspace, deadline, cancel)?;
+        if prepared_input.is_none() {
+            if let Some(progress) = progress { progress.stage("audio")?; }
+        }
+        let mut audio_available = if prepared_input.is_some() { false }
+            else { has_audio(&input, &workspace, deadline, cancel)? };
         if audio_available && !finished_file(&workspace, &audio, &audio_done, &mut recovered)? {
             let extraction = video_media::run_scoped(&VideoMediaRequest::ExtractAudio {
                 input_path: path(&input)?, output_path: path(&audio)?, timeout_ms: 1,

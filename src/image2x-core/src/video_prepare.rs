@@ -72,6 +72,7 @@ fn run_inner(
     reuse_cache: bool,
     allow_empty: bool,
     protect_split: bool,
+    prepared_input: Option<(&Path, &str)>,
 ) -> Result<Value, String> {
     if request.segment_duration <= 0 {
         return Err("invalid video segment duration".into());
@@ -155,7 +156,7 @@ fn run_inner(
         } else {
             None
         };
-        crate::video_prepare_media::run(request, media, &metadata, variable_frame_rate, legacy, Path::new(config), original_source, reuse_cache, deadline, cancel, progress, allow_empty, protect_split)?
+        crate::video_prepare_media::run(request, media, &metadata, variable_frame_rate, legacy, Path::new(config), original_source, reuse_cache, deadline, cancel, progress, allow_empty, protect_split, prepared_input)?
     } else {
         Value::Null
     };
@@ -172,7 +173,7 @@ pub(crate) fn run_scoped(
     deadline: Instant,
     cancel: &Cancellation,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, None, None, true, false, false)
+    run_inner(request, deadline, cancel, None, None, true, false, false, None)
 }
 
 /// Prepare while updating the coordinator's job-scoped progress lease.
@@ -182,7 +183,7 @@ pub(crate) fn run_scoped_with_progress(
     cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, Some(progress), None, true, false, false)
+    run_inner(request, deadline, cancel, Some(progress), None, true, false, false, None)
 }
 
 /// Prepare a private source snapshot with original-path naming.
@@ -200,7 +201,7 @@ pub(crate) fn run_scoped_with_source(
     cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, false, false)
+    run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, false, false, None)
 }
 
 /// Segment extraction distinguishes a successful empty range from an error.
@@ -219,8 +220,9 @@ impl SegmentPreparation {
 pub(crate) fn run_scoped_segment(
     request: &Request, original_source: &Path, reuse_cache: bool, deadline: Instant,
     cancel: &Cancellation, progress: &crate::video_job_progress::Lease, protect_split: bool,
+    prepared_input: Option<(&Path, &str)>,
 ) -> Result<SegmentPreparation, String> {
-    let result = run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, true, protect_split)?;
+    let result = run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, true, protect_split, prepared_input)?;
     if cancel.is_cancelled() { return Err("video preparation cancelled".into()); }
     if Instant::now() >= deadline { return Err("video preparation timed out".into()); }
     match result["prepared"]["frame_count"].as_u64() {

@@ -86,7 +86,16 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
                 .and_then(|owner| owner["settings"]["duration_seconds"].as_u64())
                 .and_then(|v| u32::try_from(v).ok());
             let eof_split = matches!(text("Progress/EofSplit"), Some("true" | "1"));
-            let frames = if eof_split {
+            let prepared_split = match text("Progress/PreparedSplit") {
+                None | Some("false" | "0" | "") => false,
+                Some("true" | "1") => true,
+                _ => return Err("invalid prepared video split checkpoint".into()),
+            };
+            let frames = if eof_split && prepared_split {
+                cache.join(format!("segment-{start}-eof-prepared")).join("frames")
+            } else if prepared_split {
+                cache.join(format!("segment-{start}-{duration}-prepared")).join("frames")
+            } else if eof_split {
                 cache.join(format!("segment-{start}-eof")).join("frames")
             } else if start == 0 && root_duration == Some(duration) {
                 protect_root_split = true;
@@ -144,7 +153,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
     };
     let first_segment = if job.segment_duration.is_some() {
         Some(crate::video_prepare::run_scoped_segment(
-            &preparation_request, &source, digest.is_some(), deadline, &cancel, &progress, protect_root_split))
+            &preparation_request, &source, digest.is_some(), deadline, &cancel, &progress, protect_root_split, None))
     } else { None };
     let prepared = match first_segment.as_ref() {
         Some(Ok(value)) => Ok(value.value().clone()),

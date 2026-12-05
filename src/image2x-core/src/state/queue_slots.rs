@@ -24,8 +24,8 @@ pub enum SlotRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct PlannedRow {
-    row: usize,
-    run: bool,
+    pub(crate) row: usize,
+    pub(crate) run: bool,
 }
 
 #[derive(Default)]

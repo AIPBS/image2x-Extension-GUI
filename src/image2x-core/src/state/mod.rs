@@ -18,6 +18,7 @@ pub(crate) mod finish_transaction;
 pub(crate) mod progress_watch;
 pub(crate) mod qt_ini;
 pub(crate) mod queue;
+pub mod queue_driver;
 pub mod queue_progress;
 pub mod queue_slots;
 pub mod resolution_state;

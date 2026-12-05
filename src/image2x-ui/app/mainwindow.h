@@ -264,7 +264,6 @@ public:
     std::atomic_bool waifu2x_STOP{false};//负责通知waifu2x主线程及其子线程的停止信号
     std::atomic_bool waifu2x_STOP_confirm{false};//返回给waifu2x停止看门狗的信号
 
-    std::atomic_int ThreadNumMax{0};//waifu2x放大线程最大值
     std::atomic_int ThreadNumRunning{0};//正在运行的waifu2x线程数量
 
     QMutex mutex_ThreadNumRunning;//监管总线程数量的mutex

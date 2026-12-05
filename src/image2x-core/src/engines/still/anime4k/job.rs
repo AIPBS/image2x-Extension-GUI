@@ -1,6 +1,6 @@
 //! Complete Anime4K still-image processing under one cancellation lifetime.
-use crate::engines::anime4k_image::{ImageRequest, Settings};
-use crate::engines::waifu2x_image::{run_in_scope, Request};
+use crate::engines::still::anime4k::image::{ImageRequest, Settings};
+use crate::engines::still::image::{run_in_scope, Request};
 use crate::image::image_media_request::ImageMediaRequest;
 use crate::ipc::frame_cancel::Cancellation;
 use serde::Deserialize;
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[serde(untagged)]
 enum EngineSettings {
     Anime(Settings),
-    Converter(crate::engines::converter_image::Settings),
+    Converter(crate::engines::still::converter::Settings),
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,7 +94,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
         .find(|record| record.engine == engine && record.available)
         .ok_or_else(|| format!("{engine} runtime is unavailable"))?;
     if engine == "waifu2x-converter" {
-        crate::engines::converter_image::validate_models(&runtime.directory, job.denoise)?;
+        crate::engines::still::converter::validate_models(&runtime.directory, job.denoise)?;
     }
     let program = runtime
         .executable
@@ -193,7 +193,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             .ok_or("invalid staging path")?
             .to_owned();
         if job.allocate_gpu {
-            let device = preparation!(crate::engines::waifu2x_gpu::allocate(id, 1, &cancel))
+            let device = preparation!(crate::engines::still::gpu::allocate(id, 1, &cancel))
                 .into_iter()
                 .next()
                 .ok_or("missing Anime4K GPU selection")?;
@@ -204,7 +204,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 .map_err(|_| "invalid Anime4K GPU platform")?;
             match &mut job.settings {
                 EngineSettings::Anime(settings) => {
-                    settings.gpu = Some(crate::engines::anime4k_image::Gpu {
+                    settings.gpu = Some(crate::engines::still::anime4k::image::Gpu {
                         platform_id,
                         device_id: device.tile,
                     })
@@ -226,9 +226,9 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     timeout_ms: job.timeout_ms,
                     retry_count,
                 };
-                crate::engines::anime4k_image::plan(&request)?
+                crate::engines::still::anime4k::image::plan(&request)?
             }
-            EngineSettings::Converter(settings) => crate::engines::converter_image::plan(
+            EngineSettings::Converter(settings) => crate::engines::still::converter::plan(
                 &source,
                 &scaled,
                 scale_value,
@@ -237,7 +237,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 settings,
             )?,
         };
-        let (result, attempts) = crate::engines::anime4k_image::run_attempts(
+        let (result, attempts) = crate::engines::still::anime4k::image::run_attempts(
             program,
             &runtime.directory,
             stage,

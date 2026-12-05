@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 
-use crate::engines::realcugan_plan::{self, RealcuganPlan, RealcuganPlanRequest};
+use crate::engines::still::real::realcugan::{
+    self as realcugan_plan, RealcuganPlan, RealcuganPlanRequest,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct SrmdDevice {

@@ -1,5 +1,5 @@
 //! Two-attempt Real-ESRGAN still-image job.
-use crate::engines::realesrgan_plan::{self, RealEsrganPlanRequest};
+use crate::engines::still::realesrgan::plan::{self as realesrgan_plan, RealEsrganPlanRequest};
 use crate::image::image_media_request::ImageMediaRequest;
 use crate::image::image_still::FinishStill;
 use crate::ipc::frame_cancel::Cancellation;
@@ -112,7 +112,7 @@ impl AttemptDirectory {
 pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
     let retry_signal =
-        crate::engines::waifu2x_retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
+        crate::engines::still::retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
     let retry_generation = retry_signal.current();
     run_in_scope(
         id,
@@ -128,7 +128,7 @@ pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, S
 pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
     let retry_signal =
-        crate::engines::waifu2x_retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
+        crate::engines::still::retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
     let retry_generation = retry_signal.current();
     let (anime, model_index) = if let Some(style) = job.style_index {
         let anime = style == 0;
@@ -296,7 +296,7 @@ fn run_in_scope(
     id: &str,
     application: &Path,
     cancel: &Cancellation,
-    retry_signal: &crate::engines::waifu2x_retry::Lease,
+    retry_signal: &crate::engines::still::retry::Lease,
     mut retry_generation: u64,
     job: &mut Job,
     source_prepared: bool,
@@ -415,7 +415,7 @@ fn run_in_scope(
                 let mut prepare =
                     |index: usize, stage: &ImageJobStage| -> Result<Vec<String>, String> {
                         if job.plan.tta && job.plan.gpu_on_demand && assigned[index].is_none() {
-                            let device = crate::engines::waifu2x_gpu::allocate(id, 1, &child)?
+                            let device = crate::engines::still::gpu::allocate(id, 1, &child)?
                                 .into_iter()
                                 .next()
                                 .ok_or("missing Real-ESRGAN GPU allocation")?;

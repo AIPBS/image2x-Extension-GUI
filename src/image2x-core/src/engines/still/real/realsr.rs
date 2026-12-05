@@ -1,6 +1,6 @@
 //! RealSR still-image scale and pass planning.
 
-use crate::engines::waifu2x_plan::Waifu2xStage;
+use crate::engines::still::waifu2x::plan::Waifu2xStage;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]

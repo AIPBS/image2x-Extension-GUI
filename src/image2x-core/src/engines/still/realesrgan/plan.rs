@@ -1,6 +1,6 @@
 //! Still-image pass planning for Real-ESRGAN NCNN.
 
-use crate::engines::waifu2x_plan::Waifu2xStage;
+use crate::engines::still::waifu2x::plan::Waifu2xStage;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]

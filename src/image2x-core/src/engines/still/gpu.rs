@@ -1,5 +1,5 @@
 //! On-demand GPU allocation for a live Waifu still-image job.
-use crate::engines::waifu2x_plan::Waifu2xDevice;
+use crate::engines::still::waifu2x::plan::Waifu2xDevice;
 use crate::ipc::frame_cancel::Cancellation;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

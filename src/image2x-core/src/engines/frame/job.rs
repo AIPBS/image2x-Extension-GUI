@@ -2,7 +2,7 @@
 //!
 //! Explicit cancellation stops active passes; disconnect alone does not.
 
-use crate::engines::frame_process::{failure, run};
+use crate::engines::frame::pass::process::{failure, run};
 use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::FrameJob;
 use crate::runtime::process::ProcessResult;

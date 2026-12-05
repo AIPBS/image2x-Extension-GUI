@@ -10,7 +10,7 @@ use std::path::Path;
 pub enum Request {
     Run {
         #[serde(flatten)]
-        job: crate::engines::waifu2x_job::Job,
+        job: crate::engines::still::waifu2x::job::Job,
     },
     CompletionPlan {
         original: String,
@@ -65,7 +65,9 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
 pub fn run(id: &str, request: Request, application: &Path) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
     match request {
-        Request::Run { job } => crate::engines::waifu2x_job::run(id, job, application, &cancel),
+        Request::Run { job } => {
+            crate::engines::still::waifu2x::job::run(id, job, application, &cancel)
+        }
         other => run_in_scope(other, &cancel),
     }
 }

@@ -1,6 +1,6 @@
 //! Complete Waifu still-image job, including the alpha repair pass.
-use crate::engines::waifu2x_image::{run_in_scope, Request};
-use crate::engines::waifu2x_plan::{Waifu2xDevice, Waifu2xOptions, Waifu2xPlanRequest};
+use crate::engines::still::image::{run_in_scope, Request};
+use crate::engines::still::waifu2x::plan::{Waifu2xDevice, Waifu2xOptions, Waifu2xPlanRequest};
 use crate::ipc::frame_cancel::Cancellation;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -87,7 +87,7 @@ pub(crate) fn run(
         .executable
         .to_str()
         .ok_or("waifu2x executable path is not UTF-8")?;
-    let retry_signal = crate::engines::waifu2x_retry::Lease::register(id)?;
+    let retry_signal = crate::engines::still::retry::Lease::register(id)?;
     let mut retry_generation = retry_signal.current();
     let mut directory = job.directory.clone();
     for pass in 0..2 {
@@ -137,7 +137,7 @@ pub(crate) fn run(
             None
         };
         let names = &prepared["names"];
-        let plan = crate::engines::waifu2x_plan::plan(&Waifu2xPlanRequest {
+        let plan = crate::engines::still::waifu2x::plan::plan(&Waifu2xPlanRequest {
             input_path: source.clone(),
             directory: directory.clone(),
             base_name: string(names, "base_name")?.to_owned(),
@@ -152,7 +152,7 @@ pub(crate) fn run(
             };
             plan.stages.len()
         ];
-        let stages = crate::engines::waifu2x_plan::executable_stages(
+        let stages = crate::engines::still::waifu2x::plan::executable_stages(
             &plan,
             &Waifu2xOptions {
                 model: model.to_owned(),
@@ -180,7 +180,7 @@ pub(crate) fn run(
                     }
                     if assigned[index].is_none() {
                         assigned[index] = Some(
-                            crate::engines::waifu2x_gpu::allocate(id, 1, &child)?
+                            crate::engines::still::gpu::allocate(id, 1, &child)?
                                 .into_iter()
                                 .next()
                                 .ok_or("missing GPU allocation")?,

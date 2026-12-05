@@ -1,5 +1,5 @@
 //! Real-CUGAN and RealSR still-image jobs with one cancellation lifetime.
-use crate::engines::waifu2x_image::{run_real_in_scope, Request};
+use crate::engines::still::image::{run_real_in_scope, Request};
 use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
 use serde::Deserialize;
@@ -87,13 +87,11 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
         job.force_retry_count,
     )?;
     let lease = if job.multi_gpu {
-        Some(crate::engines::srmd_gpu::Lease::register_with_devices(
-            id, devices,
-        )?)
+        Some(crate::engines::still::srmd::gpu::Lease::register_with_devices(id, devices)?)
     } else {
         None
     };
-    let retry = crate::engines::waifu2x_retry::Lease::register_for(
+    let retry = crate::engines::still::retry::Lease::register_for(
         id,
         if is_cugan {
             "realcugan-ncnn-vulkan"
@@ -154,8 +152,8 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
         let base = field(names, "base_name")?.to_owned();
         let extension = field(names, "extension")?.to_owned();
         let (engine_scale, model, plan) = if is_cugan {
-            let plan = crate::engines::realcugan_plan::plan(
-                &crate::engines::realcugan_plan::RealcuganPlanRequest {
+            let plan = crate::engines::still::real::realcugan::plan(
+                &crate::engines::still::real::realcugan::RealcuganPlanRequest {
                     input_path: source.clone(),
                     directory: directory.clone(),
                     base_name: base,
@@ -163,11 +161,11 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                     scale,
                     denoise: job.denoise,
                     always_use_2x: job.always_use_2x,
-                    settings: Some(crate::engines::realcugan_plan::RealcuganSettings {
+                    settings: Some(crate::engines::still::real::realcugan::RealcuganSettings {
                         variant: job.variant,
                         multi_gpu: job.multi_gpu,
                         tta: Some(job.tta),
-                        devices: vec![crate::engines::realcugan_plan::RealcuganDevice {
+                        devices: vec![crate::engines::still::real::realcugan::RealcuganDevice {
                             gpu: job.gpu.clone(),
                             tile: job.tile.clone(),
                         }],
@@ -180,14 +178,14 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 plan.stages,
             )
         } else {
-            let plan = crate::engines::realsr_plan::plan(
-                &crate::engines::realsr_plan::RealsrPlanRequest {
+            let plan = crate::engines::still::real::realsr::plan(
+                &crate::engines::still::real::realsr::RealsrPlanRequest {
                     input_path: source.clone(),
                     directory: directory.clone(),
                     base_name: base,
                     extension,
                     scale,
-                    settings: Some(crate::engines::realsr_plan::RealsrSettings {
+                    settings: Some(crate::engines::still::real::realsr::RealsrSettings {
                         variant: job.variant,
                         engine_directory: runtime
                             .directory
@@ -196,7 +194,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                             .to_owned(),
                         tta: job.tta,
                         multi_gpu: job.multi_gpu,
-                        devices: vec![crate::engines::realsr_plan::RealsrDevice {
+                        devices: vec![crate::engines::still::real::realsr::RealsrDevice {
                             gpu: job.gpu.clone(),
                             tile: job.tile.clone(),
                         }],

@@ -133,8 +133,9 @@ pub(crate) fn run(request: RunRequest<'_>) -> Result<ProcessResult, String> {
                 let model = &model;
                 let worker = std::thread::Builder::new()
                     .spawn_scoped(scope, move || {
-                        let mut last =
-                            crate::engines::frame_process::failure("Caffe worker has no frames");
+                        let mut last = crate::engines::frame::pass::process::failure(
+                            "Caffe worker has no frames",
+                        );
                         for (input, output) in jobs.iter().skip(index).step_by(worker_count) {
                             if failed.load(Ordering::Acquire) || cancel.is_cancelled() {
                                 break;
@@ -168,7 +169,7 @@ pub(crate) fn run(request: RunRequest<'_>) -> Result<ProcessResult, String> {
                             if settings.process != "cpu" {
                                 args.extend(["--gpu".into(), device.gpu.to_string()]);
                             }
-                            last = crate::engines::frame_process::run(
+                            last = crate::engines::frame::pass::process::run(
                                 executable, &args, runtime, deadline, cancel,
                             );
                             if !last.started
@@ -213,7 +214,7 @@ pub(crate) fn run(request: RunRequest<'_>) -> Result<ProcessResult, String> {
         }
         match result {
             Some(result) => Ok(result),
-            None if cancel.is_cancelled() => Ok(crate::engines::frame_process::failure(
+            None if cancel.is_cancelled() => Ok(crate::engines::frame::pass::process::failure(
                 "Caffe processing cancelled",
             )),
             None => Err("Caffe has no frames".into()),

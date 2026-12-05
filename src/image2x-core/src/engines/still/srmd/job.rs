@@ -1,6 +1,6 @@
 //! SRMD still-image attempts under one cancellation and staging lifetime.
-use crate::engines::srmd_plan::{SrmdDevice, SrmdPlanRequest};
-use crate::engines::waifu2x_image::{run_in_scope, Request};
+use crate::engines::still::image::{run_in_scope, Request};
+use crate::engines::still::srmd::plan::{SrmdDevice, SrmdPlanRequest};
 use crate::ipc::frame_cancel::Cancellation;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -76,7 +76,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
     if let Some(directory) = &job.directory {
         return run_in_workspace(id, &job, application, directory);
     }
-    let workspace = crate::engines::srmd_workspace::Workspace::create(&job.original)?;
+    let workspace = crate::engines::still::srmd::workspace::Workspace::create(&job.original)?;
     let directory = workspace
         .path()
         .to_str()
@@ -189,11 +189,11 @@ fn run_in_workspace(
     };
     let model = model.to_str().ok_or("invalid image model path")?;
     let lease = if job.multi_gpu {
-        Some(crate::engines::srmd_gpu::Lease::register(id)?)
+        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
     } else {
         None
     };
-    let retry_signal = crate::engines::srmd_retry::Lease::register(id)?;
+    let retry_signal = crate::engines::still::srmd::retry::Lease::register(id)?;
     let mut retry_generation = retry_signal.current();
     for attempt in 0..2 {
         if cancel.is_cancelled() {
@@ -263,7 +263,7 @@ fn run_in_workspace(
         } else {
             source.clone()
         };
-        let mut plan = crate::engines::srmd_plan::plan(&SrmdPlanRequest {
+        let mut plan = crate::engines::still::srmd::plan::plan(&SrmdPlanRequest {
             input_path: input,
             directory: if engine == "srmd-cuda" {
                 working
@@ -333,7 +333,7 @@ fn run_in_workspace(
                 } else {
                     -1
                 };
-                crate::engines::caffe_frames::validate_models(Path::new(model), denoise)?;
+                crate::engines::still::caffe::validate_models(Path::new(model), denoise)?;
                 stage.args = vec![
                     "-i".into(),
                     stage.input_path.clone(),

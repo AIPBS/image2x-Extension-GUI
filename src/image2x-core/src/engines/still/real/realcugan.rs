@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::engines::waifu2x_plan::Waifu2xStage;
+use crate::engines::still::waifu2x::plan::Waifu2xStage;
 
 #[derive(Debug, Deserialize)]
 pub struct RealcuganPlanRequest {

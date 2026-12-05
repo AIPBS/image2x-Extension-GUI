@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::engines::frame_job::{run_scoped, ScopedFailure};
+use crate::engines::frame::job::{run_scoped, ScopedFailure};
 use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::FrameJob;
 use crate::media::video_job_progress;
@@ -144,7 +144,7 @@ pub(crate) fn run(request: RunRequest<'_>) -> Result<Output, Error> {
         || (!dain && !settings.fps_multiple.is_power_of_two())
         || settings.threads == 0
         || settings.attempts == 0
-        || settings.attempts > crate::engines::frame_job::MAX_INTERPOLATION_ATTEMPTS
+        || settings.attempts > crate::engines::frame::job::MAX_INTERPOLATION_ATTEMPTS
     {
         return Err(Error::Fatal("invalid interpolation settings".into()));
     }

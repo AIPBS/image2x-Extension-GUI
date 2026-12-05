@@ -172,6 +172,7 @@ pub(crate) fn run(
                     job.timeout_ms,
                     job.retry_count,
                     &cancellation,
+                    &mut None,
                 ),
                 None => (failure("Anime4K executable path is not UTF-8".into()), 0),
             },
@@ -193,6 +194,50 @@ pub(crate) fn run(
     Ok((result, attempts))
 }
 
+/// A forced retry signalled while the job runs; the core owns its count.
+pub(crate) struct ForcedRetry {
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    current: u64,
+}
+
+impl ForcedRetry {
+    pub(crate) fn new(generation: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Self {
+            generation: std::sync::Arc::clone(generation),
+            current: generation.load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+
+    /// Forced retries accepted since the last attempt.
+    fn accepted(&mut self) -> Option<u64> {
+        let next = self.generation.load(std::sync::atomic::Ordering::Acquire);
+        let accepted = next.saturating_sub(self.current);
+        self.current = next;
+        (accepted > 0).then_some(accepted)
+    }
+
+    fn pending(&self) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::Acquire) != self.current
+    }
+}
+
+fn charges(forced: &mut Option<ForcedRetry>, attempts_left: &mut u64, spent: &mut u64) -> bool {
+    // A forced retry pays for the attempts already spent and adds its own.
+    let Some(accepted) = forced.as_mut().and_then(ForcedRetry::accepted) else {
+        return false;
+    };
+    *attempts_left = (*attempts_left)
+        .saturating_sub(*spent)
+        .saturating_add(accepted)
+        .max(1);
+    *spent = 0;
+    true
+}
+
+fn attempts(spent: u64) -> u32 {
+    u32::try_from(spent).unwrap_or(u32::MAX)
+}
+
 pub(crate) fn run_attempts(
     program: &str,
     cwd: &Path,
@@ -200,16 +245,25 @@ pub(crate) fn run_attempts(
     timeout_ms: u64,
     retry_count: u32,
     cancellation: &Cancellation,
+    forced: &mut Option<ForcedRetry>,
 ) -> (ProcessResult, u32) {
-    for attempt in 0..=retry_count {
+    let mut attempts_left = u64::from(retry_count) + 1;
+    let mut spent = 0u64;
+    loop {
+        charges(forced, &mut attempts_left, &mut spent);
+        // A forced retry interrupts this attempt instead of the whole job.
+        let interruptible = forced.as_ref().map(|forced| {
+            cancellation.interruptible(std::sync::Arc::clone(&forced.generation), forced.current)
+        });
         let mut result = run_image_job_in_scope(
             program,
             cwd,
             std::slice::from_ref(&stage),
             timeout_ms,
             0,
-            cancellation,
+            interruptible.as_ref().unwrap_or(cancellation),
         );
+        spent += 1;
         if cuda_unavailable(&stage.args, &result.stderr) {
             result.output_valid = false;
             if !result.diagnostic.is_empty() {
@@ -218,16 +272,21 @@ pub(crate) fn run_attempts(
             result.diagnostic.push_str(
                 "Anime4K CUDA is unavailable: this engine was built without CUDA support",
             );
-            return (result, attempt.saturating_add(1));
+            return (result, attempts(spent));
         }
         if result.succeeded()
-            || attempt == retry_count
             || cancellation.is_cancelled()
             || result.diagnostic.contains("cleanup was not confirmed")
             || result.diagnostic.contains("cleanup unconfirmed")
             || (result.started && !result.finished)
         {
-            return (result, attempt.saturating_add(1));
+            return (result, attempts(spent));
+        }
+        if charges(forced, &mut attempts_left, &mut spent) {
+            continue;
+        }
+        if spent >= attempts_left {
+            return (result, attempts(spent));
         }
         // No registry lock is held while awaiting the next attempt.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -235,12 +294,15 @@ pub(crate) fn run_attempts(
             if cancellation.is_cancelled() {
                 result.output_valid = false;
                 result.diagnostic.push_str("; image job cancelled");
-                return (result, attempt.saturating_add(1));
+                return (result, attempts(spent));
+            }
+            // A forced retry restarts now instead of after the delay.
+            if forced.as_ref().is_some_and(|forced| forced.pending()) {
+                break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    (failure("Anime4K image retry failed".into()), 0)
 }
 
 pub(crate) fn cuda_unavailable(args: &[String], stderr: &str) -> bool {
@@ -264,7 +326,9 @@ fn failure(diagnostic: String) -> ProcessResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{cuda_unavailable, plan, GpgpuModel, Gpu, ImageRequest, Settings};
+    use super::{
+        charges, cuda_unavailable, plan, ForcedRetry, GpgpuModel, Gpu, ImageRequest, Settings,
+    };
 
     #[test]
     fn derives_the_anime4k_argument_list() {
@@ -324,5 +388,20 @@ mod tests {
         assert!(cuda_unavailable(&cuda, "CUDA is not supported\n"));
         assert!(!cuda_unavailable(&opencl, "CUDA is not supported\n"));
         assert!(!cuda_unavailable(&cuda, "CUDA device unavailable"));
+    }
+
+    #[test]
+    fn a_forced_retry_pays_for_the_attempts_already_spent() {
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut forced = Some(ForcedRetry::new(&generation));
+        let mut attempts_left = 2u64;
+        let mut spent = 1u64;
+        assert!(!charges(&mut forced, &mut attempts_left, &mut spent));
+        generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(charges(&mut forced, &mut attempts_left, &mut spent));
+        // The spent attempt is returned and the click grants its own attempt.
+        assert_eq!(attempts_left, 2);
+        assert_eq!(spent, 0);
+        assert!(!forced.as_ref().expect("retry signal").pending());
     }
 }

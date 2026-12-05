@@ -1,16 +1,31 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include "animation_request.h"
 #include "cancellable_request.h"
 #include "device_control_request.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include "gpu_selection_request.h"
 #include "media_planning_request.h"
+#include <QDebug>
 #include <QJsonArray>
 #include <QUuid>
-#include <chrono>
-#include <future>
+
+namespace {
+// The core answers every animation flow action; this only carries the request.
+QJsonObject animationFlow(BackendClient *backend, QJsonObject request)
+{
+    request.insert(QStringLiteral("type"), QStringLiteral("animation_flow"));
+    request.insert(QStringLiteral("id"),
+        QStringLiteral("animation-flow-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+    const QJsonObject response = backend->runRequestBlocking(
+        request, backend->requestDeadline(QStringLiteral("animation_flow")));
+    if (!response.value(QStringLiteral("ok")).toBool())
+        qWarning().noquote() << "Animation workflow:"
+            << response.value(QStringLiteral("data")).toObject()
+                   .value(QStringLiteral("message")).toString();
+    return response;
+}
+}
 
 void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
 {
@@ -76,7 +91,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const bool resize = geometry.value("resize_mode").toString() == QStringLiteral("exact");
     const int width = geometry.value("width").toInt();
     const int height = geometry.value("height").toInt();
-    const QJsonObject plan = AnimationRequest::flow(backendClient, {
+    const QJsonObject plan = animationFlow(backendClient, {
         {"action", "plan"}, {"source", source}, {"scale", requested},
         {"scale_label", QString("%1").arg(requested)}, {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
         {"custom_width", custom ? QJsonValue(width) : QJsonValue()},
@@ -89,7 +104,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const QString workspace = data.value("workspace").toString();
     const QString output = data.value("result").toString();
     const auto cleanup = [this, source, workspace] {
-        const QJsonObject result = AnimationRequest::flow(backendClient, {
+        const QJsonObject result = animationFlow(backendClient, {
             {"action", "cleanup"}, {"source", source}, {"workspace", workspace}});
         if (!result.value("ok").toBool())
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
@@ -155,6 +170,29 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const QString id = QStringLiteral("apng-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
     const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
+    const QJsonObject finishPolicy{
+        {"delete_original", ui->checkBox_DelOriginal->isChecked()},
+        {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
+        {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
+        {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
+        {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
+        {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
+        {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
+        {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}};
+    // The core classifies the raw finish flags before this request can touch a file.
+    QJsonObject classification = finishPolicy;
+    classification.insert(QStringLiteral("action"), QStringLiteral("classify"));
+    const QJsonObject destruction = animationFlow(backendClient, classification);
+    const QJsonObject destructionData = destruction.value(QStringLiteral("data")).toObject();
+    if (!destruction.value(QStringLiteral("ok")).toBool()
+        || !destructionData.value(QStringLiteral("destructive")).isBool()
+        || !destructionData.value(QStringLiteral("status")).isString()) {
+        cleanup();
+        fail(tr("Unable to classify APNG completion: ")
+            + destructionData.value(QStringLiteral("message")).toString());
+        return;
+    }
+    const QString finishedStatus = destructionData.value(QStringLiteral("status")).toString();
     QJsonObject request{
         {"type", "process_apng"}, {"id", id}, {"input_path", source}, {"output_path", output},
         {"engine", engine}, {"scale", scale}, {"always_use_2x", settings.value("always_use_2x")},
@@ -163,15 +201,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         {"width", width}, {"height", height}, {"disable_resize", false}, {"optimize", false},
         {"retry_count", retry.value("retry_count")},
         {"timeout_ms", timeout}, {"gpu_on_demand", gpuOnDemand},
-        {"finish", QJsonObject{
-            {"delete_original", ui->checkBox_DelOriginal->isChecked()},
-            {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
-            {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
-            {"trash_replaced", QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
-            {"output_directory", ui->checkBox_OutPath_isEnabled->isChecked() ? QJsonValue(OutPutFolder_main) : QJsonValue()},
-            {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
-            {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
-            {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}}}};
+        {"finish", finishPolicy}};
     if (gifPlan.value("include_engine_settings").toBool())
         request.insert(QStringLiteral("engine_settings"), settings);
     if (isFromImageList) {
@@ -265,7 +295,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const QString finalStatus = outcome.value("status").toString();
     const QString finalOutput = outcome.value("output_path").toString();
     if (!response.value("ok").toBool() || response.value("event").toString() != "apng_result"
-        || cancellationAccepted || (finalStatus != "Finished" && finalStatus != "Finished, original file deleted")
+        || cancellationAccepted || finalStatus != finishedStatus
         || finalOutput.isEmpty() || !QFileInfo(finalOutput).isFile()) {
         fail(outcome.value("message").toString(tr("APNG processing failed.")),
              cancellationAccepted);

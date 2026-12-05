@@ -13,8 +13,6 @@
 use crate::engines::still::{retry, srmd};
 use crate::runtime::engine_identity::{self, Workload};
 
-/// The Qt-side retry signal for RIFE/CAIN-style clients.
-pub(crate) const CLIENT_FAMILY: &str = "client";
 /// No registry owns this selector; the owner keeps its deferred signal.
 pub(crate) const DEFERRED_FAMILY: &str = "deferred";
 
@@ -39,22 +37,25 @@ pub(crate) fn image(engine_index: i64) -> Result<(&'static str, usize), String> 
         Some("realesrgan-ncnn-vulkan") => {
             retry::force_for("realesrgan-ncnn-vulkan").map(|count| ("realesrgan", count))
         }
-        Some("anime4k" | "waifu2x-converter") => Ok((CLIENT_FAMILY, 0)),
+        // Anime4K and the Converter accept retries inside their own job.
+        Some(engine @ ("anime4k" | "waifu2x-converter")) => {
+            retry::force_for(engine).map(|count| (engine, count))
+        }
         _ => Ok((DEFERRED_FAMILY, 0)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{image, CLIENT_FAMILY, DEFERRED_FAMILY};
+    use super::{image, DEFERRED_FAMILY};
 
     #[test]
     fn every_image_selector_routes_to_one_family() {
         for (index, family) in [
             (0, "waifu"),
-            (1, CLIENT_FAMILY),
+            (1, "waifu2x-converter"),
             (2, "srmd"),
-            (3, CLIENT_FAMILY),
+            (3, "anime4k"),
             (4, "srmd"),
             (5, "real"),
             (6, "srmd"),

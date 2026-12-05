@@ -13,6 +13,9 @@
   required in the Rust backend.
 - Leave cancellation outcome confirmation to the core's cancellation token
   instead of re-checking a reported success in the socket client.
+- Move the animation completion classification and the Anime4K/Converter
+  forced-retry cycle into the Rust backend, so the core answers destruction
+  before a file is touched and counts every accepted retry itself.
 - Dead members and empty compatibility handlers removed after the move into the
   Rust core.
 - Declare the per-kind request deadlines and the default frame engine in the

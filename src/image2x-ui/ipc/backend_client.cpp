@@ -338,32 +338,19 @@ QJsonObject BackendClient::runAnime4kStillBlocking(
     QJsonObject request, int timeoutMs, const std::function<void(const QString &, quint64)> &poll) const
 {
     const QString id = request.value(QStringLiteral("id")).toString();
-    quint64 generation = anime4kRetryGeneration.load();
-    quint64 cycle = 0;
-    // The retries the core derived for this request, minus what earlier runs used.
-    qint64 spent = 0;
-    for (;;) {
-        request.insert(QStringLiteral("spent_retry_count"),
-            int(qMin<qint64>(qMax<qint64>(0, spent), std::numeric_limits<int>::max())));
-        bool observed = false, accepted = false;
-        const QJsonObject response = CancellableRequest::run(this, request, timeoutMs, id,
-            [this, generation] { return imageJobsStopped.load() || anime4kRetryGeneration.load() != generation; },
-            &observed, &accepted, [&] { if (poll) poll(id, cycle); });
-        const quint64 next = anime4kRetryGeneration.load();
-        const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-        // A failed run the core confirms is the only one a forced retry restarts.
-        if (observed && accepted && !imageJobsStopped.load() && next != generation
-            && response.value(QStringLiteral("id")).toString() == id
-            && response.value(QStringLiteral("ok")).toBool()
-            && !data.value(QStringLiteral("succeeded")).toBool()) {
-            spent += qint64(data.value(QStringLiteral("attempts")).toInt())
-                - qint64(qMin<quint64>(next - generation, quint64(std::numeric_limits<int>::max())));
-            generation = next;
-            ++cycle;
-            continue;
-        }
-        return response;
+    bool observed = false, accepted = false;
+    // The core owns the retry cycle; the client only watches the stop flag.
+    QJsonObject response = CancellableRequest::run(this, request, timeoutMs, id,
+        [this] { return imageJobsStopped.load(); }, &observed, &accepted,
+        [&] { if (poll) poll(id, 0); });
+    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+    if (observed && accepted && response.value(QStringLiteral("ok")).toBool()
+        && data.value(QStringLiteral("succeeded")).toBool()) {
+        response.insert(QStringLiteral("ok"), false);
+        response.insert(QStringLiteral("data"), QJsonObject{{QStringLiteral("message"),
+            QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.")}});
     }
+    return response;
 }
 
 QJsonObject BackendClient::runWaifuImageBlocking(

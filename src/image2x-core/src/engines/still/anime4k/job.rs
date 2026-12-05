@@ -29,8 +29,6 @@ pub struct Job {
     timeout_ms: u64,
     configured_retry_count: i32,
     force_retry_count: i32,
-    #[serde(default)]
-    spent_retry_count: Option<i64>,
     aspect: String,
     format: String,
     quality: u32,
@@ -109,14 +107,16 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
         }
     }
     let scale_label = crate::image::still_options::scale_label(job.scale, job.custom);
-    let retry_count = crate::image::still_options::spent_retry_count(
-        crate::image::still_options::retry_count(
-            engine,
-            job.configured_retry_count,
-            job.force_retry_count,
-        )?,
-        job.spent_retry_count,
-    );
+    let retry_count = crate::image::still_options::retry_count(
+        engine,
+        job.configured_retry_count,
+        job.force_retry_count,
+    )?;
+    // The job accepts forced retries for as long as it runs; the core counts them.
+    let retry_signal = crate::engines::still::retry::Lease::register_for(id, engine)?;
+    let mut forced_retries = Some(crate::engines::still::anime4k::image::ForcedRetry::new(
+        &retry_signal.generation,
+    ));
     static NEXT_WORK: AtomicU64 = AtomicU64::new(0);
     let work = loop {
         let path = Path::new(&job.directory).join(format!(
@@ -244,6 +244,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             job.timeout_ms,
             retry_count,
             &cancel,
+            &mut forced_retries,
         );
         if !result.succeeded() {
             let confirmed = !result.diagnostic.contains("cleanup was not confirmed")

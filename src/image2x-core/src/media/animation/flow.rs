@@ -47,6 +47,54 @@ pub enum AnimationFlow {
         overwrite: bool,
         result: String,
     },
+    /// Answer how the finish step disposes of the original file.
+    Classify {
+        #[serde(default)]
+        delete_original: bool,
+        #[serde(default)]
+        replace_original: bool,
+        #[serde(default)]
+        trash_original: bool,
+        #[serde(default)]
+        trash_replaced: bool,
+    },
+}
+
+/// How a finished animation job disposes of the original file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Disposal {
+    pub(crate) destructive: bool,
+    pub(crate) replace: bool,
+    pub(crate) trash: bool,
+}
+
+/// The one classification shared by the answering request, the finish step and
+/// the receipt that guards it. Replacement wins over deletion, as before.
+pub(crate) fn disposal(
+    delete_original: bool,
+    replace_original: bool,
+    trash_original: bool,
+    trash_replaced: bool,
+) -> Disposal {
+    if replace_original {
+        Disposal {
+            destructive: true,
+            replace: true,
+            trash: trash_replaced,
+        }
+    } else if delete_original {
+        Disposal {
+            destructive: true,
+            replace: false,
+            trash: trash_original,
+        }
+    } else {
+        Disposal {
+            destructive: false,
+            replace: false,
+            trash: false,
+        }
+    }
 }
 
 fn source_location(source: &str) -> Result<(PathBuf, String, String), String> {
@@ -256,6 +304,12 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
             overwrite,
             result,
         } => {
+            let disposal = disposal(
+                delete_original,
+                replace_original,
+                trash_original,
+                trash_replaced,
+            );
             let (path, base, ext) = source_location(&source)?;
             let (split, scaled_dir) = paths(&path, &base, &ext, &workspace)?;
             cleanup_workspace(&split, &scaled_dir)?;
@@ -284,17 +338,17 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
             {
                 return Err("animation output is the original".into());
             }
-            if replace_original || delete_original {
+            if disposal.destructive {
                 crate::files::operation::delete::validate(&path, output)
                     .map_err(|error| format!("invalid animation output: {error}"))?;
             }
             let mut final_path = result.clone();
             let mut recovery = None;
-            if replace_original {
-                recovery = Some(replace(&path, output, trash_replaced)?);
+            if disposal.replace {
+                recovery = Some(replace(&path, output, disposal.trash)?);
                 final_path = path.to_string_lossy().into_owned();
-            } else if delete_original {
-                if trash_original {
+            } else if disposal.destructive {
+                if disposal.trash {
                     trash(&path)?;
                 } else {
                     fs::remove_file(&path).map_err(|e| format!("remove original: {e}"))?;
@@ -321,8 +375,101 @@ pub(crate) fn run(id: &str, request: AnimationFlow) -> Result<Value, String> {
                     .to_owned();
             }
             Ok(
-                json!({"status": if replace_original || delete_original { "Finished, original file deleted" } else { "Finished" }, "progress":true, "output": final_path, "recovery": recovery}),
+                json!({"status": finish_status(disposal.destructive), "progress":true, "output": final_path, "recovery": recovery}),
             )
         }
+        AnimationFlow::Classify {
+            delete_original,
+            replace_original,
+            trash_original,
+            trash_replaced,
+        } => {
+            let disposal = disposal(
+                delete_original,
+                replace_original,
+                trash_original,
+                trash_replaced,
+            );
+            Ok(json!({
+                "destructive": disposal.destructive,
+                "action": if disposal.replace {
+                    "replace"
+                } else if disposal.destructive {
+                    "delete"
+                } else {
+                    "keep"
+                },
+                "trash": disposal.trash,
+                "status": finish_status(disposal.destructive),
+            }))
+        }
+    }
+}
+
+fn finish_status(destructive: bool) -> &'static str {
+    if destructive {
+        "Finished, original file deleted"
+    } else {
+        "Finished"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{disposal, Disposal};
+
+    fn classify(delete: bool, replace: bool) -> Disposal {
+        disposal(delete, replace, false, false)
+    }
+
+    #[test]
+    fn replacement_wins_over_deletion() {
+        assert_eq!(
+            classify(true, true),
+            Disposal {
+                destructive: true,
+                replace: true,
+                trash: false
+            }
+        );
+        assert_eq!(
+            classify(true, false),
+            Disposal {
+                destructive: true,
+                replace: false,
+                trash: false
+            }
+        );
+        assert_eq!(
+            classify(false, false),
+            Disposal {
+                destructive: false,
+                replace: false,
+                trash: false
+            }
+        );
+    }
+
+    #[test]
+    fn each_disposal_uses_its_own_trash_choice() {
+        assert!(!disposal(false, false, true, true).trash);
+        assert!(disposal(true, false, true, false).trash);
+        assert!(!disposal(true, false, false, true).trash);
+        assert!(disposal(false, true, false, true).trash);
+    }
+
+    #[test]
+    fn a_classify_request_is_answered_from_the_raw_flags() {
+        let request: super::AnimationFlow = serde_json::from_str(
+            r#"{"action":"classify","delete_original":true,"replace_original":false}"#,
+        )
+        .expect("classify request");
+        let answer = super::run("animation-classify-test", request).expect("classification");
+        assert_eq!(answer["destructive"], serde_json::json!(true));
+        assert_eq!(answer["action"], serde_json::json!("delete"));
+        assert_eq!(
+            answer["status"],
+            serde_json::json!("Finished, original file deleted")
+        );
     }
 }

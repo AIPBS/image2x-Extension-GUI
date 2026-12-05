@@ -135,10 +135,20 @@ pub(crate) fn animation(
         source,
         delete_original,
         replace_original,
+        trash_original,
+        trash_replaced,
         ..
     } = &operation
     {
-        if *delete_original || *replace_original {
+        // The one classification also decides whether this receipt is needed.
+        if crate::media::animation::flow::disposal(
+            *delete_original,
+            *replace_original,
+            *trash_original,
+            *trash_replaced,
+        )
+        .destructive
+        {
             let identity = valid_id(id)?;
             let source = source.clone();
             let parent = std::path::absolute(&source)?

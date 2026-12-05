@@ -9,12 +9,6 @@ pub(crate) fn retry_count(engine: &str, configured: i32, forced: i32) -> Result<
         .ok_or_else(|| format!("invalid {engine} retry count"))
 }
 
-/// Retry count left for one run after earlier runs of the same image.
-pub(crate) fn spent_retry_count(retries: u32, spent: Option<i64>) -> u32 {
-    let remaining = i64::from(retries).saturating_sub(spent.unwrap_or(0));
-    u32::try_from(remaining.clamp(0, i64::from(i32::MAX))).unwrap_or(0)
-}
-
 /// Scale label embedded in output names: the custom resolution or the scale.
 pub(crate) fn scale_label(scale: f64, custom: Option<[i32; 2]>) -> String {
     match custom {
@@ -30,7 +24,7 @@ pub(crate) fn gpu(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{gpu, retry_count, scale_label, spent_retry_count};
+    use super::{gpu, retry_count, scale_label};
 
     #[test]
     fn force_retry_arithmetic_matches_the_widgets() {
@@ -55,16 +49,6 @@ mod tests {
             retry_count("Anime4K", i32::MAX, 2),
             Err("invalid Anime4K retry count".to_owned())
         );
-    }
-
-    #[test]
-    fn earlier_runs_reduce_the_remaining_retries() {
-        assert_eq!(spent_retry_count(4, None), 4);
-        assert_eq!(spent_retry_count(4, Some(0)), 4);
-        assert_eq!(spent_retry_count(4, Some(3)), 1);
-        assert_eq!(spent_retry_count(4, Some(9)), 0);
-        // A released force retry gives an extra retry back, as the UI does.
-        assert_eq!(spent_retry_count(4, Some(-2)), 6);
     }
 
     #[test]

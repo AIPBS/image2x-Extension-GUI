@@ -100,6 +100,8 @@ public:
     int requestDeadline(const QString &type) const;
     // The overhead the backend adds around every job it runs.
     int requestOverhead() const { return budget.overheadMs.load(); }
+    // The wait the backend expects for its own GPU allocation polls.
+    int gpuPollDeadline() const { return budget.gpuPollMs.load(); }
     QJsonObject runDestructiveBlocking(QJsonObject request, int timeoutMs);
     void setImageJobsStopped(bool stopped) { imageJobsStopped.store(stopped); }
     void forceRetryAnime4k() { anime4kRetryGeneration.fetch_add(1); }

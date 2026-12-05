@@ -79,7 +79,7 @@ pub(crate) fn force_job(id: &str) -> Result<bool, String> {
         let active = ACTIVE.get_or_init(Default::default).lock()
             .map_err(|_| "waifu retry registry is poisoned")?;
         if let Some(entry) = active.get(id).filter(|entry| !entry.video && matches!(entry.engine,
-            "waifu2x-ncnn-vulkan" | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan")) {
+            "waifu2x-ncnn-vulkan" | "waifu2x-caffe" | "waifu2x-converter" | "anime4k" | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan")) {
             entry.generation.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
         }

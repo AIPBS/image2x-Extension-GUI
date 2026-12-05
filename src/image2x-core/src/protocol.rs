@@ -21,6 +21,14 @@ use crate::waifu2x_plan::Waifu2xPlanRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::animation_engine::{CaffeDevice, CaffeSettings};
+pub use crate::anime4k_image::{GpgpuModel as Anime4kGpgpuModel, Gpu as Anime4kGpu, Settings as Anime4kSettings};
+pub use crate::converter_image::Settings as ConverterSettings;
+pub use crate::frame_workflow::Settings as InterpolationSettings;
+pub use crate::video_prepare_media::Conversion as VideoConversion;
+pub use crate::video_scale::VideoGpu;
+pub use crate::video_upscale_job::{Gpu as VideoUpscaleGpu, Request as VideoUpscaleRequest};
+
 pub const PROTOCOL_VERSION: u32 = 1;
 
 fn default_frame_engine() -> String {
@@ -93,7 +101,7 @@ pub struct GifRequest {
 }
 
 /// Engine settings supplied by the animation presentation layer.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct GifEngineSettings {
     pub model: String,
     pub gpu: Option<String>,
@@ -102,6 +110,32 @@ pub struct GifEngineSettings {
     pub tta: bool,
     pub gpu_on_demand: bool,
     pub always_use_2x: bool,
+    #[serde(default)]
+    pub caffe: Option<CaffeSettings>,
+    #[serde(default)]
+    pub converter: Option<ConverterSettings>,
+    #[serde(default)]
+    pub anime: Option<Anime4kSettings>,
+    #[serde(default)]
+    pub devices: Vec<VideoGpu>,
+}
+
+impl std::fmt::Debug for GifEngineSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("GifEngineSettings");
+        debug.field("model", &self.model)
+            .field("gpu", &self.gpu)
+            .field("tile", &self.tile)
+            .field("threads", &self.threads)
+            .field("tta", &self.tta)
+            .field("gpu_on_demand", &self.gpu_on_demand)
+            .field("always_use_2x", &self.always_use_2x);
+        if let Some(settings) = &self.caffe { debug.field("caffe", settings); }
+        if let Some(settings) = &self.converter { debug.field("converter", settings); }
+        if let Some(settings) = &self.anime { debug.field("anime", settings); }
+        if !self.devices.is_empty() { debug.field("devices", &self.devices); }
+        debug.finish()
+    }
 }
 
 impl GifRequest {
@@ -168,6 +202,7 @@ impl From<InterpolationVideoRequest> for crate::video_upscale_job::Request {
             source: job.source,
             engine: String::new(),
             model: String::new(),
+            caffe: None,
             scale: 1.0,
             custom_width: None,
             custom_height: None,
@@ -176,6 +211,8 @@ impl From<InterpolationVideoRequest> for crate::video_upscale_job::Request {
             gpu: None,
             tile: 0,
             devices: Vec::new(),
+            converter: None,
+            anime: None,
             threads: 1,
             retry_count: 0,
             timeout_ms: job.timeout_ms,

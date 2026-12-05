@@ -181,8 +181,8 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
         return Err("invalid APNG timeout or retry count".into());
     }
     if job.engine_settings.is_none() { validate_options(&job.options)?; }
-    if !matches!(job.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan"
-        | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan") {
+    if !matches!(job.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe"
+        | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan" | "waifu2x-converter" | "anime4k") {
         return Err("unsupported APNG engine".into());
     }
     if job.engine == "realcugan-ncnn-vulkan" && !(-1..=3).contains(&job.denoise) {
@@ -277,6 +277,10 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
         scale: job.scale, denoise: job.denoise, model, tta,
         always_use_2x, threads, retry_count: job.retry_count,
         force_retry_count: 0,
+        caffe: job.engine_settings.as_ref().and_then(|settings| settings.caffe.clone()),
+        converter: job.engine_settings.as_ref().and_then(|s| s.converter.clone()),
+        converter_devices: job.engine_settings.as_ref().map_or_else(Vec::new, |s| s.devices.clone()),
+        anime: job.engine_settings.as_ref().and_then(|s| s.anime.clone()),
     };
     let result = animation_engine::run_with_progress(application, &engine, deadline, &cancel,
         &mut |pass| {

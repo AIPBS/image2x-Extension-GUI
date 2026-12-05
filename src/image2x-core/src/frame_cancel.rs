@@ -9,7 +9,7 @@ static ACTIVE: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new
 pub(crate) struct Cancellation {
     id: Mutex<Option<String>>,
     flag: Arc<AtomicBool>,
-    interrupt: Option<(Arc<AtomicU64>, u64)>,
+    interrupts: Vec<(Arc<AtomicU64>, u64)>,
 }
 
 impl Cancellation {
@@ -17,17 +17,19 @@ impl Cancellation {
         Self {
             id: Mutex::new(None),
             flag: Arc::new(AtomicBool::new(false)),
-            interrupt: None,
+            interrupts: Vec::new(),
         }
     }
 
     pub(crate) fn shared(flag: Arc<AtomicBool>) -> Self {
-        Self { id: Mutex::new(None), flag, interrupt: None }
+        Self { id: Mutex::new(None), flag, interrupts: Vec::new() }
     }
 
     /// A child shares the stop flag but can also be interrupted for a retry.
     pub(crate) fn interruptible(&self, generation: Arc<AtomicU64>, current: u64) -> Self {
-        Self { id: Mutex::new(None), flag: Arc::clone(&self.flag), interrupt: Some((generation, current)) }
+        let mut interrupts = self.interrupts.clone();
+        interrupts.push((generation, current));
+        Self { id: Mutex::new(None), flag: Arc::clone(&self.flag), interrupts }
     }
 
     pub(crate) fn register(id: &str) -> Result<Self, String> {
@@ -44,7 +46,7 @@ impl Cancellation {
         let token = Self {
             id: Mutex::new(Some(id.to_owned())),
             flag: Arc::new(AtomicBool::new(false)),
-            interrupt: None,
+            interrupts: Vec::new(),
         };
         active.insert(id.to_owned(), Arc::clone(&token.flag));
         Ok(token)
@@ -52,7 +54,7 @@ impl Cancellation {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
-            || self.interrupt.as_ref().is_some_and(|(generation, current)|
+            || self.interrupts.iter().any(|(generation, current)|
                 generation.load(Ordering::Acquire) != *current)
     }
 

@@ -1,17 +1,17 @@
 //! Typed Anime4K still-image invocation.
 use std::path::Path;
 use std::time::{Duration, Instant};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use crate::frame_cancel::Cancellation;
 use crate::process::{run_image_job_in_scope, ProcessResult};
 use crate::protocol::ImageJobStage;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GpgpuModel { Opencl, Cuda }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Gpu { pub platform_id: u32, pub device_id: u32 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settings {
     pub fast_mode: bool, pub gpu_mode: bool,
     #[serde(deserialize_with = "gpgpu_model")]
@@ -92,7 +92,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &ImageRequest) -> Result<(P
             .find(|record| record.engine == "anime4k" && record.available) {
             None => (failure("Anime4K runtime is unavailable".into()), 0),
             Some(runtime) => match runtime.executable.to_str() {
-                Some(program) => run_attempts(program, &runtime.directory, stage, job, &cancellation),
+                Some(program) => run_attempts(program, &runtime.directory, stage, job.timeout_ms, job.retry_count, &cancellation),
                 None => (failure("Anime4K executable path is not UTF-8".into()), 0),
             }
         },
@@ -111,10 +111,16 @@ pub(crate) fn run(application: &Path, id: &str, job: &ImageRequest) -> Result<(P
     Ok((result, attempts))
 }
 
-pub(crate) fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, job: &ImageRequest, cancellation: &Cancellation) -> (ProcessResult, u32) {
-    for attempt in 0..=job.retry_count {
-        let mut result = run_image_job_in_scope(program, cwd, std::slice::from_ref(&stage), job.timeout_ms, 0, cancellation);
-        if result.succeeded() || attempt == job.retry_count || cancellation.is_cancelled()
+pub(crate) fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, timeout_ms: u64, retry_count: u32, cancellation: &Cancellation) -> (ProcessResult, u32) {
+    for attempt in 0..=retry_count {
+        let mut result = run_image_job_in_scope(program, cwd, std::slice::from_ref(&stage), timeout_ms, 0, cancellation);
+        if cuda_unavailable(&stage.args, &result.stderr) {
+            result.output_valid = false;
+            if !result.diagnostic.is_empty() { result.diagnostic.push_str("; "); }
+            result.diagnostic.push_str("Anime4K CUDA is unavailable: this engine was built without CUDA support");
+            return (result, attempt.saturating_add(1));
+        }
+        if result.succeeded() || attempt == retry_count || cancellation.is_cancelled()
             || result.diagnostic.contains("cleanup was not confirmed")
             || result.diagnostic.contains("cleanup unconfirmed")
             || (result.started && !result.finished) {
@@ -132,6 +138,25 @@ pub(crate) fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, job:
         }
     }
     (failure("Anime4K image retry failed".into()), 0)
+}
+
+pub(crate) fn cuda_unavailable(args: &[String], stderr: &str) -> bool {
+    args.windows(2).any(|pair| pair[0] == "-M" && pair[1] == "cuda")
+        && stderr.contains("CUDA is not supported")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cuda_unavailable;
+
+    #[test]
+    fn reports_only_the_upstream_cuda_unavailable_response() {
+        let cuda = vec!["-M".into(), "cuda".into()];
+        let opencl = vec!["-M".into(), "opencl".into()];
+        assert!(cuda_unavailable(&cuda, "CUDA is not supported\n"));
+        assert!(!cuda_unavailable(&opencl, "CUDA is not supported\n"));
+        assert!(!cuda_unavailable(&cuda, "CUDA device unavailable"));
+    }
 }
 
 fn failure(diagnostic: String) -> ProcessResult {

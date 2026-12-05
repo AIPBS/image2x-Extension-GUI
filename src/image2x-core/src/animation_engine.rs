@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::frame_cancel::Cancellation;
-use crate::runtime::{is_executable, runtime_root};
+mod setup;
 
 pub(crate) struct Device {
     pub gpu: Option<String>,
@@ -27,6 +27,56 @@ pub(crate) struct EngineRequest {
     pub threads: Option<String>,
     pub retry_count: u32,
     pub force_retry_count: u32,
+    pub converter: Option<crate::converter_image::Settings>,
+    pub converter_devices: Vec<crate::video_scale::VideoGpu>,
+    pub anime: Option<crate::anime4k_image::Settings>,
+    pub caffe: Option<CaffeSettings>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct CaffeSettings {
+    pub process: String,
+    pub gpu: u32,
+    pub batch: u32,
+    pub crop: u32,
+    #[serde(default)]
+    pub devices: Vec<CaffeDevice>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct CaffeDevice {
+    pub gpu: u32,
+    pub batch: u32,
+    pub crop: u32,
+}
+
+pub(crate) fn parallel_limit(threads: Option<&str>, devices: usize) -> Result<usize, String> {
+    let count = match threads {
+        Some(threads) => threads.split(':').next().ok_or("missing thread count")?
+            .parse::<usize>().map_err(|_| "invalid thread count")?,
+        None => 0,
+    };
+    Ok(if count == 0 { devices } else { count.min(devices) })
+}
+
+static CAFFE_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn caffe_device(settings: &CaffeSettings) -> Result<CaffeDevice, String> {
+    if !matches!(settings.process.as_str(), "cpu" | "gpu" | "cudnn")
+        || (settings.process == "cpu" && !settings.devices.is_empty()) {
+        return Err("invalid Caffe processor or multi-GPU selection".into());
+    }
+    let device = if settings.devices.is_empty() {
+        CaffeDevice { gpu: settings.gpu, batch: settings.batch, crop: settings.crop }
+    } else {
+        let index = CAFFE_CURSOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % settings.devices.len();
+        settings.devices[index].clone()
+    };
+    if device.batch == 0 || device.batch > i32::MAX as u32 || device.crop == 0
+        || device.crop > i32::MAX as u32 || device.gpu > i32::MAX as u32 {
+        return Err("invalid Caffe GPU batch or crop size".into());
+    }
+    Ok(device)
 }
 
 pub(crate) struct EngineResult {
@@ -123,6 +173,10 @@ pub(crate) fn run_with_progress(
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
 ) -> Result<EngineResult, String> {
+    if matches!(request.engine.as_str(), "waifu2x-converter" | "anime4k")
+        && !request.converter_devices.is_empty() {
+        return crate::animation_parallel::run(application, request, deadline, cancellation, progress);
+    }
     run_with_retry_policy(application, request, deadline, cancellation, select_device, progress, false)
 }
 
@@ -135,14 +189,14 @@ pub(crate) fn run_video(
     select_device: &mut dyn FnMut(usize) -> Result<Device, String>,
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
 ) -> Result<EngineResult, String> {
-    if !matches!(request.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan"
-        | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan") {
+    if !matches!(request.engine.as_str(), "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe"
+        | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan" | "waifu2x-converter" | "anime4k") {
         return Err("unsupported video engine".into());
     }
     run_with_retry_policy(application, request, deadline, cancellation, select_device, progress, true)
 }
 
-fn run_with_retry_policy(
+pub(crate) fn run_with_retry_policy(
     application: &Path,
     request: &EngineRequest,
     deadline: Instant,
@@ -151,122 +205,9 @@ fn run_with_retry_policy(
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
     video: bool,
 ) -> Result<EngineResult, String> {
-    let engine: &'static str = match request.engine.as_str() {
-        "waifu2x-ncnn-vulkan" => "waifu2x-ncnn-vulkan",
-        "srmd-ncnn-vulkan" => "srmd-ncnn-vulkan",
-        "realsr-ncnn-vulkan" => "realsr-ncnn-vulkan",
-        "realesrgan-ncnn-vulkan" => "realesrgan-ncnn-vulkan",
-        "realcugan-ncnn-vulkan" => "realcugan-ncnn-vulkan",
-        _ => return Err("unsupported animation engine".into()),
-    };
-    if request.scale == 0 || request.scale > 1024 || (!video && request.retry_count > 100)
-        || request.force_retry_count > 100 || request.threads.as_ref().is_some_and(|threads|
-            threads.is_empty() || !threads.bytes().all(|b| b.is_ascii_digit() || b == b':' || b == b','))
-    {
-        return Err("invalid animation engine settings".into());
-    }
-    let root = fs::canonicalize(&request.workspace).map_err(|e| format!("animation workspace: {e}"))?;
-    let input = fs::canonicalize(&request.input).map_err(|e| format!("animation input: {e}"))?;
-    if !input.starts_with(&root) || input == root {
-        return Err("animation input must be inside its workspace".into());
-    }
-    let names = frame_names(&input, request.expected_frames)?;
-    let runtime = fs::canonicalize(runtime_root(application).join(engine))
-        .map_err(|e| format!("animation runtime: {e}"))?;
-    let executable = runtime.join(engine);
-    if !executable.is_file() || !is_executable(&executable) {
-        return Err("animation engine executable is unavailable".into());
-    }
-    let (model, extra_model) = match engine {
-        "waifu2x-ncnn-vulkan" => (match request.model.as_str() {
-            "waifu2x-cunet" => "models-cunet",
-            "waifu2x-upconv-anime" => "models-upconv_7_anime_style_art_rgb",
-            "waifu2x-upconv-photo" => "models-upconv_7_photo",
-            _ => return Err("invalid waifu2x animation model".into()),
-        }, None),
-        "srmd-ncnn-vulkan" if request.model == "srmd" => ("models-srmd", None),
-        "realsr-ncnn-vulkan" => (match request.model.as_str() {
-            "realsr-df2k" => "models-DF2K",
-            "realsr-df2k-jpeg" => "models-DF2K_JPEG",
-            _ => return Err("invalid Real-SR animation model".into()),
-        }, None),
-        "realcugan-ncnn-vulkan" if matches!(request.model.as_str(), "models-se" | "models-pro" | "models-nose") =>
-            (request.model.as_str(), None),
-        "realesrgan-ncnn-vulkan" if matches!(request.model.as_str(),
-            "realesr-animevideov3-x2" | "realesr-animevideov3-x3" | "realesr-animevideov3-x4"
-            | "realesrgan-x4plus-anime" | "RealESRGANv2-animevideo-xsx2"
-            | "RealESRGANv2-animevideo-xsx4" | "realesrgan-x4plus"
-            | "realesr-general-x4v3" | "realesr-general-wdn-x4v3") =>
-            ("models", Some(request.model.as_str())),
-        "realesrgan-ncnn-vulkan" if crate::manifest::PROPRIETARY_MODELS.contains(&request.model.as_str()) =>
-            ("models", Some(request.model.as_str())),
-        _ => return Err("invalid animation model".into()),
-    };
-    let model_directory = if engine == "realesrgan-ncnn-vulkan"
-        && crate::manifest::PROPRIETARY_MODELS.contains(&request.model.as_str())
-    {
-        crate::manifest::proprietary_model_roots(application).into_iter()
-            .map(|root| root.join("realesrgan-ncnn-vulkan").join("models"))
-            .find(|path| crate::runtime::model_available(path, &request.model, true))
-            .ok_or("Real-ESRGAN animation model is unavailable")?
-    } else {
-        runtime.join(model)
-    };
-    let model_path = fs::canonicalize(model_directory).map_err(|e| format!("animation model: {e}"))?;
-    if !model_path.is_dir()
-        || (engine != "realesrgan-ncnn-vulkan"
-            || !crate::manifest::PROPRIETARY_MODELS.contains(&request.model.as_str()))
-            && !model_path.starts_with(&runtime)
-    {
-        return Err("animation model is outside its runtime".into());
-    }
-    if let Some(name) = extra_model {
-        if !crate::runtime::model_available(&model_path, name, true) {
-            return Err("Real-ESRGAN animation model is unavailable".into());
-        }
-    }
-    let scale = i32::try_from(request.scale).map_err(|_| "invalid animation scale")?;
-    let (actual, base) = if engine == "waifu2x-ncnn-vulkan" {
-        let plan = crate::waifu2x_plan::plan(&crate::waifu2x_plan::Waifu2xPlanRequest {
-            input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
-            extension: "png".into(), scale: request.scale, denoise: request.denoise,
-        })?;
-        (plan.scale, 2)
-    } else if engine == "realsr-ncnn-vulkan" {
-        let plan = crate::realsr_plan::plan(&crate::realsr_plan::RealsrPlanRequest {
-            input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
-            extension: "png".into(), scale, settings: None,
-        })?;
-        (plan.scale as u32, 4)
-    } else if engine == "srmd-ncnn-vulkan" {
-        let plan = crate::srmd_plan::plan(&crate::srmd_plan::SrmdPlanRequest {
-            input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
-            extension: "png".into(), scale, denoise: request.denoise,
-            model_path: text(&model_path)?, tta: request.tta,
-            devices: vec![crate::srmd_plan::SrmdDevice { gpu: None, tile: 0 }],
-        })?;
-        (plan.scale as u32, plan.initial_scale as u32)
-    } else if engine == "realesrgan-ncnn-vulkan" {
-        let plan = crate::realesrgan_plan::plan(&crate::realesrgan_plan::RealEsrganPlanRequest {
-            input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
-            extension: "png".into(), scale, denoise: request.denoise, anime: false,
-            model_index: 0, tta: request.tta, gpu_on_demand: true, gpu: None,
-            tile: 0, gpus: Vec::new(), gpu_cursor: 0,
-        })?;
-        let stage = plan.stages.first().ok_or("Real-ESRGAN plan has no passes")?;
-        let base = stage.args.windows(2).find(|pair| pair[0] == "-s")
-            .ok_or("Real-ESRGAN plan has no scale")?[1].parse::<u32>()
-            .map_err(|_| "invalid Real-ESRGAN pass scale")?;
-        (plan.scale, base)
-    } else {
-        let plan = crate::realcugan_plan::plan(&crate::realcugan_plan::RealcuganPlanRequest {
-            input_path: "input".into(), directory: "work".into(), base_name: "frame".into(),
-            extension: "png".into(), scale, denoise: request.denoise,
-            always_use_2x: request.always_use_2x && engine == "realcugan-ncnn-vulkan", settings: None,
-        })?;
-        (plan.scale as u32, plan.initial_scale as u32)
-    };
-    let retry = if engine == "srmd-ncnn-vulkan" {
+    let setup::Setup { engine, root, input, names, runtime, executable, model_path, actual, base } =
+        setup::prepare(application, request, video)?;
+    let retry = if matches!(engine, "srmd-ncnn-vulkan" | "srmd-cuda") {
         Retry::Srmd(if video { crate::srmd_retry::Lease::register_video(&request.id)? }
             else { crate::srmd_retry::Lease::register(&request.id)? })
     } else {
@@ -274,17 +215,21 @@ fn run_with_retry_policy(
             else { crate::waifu2x_retry::Lease::register_for(&request.id, engine)? })
     };
     let mut generation = retry.generation().load(std::sync::atomic::Ordering::Acquire);
-    let mut current = 1u32;
     let mut source = input;
     let mut pass = 0usize;
     let mut passes = 0usize;
     let mut planned = 1u32;
-    while planned < actual {
-        planned = planned.checked_mul(base).ok_or("animation scale overflow")?;
-        passes += 1;
+    if matches!(engine, "waifu2x-converter" | "anime4k") {
+        planned = actual;
+        passes = 1;
+    } else {
+        while planned < actual {
+            planned = planned.checked_mul(base).ok_or("animation scale overflow")?;
+            passes += 1;
+        }
     }
     if planned != actual { return Err("invalid animation pass plan".into()); }
-    while current < actual {
+    while pass < passes {
         if cancellation.is_cancelled() || Instant::now() >= deadline {
             return Err("animation processing cancelled or timed out".into());
         }
@@ -302,24 +247,108 @@ fn run_with_retry_policy(
             fs::create_dir(&output).map_err(|e| format!("reserve animation output: {e}"))?;
             attempt += 1;
             progress(pass, passes, attempt, &source, &output, false)?;
-            let mut args = vec!["-i".into(), text(&source)?, "-o".into(), text(&output)?,
-                "-s".into(), base.to_string()];
-            if matches!(engine, "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan" | "realcugan-ncnn-vulkan") {
-                args.extend(["-n".into(), if pass == 0 { request.denoise } else { -1 }.to_string()]);
-            }
-            if request.tta { args.push("-x".into()); }
-            if let Some(gpu) = &device.gpu { args.extend(["-g".into(), gpu.clone()]); }
-            if let Some(tile) = &device.tile { args.extend(["-t".into(), tile.clone()]); }
-            if let Some(threads) = &request.threads { args.extend(["-j".into(), threads.clone()]); }
-            args.extend(["-m".into(), text(&model_path)?]);
-            if let Some(name) = extra_model { args.extend(["-n".into(), name.into()]); }
+            let args = if engine == "anime4k" {
+                let mut settings = request.anime.clone().ok_or("missing Anime4K settings")?;
+                if let Some(platform) = &device.gpu {
+                    let platform_id = platform.parse().map_err(|_| "invalid Anime4K platform")?;
+                    let device_id = device.tile.as_ref().ok_or("missing Anime4K device")?
+                        .parse().map_err(|_| "invalid Anime4K device")?;
+                    settings.gpu = Some(crate::anime4k_image::Gpu { platform_id, device_id });
+                }
+                crate::anime4k_image::plan(&crate::anime4k_image::ImageRequest {
+                    input_path: text(&source)?, output_path: text(&output)?,
+                    scale: base, denoise: request.denoise, settings,
+                    timeout_ms: 1, retry_count: 0,
+                })?.args
+            } else if engine == "waifu2x-converter" {
+                let mut settings = request.converter.clone().ok_or("missing Converter settings")?;
+                if let Some(gpu) = &device.gpu {
+                    settings.processor = Some(gpu.parse().map_err(|_| "invalid Converter processor")?);
+                }
+                if let Some(tile) = &device.tile {
+                    settings.block_size = tile.parse().map_err(|_| "invalid Converter block size")?;
+                }
+                let mut args = crate::converter_image::plan(&text(&source)?, &text(&output)?,
+                    base, request.denoise, &runtime, &settings)?.args;
+                args.extend(["-a".into(), "0".into(), "-r".into(), "0".into()]);
+                if let Some(threads) = &request.threads {
+                    let count = threads.split(':').next().ok_or("missing Converter thread count")?
+                        .parse::<u32>().map_err(|_| "invalid Converter thread count")?;
+                    if count > i32::MAX as u32 {
+                        return Err("invalid Converter thread count".into());
+                    }
+                    args.extend(["-j".into(), count.to_string()]);
+                }
+                args
+            } else {
+                let mut args = vec!["-i".into(), text(&source)?, "-o".into(), text(&output)?,
+                    "-s".into(), base.to_string()];
+                if matches!(engine, "waifu2x-ncnn-vulkan" | "srmd-ncnn-vulkan" | "realcugan-ncnn-vulkan") {
+                    args.extend(["-n".into(), if pass == 0 { request.denoise } else { -1 }.to_string()]);
+                }
+                if request.tta { args.push("-x".into()); }
+                if let Some(gpu) = &device.gpu { args.extend(["-g".into(), gpu.clone()]); }
+                if let Some(tile) = &device.tile { args.extend(["-t".into(), tile.clone()]); }
+                if let Some(threads) = &request.threads { args.extend(["-j".into(), threads.clone()]); }
+                args.extend(["-m".into(), text(&model_path)?]);
+                if let Some(name) = extra_model { args.extend(["-n".into(), name.into()]); }
+                args
+            };
             let child = cancellation.interruptible(retry.generation().clone(), generation);
             // The process runner drains pipes and waits for the process group before
             // returning. Do not remove or reuse an output if cleanup is unconfirmed.
-            let process = crate::frame_process::run(&executable, &args, &runtime, deadline, &child);
+            // Upstream CLIs: github.com/MrZihan/Super-resolution-SR-CUDA/blob/main/Linux/main.cu
+            // and github.com/Gin-no-kami/waifu2x-caffe/blob/v1.1.2/waifu2x-caffe/Source.cpp.
+            let process = if matches!(engine, "srmd-cuda" | "waifu2x-caffe") {
+                if device.gpu.is_some() || device.tile.as_deref().is_some_and(|tile| tile != "0") {
+                    return Err("unsupported animation GPU allocation".into());
+                }
+                let denoise = if pass == 0 { request.denoise } else { -1 };
+                if engine == "waifu2x-caffe" {
+                    let settings = request.caffe.as_ref().ok_or("missing Caffe settings")?;
+                    let denoise = if denoise == 0 && request.model == "anime_style_art" { 1 } else { denoise };
+                    crate::caffe_frames::run(&executable, &runtime, &source, &output, &names,
+                        &model_path, base, denoise, request.tta, settings, request.threads.as_deref(), deadline, &child)?
+                } else {
+                    let model_file = model_path.join(format!("{}_x{base}.acc", if denoise == -1 { "srnf" } else { "sr" }));
+                    if !model_file.is_file() {
+                        return Err(format!("SRMD CUDA model is unavailable: {}", model_file.display()));
+                    }
+                    let staged = root.join(format!("srmd-input-{pass}-{attempt}"));
+                    fs::create_dir(&staged).map_err(|error| format!("reserve SRMD input: {error}"))?;
+                    let mut last = crate::frame_process::failure("animation has no frames");
+                    for name in &names {
+                        if child.is_cancelled() { break; }
+                        let input = staged.join("input.png");
+                        let mut original = fs::File::open(source.join(name)).map_err(|error| format!("SRMD frame: {error}"))?;
+                        let mut copy = fs::OpenOptions::new().write(true).create_new(true).open(&input)
+                            .map_err(|error| format!("reserve SRMD frame: {error}"))?;
+                        std::io::copy(&mut original, &mut copy).map_err(|error| format!("stage SRMD frame: {error}"))?;
+                        drop(copy);
+                        let args = vec!["-i".into(), "input.png".into(), "-o".into(),
+                            text(&output.join(name))?, "-s".into(), base.to_string(),
+                            "-n".into(), denoise.to_string(), "-m".into(), text(&model_path)?];
+                        last = crate::frame_process::run(&executable, &args, &staged, deadline, &child);
+                        if last.started && !last.finished { break; }
+                        fs::remove_file(&input).map_err(|error| format!("SRMD input cleanup: {error}"))?;
+                        if !last.started || !last.finished || last.exit_code != Some(0)
+                            || !last.diagnostic.is_empty() || child.is_cancelled() { break; }
+                    }
+                    if !last.started || last.finished {
+                        fs::remove_dir(&staged).map_err(|error| format!("SRMD staging cleanup: {error}"))?;
+                    }
+                    last
+                }
+            } else {
+                crate::frame_process::run(&executable, &args, &runtime, deadline, &child)
+            };
             if process.started && !process.finished {
                 return Err(format!("animation process cleanup unconfirmed; retain workspace {}: {}",
                     root.display(), process.diagnostic));
+            }
+            if engine == "anime4k" && crate::anime4k_image::cuda_unavailable(&args, &process.stderr) {
+                fs::remove_dir_all(&output).map_err(|e| format!("animation output cleanup: {e}"))?;
+                return Err("Anime4K CUDA is unavailable: this engine was built without CUDA support".into());
             }
             let result = if !process.started || process.exit_code != Some(0) || !process.diagnostic.is_empty() {
                 Err(format!("animation engine: {} {}", process.diagnostic, process.stderr))
@@ -349,7 +378,6 @@ fn run_with_retry_policy(
             }
         }
         source = output;
-        current = current.checked_mul(base).ok_or("animation scale overflow")?;
         pass += 1;
     }
     Ok(EngineResult { frames: source, scale: actual })

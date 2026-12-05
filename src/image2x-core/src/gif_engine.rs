@@ -65,6 +65,10 @@ pub(crate) fn scale(
         threads,
         retry_count: request.retry_count,
         force_retry_count: 0,
+        caffe: request.engine_settings.as_ref().and_then(|settings| settings.caffe.clone()),
+        converter: request.engine_settings.as_ref().and_then(|s| s.converter.clone()),
+        converter_devices: request.engine_settings.as_ref().map_or_else(Vec::new, |s| s.devices.clone()),
+        anime: request.engine_settings.as_ref().and_then(|s| s.anime.clone()),
     }, deadline, cancellation, &mut |stage| {
         if let Some(lease) = lease {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -75,7 +79,7 @@ pub(crate) fn scale(
             Ok(Device { gpu: gpu.clone(), tile: tile.clone() })
         }
     }, &mut |pass, _, attempt, source, output, completed| {
-        progress.pass(pass)?;
+        progress.pass(pass, output)?;
         if completed {
             let alpha = workspace.join(format!("alpha-pass-{pass}-{attempt}"));
             crate::gif_media::restore_alpha(source, output, &alpha, count, deadline, cancellation)?;

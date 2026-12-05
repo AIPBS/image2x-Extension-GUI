@@ -17,13 +17,10 @@
     My Github homepage: https://github.com/AaronFeng753
 */
 #include "mainwindow.h"
-#ifdef PLATFORM_LINUX
-#include "image_request.h"
 #include <QTemporaryDir>
 #include <QJsonArray>
 #include <QUuid>
 #include <limits>
-#endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 /*
@@ -31,7 +28,6 @@
 */
 int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
-#ifdef PLATFORM_LINUX
     const QString original = Table_model_image->item(rowNum, 2)->text();
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     if (!QFile::exists(original)) {
@@ -159,291 +155,6 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     const QString finalPath = result.value("output_path").toString();
     FinishStillImageOutcome(rowNum, original, finalPath);
     return 0;
-#else
-    //============================= 读取设置 ================================
-    int ScaleRatio = 0;
-    int denoiseLevel = ui->spinBox_DenoiseLevel_image->value();//获取降噪等级
-    bool isDenoiseEnabled = (denoiseLevel != -1);//若降噪等级等于-1就是没启用降噪
-    bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
-#ifdef PLATFORM_LINUX
-    const QJsonObject inspection = ImageRequest::inspect(backendClient, Table_model_image->item(rowNum,2)->text());
-    const QJsonValue alpha = inspection.value("data").toObject().value("alpha");
-    if (!inspection.value("ok").toBool()
-        || inspection.value("event").toString() != QStringLiteral("image_media_result")
-        || !alpha.isBool()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
-        return 0;
-    }
-    const bool PreserveAlphaChannel = alpha.toBool();
-#else
-    bool PreserveAlphaChannel = Imgae_hasAlphaChannel(rowNum);
-#endif
-    QString OutPutPath_Final ="";
-    //========================= 拆解map得到参数 =============================
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
-    QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    if(!QFile::exists(SourceFile_fullPath))
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [File does not exist.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();//线程数量统计-1
-        return 0;
-    }
-    //========= 转换到 PNG =========
-    QString SourceFile_fullPath_Original = SourceFile_fullPath;
-    SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
-    if (SourceFile_fullPath.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
-        return 0;
-    }
-    //================================
-    //  自定义分辨率设定
-    //================================
-    bool CustRes_isEnabled = false;
-    int CustRes_height=0;
-    int CustRes_width=0;
-    const auto resolution = CustRes_lookup(SourceFile_fullPath_Original);
-    if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
-        return 0;
-    }
-    if (resolution.status == ResolutionLookup::Status::Found)
-    {
-        CustRes_isEnabled=true;
-        const auto &Res_map = resolution.record;
-        ScaleRatio = CustRes_CalNewScaleRatio(SourceFile_fullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
-        if(ScaleRatio==0)
-        {
-            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original+tr("]. Error: [The resolution of the source file cannot be read, so the image cannot be scaled to a custom resolution.]"));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();//线程数量统计-1
-            return 0;
-        }
-        CustRes_height=Res_map["height"].toInt();
-        CustRes_width=Res_map["width"].toInt();
-    }
-    else
-    {
-        double ScaleRatio_double_tmp = ui->doubleSpinBox_ScaleRatio_image->value();
-        if(ScaleRatio_double_tmp == (int)ScaleRatio_double_tmp)
-        {
-            ScaleRatio = qRound(ScaleRatio_double_tmp);
-        }
-        else
-        {
-            CustRes_isEnabled=true;
-            QMap<QString, QString> Res_map = DoubleScaleRatio_Cal_NewScaleRatio_NewHW(SourceFile_fullPath,ScaleRatio_double_tmp);
-            //====
-            if(Res_map.isEmpty())
-            {
-                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to read the resolution of the source file.]"));
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();//线程数量统计-1
-                return 0;
-            }
-            //====
-            ScaleRatio = Res_map["ScaleRatio"].toInt();
-            CustRes_height = Res_map["Height_new"].toInt();
-            CustRes_width = Res_map["width_new"].toInt();
-        }
-    }
-    //=======================================================
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString SourceFile_fullPath_FileName = file_getBaseName(SourceFile_fullPath);
-    QString SourceFile_fullPath_FileExt = fileinfo.suffix();
-    QString SourceFile_fullPath_FolderPath = file_getFolderPath(fileinfo);
-    QString OutPut_Path = SourceFile_fullPath_FolderPath + "/" + SourceFile_fullPath_FileName + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+SourceFile_fullPath_FileExt+".png";
-    if(isDenoiseEnabled == true)
-    {
-        OutPut_Path = SourceFile_fullPath_FolderPath + "/" + SourceFile_fullPath_FileName + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(denoiseLevel, 10)+"n_"+SourceFile_fullPath_FileExt+".png";
-    }
-    else
-    {
-        OutPut_Path = SourceFile_fullPath_FolderPath + "/" + SourceFile_fullPath_FileName + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+SourceFile_fullPath_FileExt+".png";
-    }
-    //============================== 放大 =======================================
-    QProcess *Waifu2x = new QProcess();
-    QString CMD = "\"" + Anime4k_ProgramPath + "\" -i \"" + SourceFile_fullPath + "\" -o \"" + OutPut_Path + "\" -z " + QString::number(ScaleRatio, 10) + HDNDenoiseLevel_image + Anime4k_ReadSettings(PreserveAlphaChannel);
-    //========
-    for(int retry=0; retry<(ui->spinBox_retry->value()+ForceRetryCount); retry++)
-    {
-        StartProcessCommand(Waifu2x, CMD);
-        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {}
-        while(!Waifu2x->waitForFinished(500)&&!QProcess_stop)
-        {
-            if(waifu2x_STOP)
-            {
-                Waifu2x->close();
-                QFile::remove(OutPut_Path);
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Interrupted");
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();
-                return 0;
-            }
-        }
-        DelTrash_ForceRetry_Anime4k(OutPut_Path);//删除强制关闭导致生成的垃圾缓存文件
-        if(QFile::exists(OutPut_Path))//判断是否成功输出目标文件
-        {
-            break;
-        }
-        else
-        {
-            if(retry==ui->spinBox_retry->value()+(ForceRetryCount-1))break;
-            Delay_sec_sleep(5);
-            emit Send_TextBrowser_NewMessage(tr("Automatic retry, please wait."));
-        }
-    }
-    //========
-    if(QFile::exists(OutPut_Path)==false)
-    {
-        if(SourceFile_fullPath_Original!=SourceFile_fullPath)
-        {
-            QFile::remove(SourceFile_fullPath);
-        }
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original+tr("]. Error: [Unable to scale the picture.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
-        return 0;
-    }
-    //============================ 调整大小 ====================================================
-    if(CustRes_isEnabled == true)
-    {
-        do
-        {
-            #ifdef PLATFORM_LINUX
-        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutPut_Path, OutPut_Path, CustRes_width, CustRes_height, Image_AspectMode());
-#else
-QImage qimage_adj(OutPut_Path);
-            //读取放大后的图片并调整大小
-            QImage qimage_adj_scaled = qimage_adj.scaled(CustRes_width,CustRes_height,CustRes_AspectRatioMode,Qt::SmoothTransformation);
-            QImageWriter qimageW_adj;
-            qimageW_adj.setFormat("png");
-            qimageW_adj.setFileName(OutPut_Path);
-            if(qimageW_adj.canWrite())
-            {
-                qimageW_adj.write(qimage_adj_scaled);
-            }
-        const bool imageResizeSucceeded = QFile::exists(OutPut_Path);
-#endif
-            if(!imageResizeSucceeded || !QFile::exists(OutPut_Path))
-            {
-                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to resize the scaled picture to the target size]"));
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();//线程数量统计-1
-                return 0;
-            }
-        }
-        while(false);
-        QString OutPut_Path_CustRes = SourceFile_fullPath_FolderPath + "/" + SourceFile_fullPath_FileName + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+SourceFile_fullPath_FileExt+".png";
-#ifdef PLATFORM_LINUX
-        if (!ImageRequest::publish(backendClient, OutPut_Path, OutPut_Path_CustRes, SourceFile_fullPath_Original))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to save the resized image."));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();
-            return 0;
-        }
-#else
-        QFile::remove(OutPut_Path_CustRes);
-        QFile::rename(OutPut_Path,OutPut_Path_CustRes);
-#endif
-        //=========================== 另存为JPG&压缩JPG ===========================================
-        OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPut_Path_CustRes,isDenoiseEnabled,denoiseLevel);
-    }
-    else
-    {
-        //=========================== 另存为JPG&压缩JPG ===========================================
-        OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPut_Path,isDenoiseEnabled,denoiseLevel);
-    }
-    if (OutPutPath_Final.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
-    //================== 检查是否丢失了透明通道 =====================
-    if(ReProcess_MissingAlphaChannel==false)
-    {
-        #ifdef PLATFORM_LINUX
-        const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
-            ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
-            : std::optional<bool>(false);
-        if (!alphaLost) {
-            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
-            return 0;
-        }
-        if (*alphaLost)
-#else
-QImage QImage_Final(OutPutPath_Final);
-        if(PreserveAlphaChannel == true && QImage_Final.hasAlphaChannel() == false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#endif
-        {
-            QFile::remove(OutPutPath_Final);
-            emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-            return Anime4k_Image(rowNum,true);
-        }
-    }
-    //============================= 删除原文件 & 更新table status ============================
-    if(SourceFile_fullPath_Original!=SourceFile_fullPath)
-    {
-        QFile::remove(SourceFile_fullPath);
-    }
-    if(DelOriginal == true)
-    {
-        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath_Original,OutPutPath_Final);
-        if (replacement == ReplacementResult::Failed) {
-            Image_ProcessingFailed(rowNum, tr("Unable to replace the original file."));
-            return 0;
-        }
-        bool originalDeleted = replacement == ReplacementResult::Replaced;
-        if (replacement == ReplacementResult::NotRequested)
-        {
-            if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
-            {
-                originalDeleted = file_TrashOriginal(SourceFile_fullPath_Original, OutPutPath_Final);
-            }
-            else
-            {
-                originalDeleted = file_RemoveOriginal(SourceFile_fullPath_Original, OutPutPath_Final);
-            }
-        }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
-    }
-    else
-    {
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished");
-    }
-    //========== 移动到输出路径 =========
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
-    {
-        MoveFileToOutputPath(OutPutPath_Final,SourceFile_fullPath_Original);
-    }
-    //============================ 更新进度条 =================================
-    emit Send_progressbar_Add();
-    //=========================== 更新线程数量统计==============================
-    mutex_ThreadNumRunning.lock();
-    ThreadNumRunning--;
-    mutex_ThreadNumRunning.unlock();//线程数量统计-1
-    //=======
-    return 0;
-#endif
 }
 /*
  处理GIF
@@ -1436,7 +1147,6 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
     int LastVideoClipNo = -1;
-#ifdef PLATFORM_LINUX
     QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
     if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
     StartTime = segmentState.value("start_time").toInt();
@@ -1444,19 +1154,6 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
     isScaleComplete = segmentState.value("scale_complete").toBool();
     OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
     LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
-#else
-    if(QFile::exists(VideoConfiguration_fullPath))
-    {
-        QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
-        configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
-        //=================== 加载进度 =========================
-        StartTime = configIniRead->value("/Progress/StartTime").toInt();
-        isSplitComplete = configIniRead->value("/Progress/isSplitComplete").toBool();
-        isScaleComplete = configIniRead->value("/Progress/isScaleComplete").toBool();
-        OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
-        LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
-    }
-#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -1487,19 +1184,11 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
     ============================================
     */
     int SegmentDuration_tmp=0;
-#ifndef PLATFORM_LINUX
-    int TimeLeft_tmp=0;
-#endif
-#ifdef PLATFORM_LINUX
     while(true)
-#else
-    while(VideoDuration>StartTime)
-#endif
     {
         /*==========================
                 计算视频片段时间
         ==========================*/
-#ifdef PLATFORM_LINUX
         segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
         if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
         if (segmentState.value("stage").toString() == "finished") break;
@@ -1509,22 +1198,6 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
         isScaleComplete = segmentState.value("scale_complete").toBool();
         LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
         read_OLD_SegmentDuration = false;
-#else
-        TimeLeft_tmp = VideoDuration-StartTime;
-        if((TimeLeft_tmp)>=SegmentDuration)
-        {
-            SegmentDuration_tmp = SegmentDuration;
-        }
-        else
-        {
-            SegmentDuration_tmp = TimeLeft_tmp;
-        }
-        if(read_OLD_SegmentDuration)
-        {
-            SegmentDuration_tmp = OLD_SegmentDuration;
-            read_OLD_SegmentDuration=false;
-        }
-#endif
         /*==========================
                  拆分视频片段
         ==========================*/
@@ -1749,18 +1422,11 @@ int MainWindow::Anime4k_Video_BySegment(int rowNum)
         {
             ReportCurrentFileAddDuration(SegmentDuration_tmp);
         }
-#ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
         if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
-#else
-        StartTime+=SegmentDuration_tmp;
-#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo=VideoClipNo;
-#ifndef PLATFORM_LINUX
-        emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
-#endif
     }
     ReportCurrentFileStop();
     //======================================================
@@ -2158,7 +1824,6 @@ void MainWindow::on_pushButton_ListGPUs_Anime4k_clicked()
 
 void MainWindow::ListGPUs_Anime4k()
 {
-#ifdef PLATFORM_LINUX
     const QString id = QStringLiteral("anime4k-devices-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = backendClient->runRequestBlocking({
         {"type", "detect_engine_gpus"}, {"id", id}, {"engine", "anime4k"}}, 65000);
@@ -2171,10 +1836,6 @@ void MainWindow::ListGPUs_Anime4k()
     }
     emit Send_TextBrowser_NewMessage(tr("Anime4K device list:\n") + data.value("listing").toString().trimmed()
         + "\n" + data.value("diagnostic").toString().trimmed());
-#else
-    QString cmd = "\"" + Anime4k_ProgramPath + "\" -l";
-    ExecuteCMD_batFile(cmd.replace("%","%%")+"\n title = GPU List for Anime4K @ Waifu2x-Extension-GUI\n pause",false);
-#endif
 }
 
 void MainWindow::on_lineEdit_GPUs_Anime4k_editingFinished()
@@ -2243,25 +1904,12 @@ void MainWindow::DelTrash_ForceRetry_Anime4k(QString OutPut_Path)
     }
     return;
 }
-//阻断其他线程重置是否强制重试的标记,并检测anime4k是否正在运行
+//阻断其他线程重置是否强制重试的标记
 void MainWindow::isForceRetryClicked_SetTrue_Block_Anime4k()
 {
     isForceRetryClicked_QMutex.lock();
     isForceRetryClicked=true;
     Delay_sec_sleep(5);
-    QProcess Get_tasklist;
-    do
-    {
-        StartProcessCommand(Get_tasklist, "tasklist /fo csv");
-        while(!Get_tasklist.waitForStarted(100)) {}
-        while(!Get_tasklist.waitForFinished(100)) {}
-        if(Get_tasklist.readAllStandardOutput().contains("Anime4K_waifu2xEX.exe")==false)
-        {
-            break;
-        }
-        Delay_sec_sleep(1);
-    }
-    while(true);
     isForceRetryClicked_QMutex.unlock();
     emit Send_SetEnable_pushButton_ForceRetry_self();
 }

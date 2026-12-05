@@ -21,9 +21,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QUuid>
-#ifdef PLATFORM_LINUX
 #include "gif_engine_settings.h"
-#include <QImageReader>
 #include <memory>
 
 static QJsonObject queueSlotRequest(BackendClient *backend, const QString &action, int value = 0)
@@ -37,7 +35,6 @@ static QJsonObject queueSlotRequest(BackendClient *backend, const QString &actio
         request.insert(QStringLiteral("row"), value);
     return backend->runRequestBlocking(request, 3000);
 }
-#endif
 /*
 开始处理文件的按钮
 */
@@ -103,16 +100,9 @@ void MainWindow::on_pushButton_Start_clicked()
         MSG->show();
         return;
     }
-#ifndef PLATFORM_LINUX
-    if(!ValidateRuntimeDependencies(true))
-    {
-        return;
-    }
-#endif
     //======================================
     //      判断文件列表是否全部处理完成
     //======================================
-#ifdef PLATFORM_LINUX
     QJsonArray statuses;
     const QList<QStandardItemModel *> queueModels{Table_model_image, Table_model_gif, Table_model_video};
     for (const QStandardItemModel *model : queueModels)
@@ -175,74 +165,11 @@ void MainWindow::on_pushButton_Start_clicked()
     }
     queueProgressMax = plan.value(QStringLiteral("progress_max")).toInt();
     const bool noEligibleFiles = plan.value(QStringLiteral("initial_count")).toInt() == 0;
-#else
-    int rowCount_image = Table_model_image->rowCount();
-    int rowCount_image_cache = rowCount_image;
-    int rowCount_gif = Table_model_gif->rowCount();
-    int rowCount_gif_cache = rowCount_gif;
-    int rowCount_video = Table_model_video->rowCount();
-    int rowCount_video_cache = rowCount_video;
-    //检查图片文件列表
-    for ( int RowNum = 0; RowNum < rowCount_image; RowNum++ )
-    {
-        if(ui->checkBox_ReProcFinFiles->isChecked()==false)
-        {
-            if(Table_model_image->item(RowNum,1)->text().toLower().contains("finished"))
-            {
-                rowCount_image_cache--;
-                continue;
-            }
-        }
-        if(Table_model_image->item(RowNum,1)->text().toLower().contains("deleted"))
-        {
-            rowCount_image_cache--;
-            continue;
-        }
-    }
-    //检查GIF文件列表
-    for ( int RowNum = 0; RowNum < rowCount_gif; RowNum++ )
-    {
-        if(ui->checkBox_ReProcFinFiles->isChecked()==false)
-        {
-            if(Table_model_gif->item(RowNum,1)->text().toLower().contains("finished"))
-            {
-                rowCount_gif_cache--;
-                continue;
-            }
-        }
-        if(Table_model_gif->item(RowNum,1)->text().toLower().contains("deleted"))
-        {
-            rowCount_gif_cache--;
-            continue;
-        }
-    }
-    //检查视频文件列表
-    for ( int RowNum = 0; RowNum < rowCount_video; RowNum++ )
-    {
-        if(ui->checkBox_ReProcFinFiles->isChecked()==false)
-        {
-            if(Table_model_video->item(RowNum,1)->text().toLower().contains("finished"))
-            {
-                rowCount_video_cache--;
-                continue;
-            }
-        }
-        if(Table_model_video->item(RowNum,1)->text().toLower().contains("deleted"))
-        {
-            rowCount_video_cache--;
-            continue;
-        }
-    }
-    //判断是否剩余可处理的文件
-    const bool noEligibleFiles = rowCount_image_cache+rowCount_gif_cache+rowCount_video_cache==0;
-#endif
-#ifdef PLATFORM_LINUX
     bool scheduledVideo = false;
     for (const QJsonValue &entry : queuePhases[2])
         scheduledVideo = scheduledVideo || entry.toObject().value(QStringLiteral("run")).toBool();
     if (!ValidateRuntimeDependencies(scheduledVideo))
         return;
-#endif
     if(noEligibleFiles)
     {
         QMessageBox *MSG = new QMessageBox();
@@ -253,7 +180,6 @@ void MainWindow::on_pushButton_Start_clicked()
         MSG->show();
         return;
     }
-#ifdef PLATFORM_LINUX
     const QJsonObject slotResponse = queueSlotRequest(backendClient, QStringLiteral("start"),
                                                qMax(1, ui->spinBox_ThreadNum_image->value()));
     if (!slotResponse.value(QStringLiteral("ok")).toBool())
@@ -275,13 +201,10 @@ void MainWindow::on_pushButton_Start_clicked()
             + configure.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
         return;
     }
-#endif
     //正式开始处理列表内的文件
     if (!Table_ChangeAllStatusToWaiting())
     {
-#ifdef PLATFORM_LINUX
         queueSlotRequest(backendClient, QStringLiteral("reset"));
-#endif
         return;
     }
     //============== 判断是否需要隐藏ETA和剩余时间 ================
@@ -377,15 +300,10 @@ int MainWindow::Waifu2xMainThread()
     int rowCount_gif = Table_model_gif->rowCount();
     int rowCount_video = Table_model_video->rowCount();
     //=======================
-#ifdef PLATFORM_LINUX
     Progressbar_MaxVal = queueProgressMax;
-#else
-    Progressbar_MaxVal = rowCount_image + rowCount_gif + rowCount_video;
-#endif
 
 
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-#ifdef PLATFORM_LINUX
     QList<QFuture<void>> imageWorkers;
     const auto slotFailure = std::make_shared<std::atomic_bool>(false);
     auto waitForSlots = [&](const QString &action, int row, bool *cancelled = nullptr) {
@@ -555,77 +473,38 @@ int MainWindow::Waifu2xMainThread()
         if (progress) emit Send_progressbar_Add();
         return true;
     };
-#endif
     if(rowCount_image>0)
     {
         int ImageEngine = ui->comboBox_Engine_Image->currentIndex();
-#ifdef PLATFORM_LINUX
         while (true)
         {
             QJsonObject plannedRow;
             if (!nextRow(0, &plannedRow)) { abortQueue(); return 0; }
             if (plannedRow.value(QStringLiteral("done")).toBool()) break;
             const int currentRowNumber = plannedRow.value(QStringLiteral("row")).toInt();
-#else
-        for ( int currentRowNumber = 0; currentRowNumber < rowCount_image; currentRowNumber++ )
-        {
-#endif
             if(waifu2x_STOP)
             {
-#ifdef PLATFORM_LINUX
                 if (plannedRow.value(QStringLiteral("run")).toBool()) {
                     bool proceed = false;
                     if (!preflight(0, currentRowNumber, "cancelled", QString(), &proceed))
                     { abortQueue(); return 0; }
                 }
                 abortQueue();
-#else
-                while (ThreadNumRunning > 0)
-                {
-                    Delay_msec_sleep(750);
-                }
-                waifu2x_STOP_confirm = true;
-#endif
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
-#ifdef PLATFORM_LINUX
             if (!plannedRow.value(QStringLiteral("run")).toBool())
             {
                 emit Send_progressbar_Add();
                 continue;
             }
-#else
-            if(ui->checkBox_ReProcFinFiles->isChecked()==false)
-            {
-                if(Table_model_image->item(currentRowNumber,1)->text().toLower().contains("finished"))
-                {
-                    emit Send_progressbar_Add();
-                    continue;
-                }
-            }
-            if(Table_model_image->item(currentRowNumber,1)->text().toLower().contains("deleted"))
-            {
-                emit Send_progressbar_Add();
-                continue;
-            }
-#endif
             //============== 判断权限 =====================
-#ifdef PLATFORM_LINUX
             bool writableImage = false;
             if (!preflight(0, currentRowNumber, "check_writable",
                            Table_model_image->item(currentRowNumber, 2)->text(), &writableImage))
             { abortQueue(); return 0; }
             if (!writableImage) continue;
-#else
-            if(file_isFilesFolderWritable_row_image(currentRowNumber)==false)
-            {
-                emit Send_progressbar_Add();
-                continue;
-            }
-#endif
             //============ 自动跳过高分辨率文件 ===================
-#ifdef PLATFORM_LINUX
             bool skipImage = false;
             if (!autoSkip(Table_model_image, currentRowNumber, false, &skipImage))
             {
@@ -633,42 +512,23 @@ int MainWindow::Waifu2xMainThread()
                 return 0;
             }
             if (skipImage)
-#else
-            const auto skipImage = Image_Gif_AutoSkip_CustRes(currentRowNumber,false);
-            if (!skipImage) {
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                emit Send_progressbar_Add();
-                continue;
-            }
-            if(*skipImage)
-#endif
             {
-#ifdef PLATFORM_LINUX
                 bool proceed = false;
                 if (!preflight(0, currentRowNumber, "skipped", QString(), &proceed))
                 { abortQueue(); return 0; }
-#else
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
-#endif
                 continue;
             }
             //=========== 判断是不是apng ==========
             const auto animated = APNG_isAnimatedPNG(currentRowNumber);
             if (!animated)
             {
-#ifdef PLATFORM_LINUX
                 bool proceed = false;
                 if (!preflight(0, currentRowNumber, "failed", QString(), &proceed))
                 { abortQueue(); return 0; }
-#else
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                emit Send_progressbar_Add();
-#endif
                 continue;
             }
             if(*animated)
             {
-#ifdef PLATFORM_LINUX
                 const QJsonObject animationSettings = GifEngineSettings::read(ui);
                 const QString animationEngine = animationSettings.value("engine").toString();
                 const QString animationModel = animationSettings.value("model").toString();
@@ -689,9 +549,7 @@ int MainWindow::Waifu2xMainThread()
                     { abortQueue(); return 0; }
                     continue;
                 }
-#endif
                 //等待其他线程结束
-#ifdef PLATFORM_LINUX
                 if (!waitForSlots(QStringLiteral("drain"), 0))
                 {
                     abortQueue();
@@ -705,27 +563,16 @@ int MainWindow::Waifu2xMainThread()
                     abortQueue();
                     return 0;
                 }
-#else
-                while (ThreadNumRunning > 0)
-                {
-                    Delay_msec_sleep(750);
-                }
-#endif
-#ifdef PLATFORM_LINUX
                 if (!exclusive(QStringLiteral("begin_exclusive"), 0, currentRowNumber))
                 { abortQueue(); return 0; }
-#endif
                 APNG_Main(currentRowNumber,true);
-#ifdef PLATFORM_LINUX
                 if (!exclusive(QStringLiteral("end_exclusive"), 0, currentRowNumber))
                 { abortQueue(); return 0; }
-#endif
                 continue;
             }
             //=========
             ThreadNumMax = qMax(1, ui->spinBox_ThreadNum_image->value());//获取image线程数量最大值
             //====================================================================================
-#ifdef PLATFORM_LINUX
             using ImageWorker = int (MainWindow::*)(int, bool);
             const ImageWorker workers[] = {
                 &MainWindow::Waifu2x_NCNN_Vulkan_Image, &MainWindow::Waifu2x_Converter_Image,
@@ -766,91 +613,8 @@ int MainWindow::Waifu2xMainThread()
                               .value(QStringLiteral("message")).toString());
                 }
             }));
-#else
-            switch(ImageEngine)
-            {
-                case 0:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::Waifu2x_NCNN_Vulkan_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 1:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::Waifu2x_Converter_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 2:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::SRMD_NCNN_Vulkan_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 3:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::Anime4k_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 4:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::Waifu2x_Caffe_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 5:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::Realsr_NCNN_Vulkan_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 6:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::SRMD_CUDA_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 7:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::RealESRGAN_NCNN_Vulkan_Image, currentRowNumber, false);
-                        break;
-                    }
-                case 8:
-                    {
-                        mutex_ThreadNumRunning.lock();
-                        ThreadNumRunning++;//线程数量统计+1
-                        mutex_ThreadNumRunning.unlock();
-                        QtConcurrent::run(this, &MainWindow::RealCUGAN_NCNN_Vulkan_Image, currentRowNumber, false);
-                        break;
-                    }
-            }
-            //================
-            while (ThreadNumRunning >= ThreadNumMax)
-            {
-                Delay_msec_sleep(750);
-            }
-#endif
         }
     }
-#ifdef PLATFORM_LINUX
     if (!waitForSlots(QStringLiteral("drain"), 0))
     {
         abortQueue();
@@ -863,12 +627,6 @@ int MainWindow::Waifu2xMainThread()
         abortQueue();
         return 0;
     }
-#else
-    while (ThreadNumRunning>0)
-    {
-        Delay_msec_sleep(750);
-    }
-#endif
     mutex_ThreadNumRunning.lock();
     ThreadNumRunning=0;//线程数量统计+1
     mutex_ThreadNumRunning.unlock();
@@ -878,75 +636,35 @@ int MainWindow::Waifu2xMainThread()
     isForceRetryEnabled=false;
     if(rowCount_gif>0)
     {
-#ifndef PLATFORM_LINUX
-        double ScaleRatio_Gif = ui->doubleSpinBox_ScaleRatio_gif->value();
-        bool isDoubleGifScaleRatio = (ScaleRatio_Gif != (int)ScaleRatio_Gif);
-        //=====
-        int GIFEngine = ui->comboBox_Engine_GIF->currentIndex();
-#endif
-#ifdef PLATFORM_LINUX
         while (true)
         {
             QJsonObject plannedRow;
             if (!nextRow(1, &plannedRow)) { abortQueue(); return 0; }
             if (plannedRow.value(QStringLiteral("done")).toBool()) break;
             const int currentRowNumber = plannedRow.value(QStringLiteral("row")).toInt();
-#else
-        for ( int currentRowNumber = 0; currentRowNumber < rowCount_gif; currentRowNumber++ )
-        {
-#endif
             if(waifu2x_STOP)
             {
-#ifdef PLATFORM_LINUX
                 if (plannedRow.value(QStringLiteral("run")).toBool()) {
                     bool proceed = false;
                     if (!preflight(1, currentRowNumber, "cancelled", QString(), &proceed))
                     { abortQueue(); return 0; }
                 }
                 abortQueue();
-#else
-                waifu2x_STOP_confirm = true;
-#endif
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
-#ifdef PLATFORM_LINUX
             if (!plannedRow.value(QStringLiteral("run")).toBool())
             {
                 emit Send_progressbar_Add();
                 continue;
             }
-#else
-            if(ui->checkBox_ReProcFinFiles->isChecked()==false)
-            {
-                if(Table_model_gif->item(currentRowNumber,1)->text().toLower().contains("finished"))
-                {
-                    emit Send_progressbar_Add();
-                    continue;
-                }
-            }
-            if(Table_model_gif->item(currentRowNumber,1)->text().toLower().contains("deleted"))
-            {
-                emit Send_progressbar_Add();
-                continue;
-            }
-#endif
             //============== 判断权限 =====================
-#ifdef PLATFORM_LINUX
             bool writableGif = false;
             if (!preflight(1, currentRowNumber, "check_writable",
                            Table_model_gif->item(currentRowNumber, 2)->text(), &writableGif))
             { abortQueue(); return 0; }
             if (!writableGif) continue;
-#else
-            if(file_isFilesFolderWritable_row_gif(currentRowNumber)==false)
-            {
-                emit Send_progressbar_Add();
-                continue;
-            }
-#endif
             //============ 自动跳过高分辨率文件 ===================
-#ifdef PLATFORM_LINUX
             bool skipGif = false;
             if (!autoSkip(Table_model_gif, currentRowNumber, false, &skipGif))
             {
@@ -954,23 +672,10 @@ int MainWindow::Waifu2xMainThread()
                 return 0;
             }
             if(skipGif)
-#else
-            const auto skipGif = Image_Gif_AutoSkip_CustRes(currentRowNumber,true);
-            if (!skipGif) {
-                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                emit Send_progressbar_Add();
-                continue;
-            }
-            if(*skipGif)
-#endif
             {
-#ifdef PLATFORM_LINUX
                 bool proceed = false;
                 if (!preflight(1, currentRowNumber, "skipped", QString(), &proceed))
                 { abortQueue(); return 0; }
-#else
-                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
-#endif
                 continue;
             }
             //======================= 判断是不是apng =====================
@@ -978,10 +683,8 @@ int MainWindow::Waifu2xMainThread()
             QFileInfo fileinfo_sourceFileFullPath(sourceFileFullPath);
             if(fileinfo_sourceFileFullPath.suffix().toLower() == "apng")
             {
-#ifdef PLATFORM_LINUX
                 if (!exclusive(QStringLiteral("begin_exclusive"), 1, currentRowNumber))
                 { abortQueue(); return 0; }
-#endif
                 mutex_ThreadNumRunning.lock();
                 ThreadNumRunning=1;//线程数量统计+1
                 mutex_ThreadNumRunning.unlock();
@@ -991,113 +694,40 @@ int MainWindow::Waifu2xMainThread()
                 mutex_ThreadNumRunning.lock();
                 ThreadNumRunning=0;//线程数量统计+1
                 mutex_ThreadNumRunning.unlock();
-#ifdef PLATFORM_LINUX
                 if (!exclusive(QStringLiteral("end_exclusive"), 1, currentRowNumber))
                 { abortQueue(); return 0; }
-#endif
                 //=======
                 continue;
             }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
             bool isNeedRemoveFromCustResList = false;
-#ifndef PLATFORM_LINUX
-            if(isDoubleGifScaleRatio
-                )
-            {
-                const auto prepared = Gif_DoubleScaleRatioPrep(currentRowNumber);
-                if (!prepared)
-                {
-#ifdef PLATFORM_LINUX
-                    bool proceed = false;
-                    if (!preflight(1, currentRowNumber, "failed", QString(), &proceed))
-                    { abortQueue(); return 0; }
-#else
-                    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                    emit Send_progressbar_Add();
-#endif
-                    continue;
-                }
-                isNeedRemoveFromCustResList = *prepared;
-            }
-#endif
             //=========
-#ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("begin_exclusive"), 1, currentRowNumber))
             {
                 if (isNeedRemoveFromCustResList) Gif_RemoveFromCustResList(currentRowNumber);
                 abortQueue(); return 0;
             }
-#endif
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
             //=========
             //是GIF
-#ifdef PLATFORM_LINUX
             RealCUGAN_NCNN_Vulkan_GIF(currentRowNumber);
-#else
-            switch(GIFEngine)
-            {
-                case 0:
-                    {
-                        Waifu2x_NCNN_Vulkan_GIF(currentRowNumber);
-                        break;
-                    }
-                case 1:
-                    {
-                        Waifu2x_Converter_GIF(currentRowNumber);
-                        break;
-                    }
-                case 2:
-                    {
-                        SRMD_NCNN_Vulkan_GIF(currentRowNumber);
-                        break;
-                    }
-                case 3:
-                    {
-                        Anime4k_GIF(currentRowNumber);
-                        break;
-                    }
-                case 4:
-                    {
-                        Waifu2x_Caffe_GIF(currentRowNumber);
-                        break;
-                    }
-                case 5:
-                    {
-                        Realsr_NCNN_Vulkan_GIF(currentRowNumber);
-                        break;
-                    }
-                case 6:
-                    {
-                        SRMD_CUDA_GIF(currentRowNumber);
-                        break;
-                    }
-            }
-#endif
             //========
             const bool temporaryRemoved = !isNeedRemoveFromCustResList || Gif_RemoveFromCustResList(currentRowNumber);
-#ifndef PLATFORM_LINUX
-            if (!temporaryRemoved)
-                emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-#endif
             //========
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
             if (!temporaryRemoved) {
-#ifdef PLATFORM_LINUX
                 bool proceed = false;
                 if (!preflight(1, currentRowNumber, "cleanup_failed", QString(), &proceed))
                 { abortQueue(); return 0; }
                 abortQueue();
-#endif
                 return 0;
             }
-#ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("end_exclusive"), 1, currentRowNumber))
             { abortQueue(); return 0; }
-#endif
         }
     }
     //=========================================================
@@ -1119,69 +749,35 @@ int MainWindow::Waifu2xMainThread()
             VideoEngine = ui->comboBox_Engine_Video->currentIndex();
         }
         //=======
-#ifdef PLATFORM_LINUX
         while (true)
         {
             QJsonObject plannedRow;
             if (!nextRow(2, &plannedRow)) { abortQueue(); return 0; }
             if (plannedRow.value(QStringLiteral("done")).toBool()) break;
             const int currentRowNumber = plannedRow.value(QStringLiteral("row")).toInt();
-#else
-        for ( int currentRowNumber = 0; currentRowNumber<rowCount_video; currentRowNumber++ )
-        {
-#endif
             if(waifu2x_STOP)
             {
-#ifdef PLATFORM_LINUX
                 if (plannedRow.value(QStringLiteral("run")).toBool()) {
                     bool proceed = false;
                     if (!preflight(2, currentRowNumber, "cancelled", QString(), &proceed))
                     { abortQueue(); return 0; }
                 }
                 abortQueue();
-#else
-                waifu2x_STOP_confirm = true;
-#endif
                 return 0;//如果启用stop位,则直接return
             }
             //=============== 判断状态 ================
-#ifdef PLATFORM_LINUX
             if (!plannedRow.value(QStringLiteral("run")).toBool())
             {
                 emit Send_progressbar_Add();
                 continue;
             }
-#else
-            if(ui->checkBox_ReProcFinFiles->isChecked()==false)
-            {
-                if(Table_model_video->item(currentRowNumber,1)->text().toLower().contains("finished"))
-                {
-                    emit Send_progressbar_Add();
-                    continue;
-                }
-            }
-            if(Table_model_video->item(currentRowNumber,1)->text().toLower().contains("deleted"))
-            {
-                emit Send_progressbar_Add();
-                continue;
-            }
-#endif
             //============== 判断权限 =====================
-#ifdef PLATFORM_LINUX
             bool writableVideo = false;
             if (!preflight(2, currentRowNumber, "check_writable",
                            Table_model_video->item(currentRowNumber, 2)->text(), &writableVideo))
             { abortQueue(); return 0; }
             if (!writableVideo) continue;
-#else
-            if(file_isFilesFolderWritable_row_video(currentRowNumber)==false)
-            {
-                emit Send_progressbar_Add();
-                continue;
-            }
-#endif
             //============ 自动跳过高分辨率文件 ===================
-#ifdef PLATFORM_LINUX
             bool skipVideo = false;
             if (!autoSkip(Table_model_video, currentRowNumber, true, &skipVideo))
             {
@@ -1189,26 +785,12 @@ int MainWindow::Waifu2xMainThread()
                 return 0;
             }
             if (skipVideo)
-#else
-            const auto skipVideo = Video_AutoSkip_CustRes(currentRowNumber);
-            if (!skipVideo) {
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                emit Send_progressbar_Add();
-                continue;
-            }
-            if (*skipVideo)
-#endif
             {
-#ifdef PLATFORM_LINUX
                 bool proceed = false;
                 if (!preflight(2, currentRowNumber, "skipped", QString(), &proceed))
                 { abortQueue(); return 0; }
-#else
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Skipped");
-#endif
                 continue;
             }
-#ifdef PLATFORM_LINUX
             const bool waifuSrmdVideo = VideoEngine == 0 || VideoEngine == 1 || VideoEngine == 2 || VideoEngine == 3 || VideoEngine == 4 || VideoEngine == 6;
             const bool realVideo = VideoEngine == 5 || VideoEngine == 7 || VideoEngine == 8;
             if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
@@ -1219,63 +801,45 @@ int MainWindow::Waifu2xMainThread()
                 { abortQueue(); return 0; }
                 continue;
             }
-#endif
             std::optional<bool> segmentDecision = false;
-#ifdef PLATFORM_LINUX
             if (VideoEngine != 99 && !waifuSrmdVideo && !realVideo)
-#endif
             {
                 segmentDecision = video_isNeedProcessBySegment(currentRowNumber);
                 if (!segmentDecision)
                 {
-#ifdef PLATFORM_LINUX
                     const bool interrupted = waifu2x_STOP || QProcess_stop;
                     bool proceed = false;
                     if (!preflight(2, currentRowNumber, interrupted ? "cancelled" : "failed",
                                    QString(), &proceed))
                     { abortQueue(); return 0; }
                     if (interrupted) { abortQueue(); return 0; }
-#else
-                    emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                    emit Send_progressbar_Add();
-#endif
                     continue;
                 }
             }
             //=============== 判断是否需要加入自定义分辨率列表中 ============
             bool isNeedRemoveFromCustResList = false;
             if(isDoubleVideoScaleRatio
-#ifdef PLATFORM_LINUX
                 && VideoEngine != 99 && !waifuSrmdVideo && !realVideo
-#endif
                 )
             {
                 const auto prepared = video_DoubleScaleRatioPrep(currentRowNumber);
                 if (!prepared) {
-#ifdef PLATFORM_LINUX
                     bool proceed = false;
                     if (!preflight(2, currentRowNumber, "failed", QString(), &proceed))
                     { abortQueue(); return 0; }
-#else
-                    emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-                    emit Send_progressbar_Add();
-#endif
                     continue;
                 }
                 isNeedRemoveFromCustResList = *prepared;
             }
             //============= 获取时长, 判断是否需要分段处理 =================
-#ifdef PLATFORM_LINUX
             if (!exclusive(QStringLiteral("begin_exclusive"), 2, currentRowNumber))
             {
                 if (isNeedRemoveFromCustResList) video_RemoveFromCustResList(currentRowNumber);
                 abortQueue(); return 0;
             }
-#endif
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=1;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
-#ifdef PLATFORM_LINUX
             if (VideoEngine == 99)
             {
                 Video_Interpolation(currentRowNumber);
@@ -1292,7 +856,6 @@ int MainWindow::Waifu2xMainThread()
                 Video_RealNCNN(currentRowNumber);
             }
             else
-#endif
             switch(VideoEngine)
             {
                 case 0://w2x ncnn vulkan
@@ -1394,35 +957,26 @@ int MainWindow::Waifu2xMainThread()
             }
             //=======
             const bool temporaryRemoved = !isNeedRemoveFromCustResList || video_RemoveFromCustResList(currentRowNumber);
-#ifndef PLATFORM_LINUX
-            if (!temporaryRemoved)
-                emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(currentRowNumber, "Failed");
-#endif
             //========
             mutex_ThreadNumRunning.lock();
             ThreadNumRunning=0;//线程数量统计+1
             mutex_ThreadNumRunning.unlock();
             if (!temporaryRemoved) {
-#ifdef PLATFORM_LINUX
                 bool proceed = false;
                 if (!preflight(2, currentRowNumber, "cleanup_failed", QString(), &proceed))
                 { abortQueue(); return 0; }
                 abortQueue();
-#endif
                 return 0;
             }
-#ifdef PLATFORM_LINUX
             if (waifu2x_STOP) {
                 abortQueue();
                 return 0;
             }
             if (!exclusive(QStringLiteral("end_exclusive"), 2, currentRowNumber))
             { abortQueue(); return 0; }
-#endif
         }
     }
     isForceRetryEnabled=true;
-#ifdef PLATFORM_LINUX
     const QJsonObject completion = backendClient->runRequestBlocking({
         {QStringLiteral("type"), QStringLiteral("queue_slots")},
         {QStringLiteral("id"), QStringLiteral("queue-finish")},
@@ -1439,9 +993,6 @@ int MainWindow::Waifu2xMainThread()
         return 0;
     }
     if (!completionData.value(QStringLiteral("completed")).toBool())
-#else
-    if(waifu2x_STOP)
-#endif
     {
         waifu2x_STOP_confirm = true;
         return 0;//如果启用stop位,则直接return
@@ -1560,13 +1111,6 @@ void MainWindow::Waifu2x_Finished_manual()
     ForceRetryCount=1;
     isForceRetryEnabled=true;
     isSuccessiveFailuresDetected_VFI=false;
-    //================= 杀死卡死在后台的进程 =================
-    QStringList TaskNameList;
-    TaskNameList << "convert_waifu2xEX.exe"<<"ffmpeg_waifu2xEX.exe"<<"ffprobe_waifu2xEX.exe"<<"identify_waifu2xEX.exe"<<"gifsicle_waifu2xEX.exe"<<"waifu2x-ncnn-vulkan_waifu2xEX.exe"
-                 <<"waifu2x-ncnn-vulkan-fp16p_waifu2xEX.exe"<<"Anime4K_waifu2xEX.exe"<<"waifu2x-caffe_waifu2xEX.exe"<<"srmd-ncnn-vulkan_waifu2xEX.exe"<<"realsr-ncnn-vulkan_waifu2xEX.exe"
-                 <<"waifu2x-converter-cpp_waifu2xEX.exe"<<"sox_waifu2xEX.exe"<<"rife-ncnn-vulkan_waifu2xEX.exe"<<"cain-ncnn-vulkan_waifu2xEX.exe"<<"dain-ncnn-vulkan_waifu2xEX.exe"
-                 <<"srmd-cuda_waifu2xEX.exe"<<"apngdis_waifu2xEX.exe"<<"apngasm_waifu2xEX.exe";
-    KILL_TASK_QStringList(TaskNameList,true);
     //================= 生成处理报告 =================
     ShowFileProcessSummary();
     //================= 打开输出文件夹 ====================
@@ -1579,7 +1123,6 @@ void MainWindow::Waifu2x_Finished_manual()
 */
 void MainWindow::MoveFileToOutputPath(QString Orginal,QString SourceFilePath)
 {
-#ifdef PLATFORM_LINUX
     // Serialize output naming and publication until the core confirms completion.
     QMutexLocker locker(&MoveFile_QMutex);
     const QJsonObject response = backendClient->runRequestBlocking({
@@ -1596,79 +1139,6 @@ void MainWindow::MoveFileToOutputPath(QString Orginal,QString SourceFilePath)
     if (!response.value(QStringLiteral("ok")).toBool())
         emit Send_TextBrowser_NewMessage(tr("Unable to move output file: ")
             + response.value(QStringLiteral("data")).toObject().value(QStringLiteral("message")).toString());
-#else
-    MoveFile_QMutex.lock();
-    if(QFile::exists(Orginal)==false)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error! Original file [")+Orginal+tr("] does not exists."));
-        MoveFile_QMutex.unlock();
-        return;
-    }
-    QString Target_fullpPath="";
-    QString Target_fileName="";
-    QString Target_folder="";
-    //确定文件名
-    if(ui->checkBox_OutPath_KeepOriginalFileName->isChecked())
-    {
-        QFileInfo fileinfo_source(SourceFilePath);
-        QString file_name = file_getBaseName(SourceFilePath);
-        QFileInfo fileinfo_Orginal(Orginal);
-        QString file_ext = fileinfo_Orginal.suffix();
-        Target_fileName=file_name+"."+file_ext;
-    }
-    else
-    {
-        QFileInfo fileinfo_Orginal(Orginal);
-        Target_fileName = fileinfo_Orginal.fileName();
-    }
-    //确定输出文件夹
-    if(ui->checkBox_KeepParentFolder->isChecked())
-    {
-        QFileInfo fileinfo_SourceFilePath(SourceFilePath);
-        QString folder_path_SourceFilePath = file_getFolderPath(fileinfo_SourceFilePath);
-        QStringList folder_path_SourceFilePath_QStringList = folder_path_SourceFilePath.split("/");
-        QString ParentFolderName = folder_path_SourceFilePath_QStringList.last();
-        //判断上级文件夹是不是磁盘根目录,若是则将文件夹名改为[盘符 Drive]
-        if(ParentFolderName.contains(":"))
-        {
-            ParentFolderName=ParentFolderName.replace(":"," Drive");
-        }
-        Target_folder = OutPutFolder_main+"/"+ParentFolderName;
-        file_mkDir(Target_folder);
-    }
-    else
-    {
-        Target_folder=OutPutFolder_main;
-    }
-    //组装生成完整路径
-    Target_fullpPath = Target_folder+"/"+Target_fileName;
-    //判断输出路径是否有和目标文件重名的 以及 是否启用了直接覆盖
-    if(QFile::exists(Target_fullpPath)&&(ui->checkBox_OutPath_Overwrite->isChecked()==false))
-    {
-        int suffix_int = 1;
-        QString Target_fullpPath_tmp = "";
-        while(true)
-        {
-            QFileInfo fileinfo_tmp(Target_fullpPath);
-            QString file_name = file_getBaseName(Target_fullpPath);
-            QString file_ext = fileinfo_tmp.suffix();
-            QString file_path = file_getFolderPath(fileinfo_tmp);
-            Target_fullpPath_tmp = file_path+"/"+file_name+"_"+QString::number(suffix_int,10)+"."+file_ext;
-            if(!QFile::exists(Target_fullpPath_tmp))break;
-            suffix_int++;
-        }
-        Target_fullpPath = Target_fullpPath_tmp;
-    }
-    if(ui->checkBox_OutPath_Overwrite->isChecked()==true)
-    {
-        QFile::remove(Target_fullpPath);
-    }
-    if(QFile::rename(Orginal,Target_fullpPath)==false)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error! Failed to move [")+Orginal+tr("] to [")+Target_fullpPath+"]");
-    }
-    MoveFile_QMutex.unlock();
-#endif
 }
 /*
 块大小调节 NCNN-Vulkan & Converter
@@ -1934,87 +1404,17 @@ bool MainWindow::file_MoveFiles_Folder_NcnnVulkanFolderProcess(QString Old_folde
     return true;
 }
 /*
-//杀死进程,可选管理员
-bool MainWindow::KILL_TASK_(QString TaskName,bool RequestAdmin)
-{
-    TaskName=TaskName.trimmed();
-    if(TaskName=="")return false;
-    //===============
-    QProcess Get_tasklist;
-    StartProcessCommand(Get_tasklist, "tasklist /fo csv");
-    while(!Get_tasklist.waitForStarted(500)) {}
-    while(!Get_tasklist.waitForFinished(500)) {}
-    if(Get_tasklist.readAllStandardOutput().contains(TaskName.toUtf8())==false)
-    {
-        return true;
-    }
-    //===============
-    QProcess Close;
-    StartProcessCommand(Close, "taskkill /f /t /fi \"imagename eq "+TaskName+"\"");
-    while(!Close.waitForStarted(500)) {}
-    while(!Close.waitForFinished(500)) {}
-    StartProcessCommand(Get_tasklist, "tasklist /fo csv");
-    while(!Get_tasklist.waitForStarted(500)) {}
-    while(!Get_tasklist.waitForFinished(500)) {}
-    if(Get_tasklist.readAllStandardOutput().contains(TaskName.toUtf8()) && RequestAdmin==true)
-    {
-        ExecuteCMD_batFile("taskkill /f /t /fi \"imagename eq "+TaskName+"\"",true);
-        return true;
-    }
-    return true;
-}*/
-/*
 杀死进程列表,可选管理员
 */
-bool MainWindow::KILL_TASK_QStringList(QStringList TaskNameList,bool RequestAdmin)
+bool MainWindow::KILL_TASK_QStringList(QStringList,bool)
 {
-#ifdef PLATFORM_LINUX
-    Q_UNUSED(TaskNameList);
-    Q_UNUSED(RequestAdmin);
     return true;
-#else
-    TaskNameList.removeAll("");
-    if(TaskNameList.isEmpty())return false;
-    //===============
-    QProcess Get_tasklist;
-    StartProcessCommand(Get_tasklist, "tasklist /fo csv");
-    while(!Get_tasklist.waitForStarted(500)) {}
-    while(!Get_tasklist.waitForFinished(500)) {}
-    QString RunningTaskList = Get_tasklist.readAllStandardOutput();
-    //===
-    QString TaskName_tmp;
-    QStringList TaskNameList_tmp = TaskNameList;
-    //===
-    for(int i=0; i<TaskNameList.size(); i++)
-    {
-        TaskName_tmp = TaskNameList.at(i);
-        if(RunningTaskList.contains(TaskName_tmp)==false)
-        {
-            TaskNameList_tmp.removeAll(TaskName_tmp);
-        }
-    }
-    if(TaskNameList_tmp.isEmpty())return true;
-    //===============
-    QString CMD_commands = "";
-    for(int i=0; i<TaskNameList_tmp.size(); i++)
-    {
-        CMD_commands.append("taskkill /f /t /fi \"imagename eq "+TaskNameList_tmp.at(i)+"\"\n");
-    }
-    if(RequestAdmin==true)
-    {
-        emit Send_TextBrowser_NewMessage(tr("Please grant administrator permissions to kill sub processes stuck in the background."));
-    }
-    ExecuteCMD_batFile(CMD_commands,RequestAdmin);
-    //===============
-    return true;
-#endif
 }
 /*
 生成处理总结报告
 */
 void MainWindow::ShowFileProcessSummary()
 {
-#ifdef PLATFORM_LINUX
     QJsonArray statuses;
     QStringList paths;
     const QList<QStandardItemModel *> models{Table_model_image, Table_model_gif, Table_model_video};
@@ -2071,146 +1471,4 @@ void MainWindow::ShowFileProcessSummary()
     message->setIcon(QMessageBox::Information);
     message->setModal(true);
     message->show();
-#else
-    if(ui->checkBox_SummaryPopup->isChecked()==false)
-    {
-        int rowCount_image = Table_model_image->rowCount();
-        int rowCount_gif = Table_model_gif->rowCount();
-        int rowCount_video = Table_model_video->rowCount();
-        //===
-        int NumOfFailedFiles = 0;
-        QString FailedFilesList = "\n";
-        //检查图片文件列表
-        for ( int RowNum = 0; RowNum < rowCount_image; RowNum++ )
-        {
-            QString CurrentRowStatus = Table_model_image->item(RowNum,1)->text().toLower();
-            if(CurrentRowStatus.contains("fail"))
-            {
-                NumOfFailedFiles++;
-                FailedFilesList.append(tr("Failed: [")+Table_model_image->item(RowNum,2)->text()+"]\n");
-                continue;
-            }
-        }
-        //检查GIF文件列表
-        for ( int RowNum = 0; RowNum < rowCount_gif; RowNum++ )
-        {
-            QString CurrentRowStatus = Table_model_gif->item(RowNum,1)->text().toLower();
-            if(CurrentRowStatus.contains("fail"))
-            {
-                NumOfFailedFiles++;
-                FailedFilesList.append(tr("Failed: [")+Table_model_gif->item(RowNum,2)->text()+"]\n");
-                continue;
-            }
-        }
-        //检查视频文件列表
-        for ( int RowNum = 0; RowNum < rowCount_video; RowNum++ )
-        {
-            QString CurrentRowStatus = Table_model_video->item(RowNum,1)->text().toLower();
-            if(CurrentRowStatus.contains("fail"))
-            {
-                NumOfFailedFiles++;
-                FailedFilesList.append(tr("Failed: [")+Table_model_video->item(RowNum,2)->text()+"]\n");
-                continue;
-            }
-        }
-        //输出失败文件列表
-        if(NumOfFailedFiles>0)
-        {
-            emit Send_TextBrowser_NewMessage(FailedFilesList);
-        }
-        return;
-    }
-    int rowCount_image = Table_model_image->rowCount();
-    int rowCount_gif = Table_model_gif->rowCount();
-    int rowCount_video = Table_model_video->rowCount();
-    //===
-    int NumOfFinishedFiles = 0;
-    int NumOfSkippedFiles = 0;
-    int NumOfFailedFiles = 0;
-    QString FailedFilesList = "\n";
-    //===
-    //检查图片文件列表
-    for ( int RowNum = 0; RowNum < rowCount_image; RowNum++ )
-    {
-        QString CurrentRowStatus = Table_model_image->item(RowNum,1)->text().toLower();
-        if(CurrentRowStatus.contains("finished"))
-        {
-            NumOfFinishedFiles++;
-            continue;
-        }
-        if(CurrentRowStatus.contains("fail"))
-        {
-            NumOfFailedFiles++;
-            FailedFilesList.append(tr("Failed: [")+Table_model_image->item(RowNum,2)->text()+"]\n");
-            continue;
-        }
-        if(ui->checkBox_AutoSkip_CustomRes->isChecked() && CurrentRowStatus.contains("skipped"))
-        {
-            NumOfSkippedFiles++;
-            continue;
-        }
-    }
-    //检查GIF文件列表
-    for ( int RowNum = 0; RowNum < rowCount_gif; RowNum++ )
-    {
-        QString CurrentRowStatus = Table_model_gif->item(RowNum,1)->text().toLower();
-        if(CurrentRowStatus.contains("finished"))
-        {
-            NumOfFinishedFiles++;
-            continue;
-        }
-        if(CurrentRowStatus.contains("fail"))
-        {
-            NumOfFailedFiles++;
-            FailedFilesList.append(tr("Failed: [")+Table_model_gif->item(RowNum,2)->text()+"]\n");
-            continue;
-        }
-        if(ui->checkBox_AutoSkip_CustomRes->isChecked() && CurrentRowStatus.contains("skipped"))
-        {
-            NumOfSkippedFiles++;
-            continue;
-        }
-    }
-    //检查视频文件列表
-    for ( int RowNum = 0; RowNum < rowCount_video; RowNum++ )
-    {
-        QString CurrentRowStatus = Table_model_video->item(RowNum,1)->text().toLower();
-        if(CurrentRowStatus.contains("finished"))
-        {
-            NumOfFinishedFiles++;
-            continue;
-        }
-        if(CurrentRowStatus.contains("fail"))
-        {
-            NumOfFailedFiles++;
-            FailedFilesList.append(tr("Failed: [")+Table_model_video->item(RowNum,2)->text()+"]\n");
-            continue;
-        }
-        if(ui->checkBox_AutoSkip_CustomRes->isChecked() && CurrentRowStatus.contains("skipped"))
-        {
-            NumOfSkippedFiles++;
-            continue;
-        }
-    }
-    //输出报告
-    QString Summary_qstr = tr("Total: ")+QString("%1").arg((rowCount_image+rowCount_gif+rowCount_video))+"\n\n"+tr("Finished: ")+QString("%1").arg(NumOfFinishedFiles)+"\n\n"+tr("Failed: ")+QString("%1").arg(NumOfFailedFiles);
-    if(ui->checkBox_AutoSkip_CustomRes->isChecked())
-    {
-        Summary_qstr.append("\n\n"+tr("Skipped: ")+QString("%1").arg(NumOfSkippedFiles));
-    }
-    if(NumOfFailedFiles>0)
-    {
-        emit Send_TextBrowser_NewMessage(FailedFilesList);
-        Summary_qstr.append("\n\n"+tr("Info of failed files will be listed in the text browser at the bottom of the GUI."));
-    }
-    //===
-    QMessageBox *MSG_Summary = new QMessageBox();
-    MSG_Summary->setWindowTitle(tr("Summary"));
-    MSG_Summary->setText(Summary_qstr);
-    MSG_Summary->setIcon(QMessageBox::Information);
-    MSG_Summary->setModal(true);
-    MSG_Summary->show();
-    //===
-    return;
-#endif
 }

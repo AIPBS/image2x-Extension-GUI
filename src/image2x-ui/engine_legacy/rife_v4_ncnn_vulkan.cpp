@@ -27,8 +27,7 @@
  *                     v4.17, v4.17-lite, v4.22-lite, v4.26, v4.26-large
  *
  * Engine folder:  "rife-ncnn-vulkan"
- * Executable:     "rife-ncnn-vulkan_waifu2xEX.exe" (Win)
- *                 "rife-ncnn-vulkan"                (Linux)
+ * Executable:     "rife-ncnn-vulkan"
  * Command:        -i <input_dir> -o <output_dir> -m <model_dir> -g <gpu> -j <threads>
  */
 
@@ -56,9 +55,7 @@
 */
 
 #include "mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "../ipc/gpu_detection_request.h"
-#endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 #include "platform_compat.h"
@@ -114,9 +111,7 @@ std::optional<bool> MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, Q
         QMap<QString, int> res_map;
         int original_height;
         int original_width;
-#ifdef PLATFORM_LINUX
         bool inspectedFrame = false;
-#endif
         for (int i = 0; i < SourceImagesNames.size(); i++)
         {
             ImgName_tmp = SourceImagesNames.at(i);
@@ -130,20 +125,16 @@ std::optional<bool> MainWindow::Rife_v4_FrameInterpolation(QString SourcePath, Q
                 original_width = res_map["width"];
                 if (original_height > 0 && original_width > 0)
                 {
-#ifdef PLATFORM_LINUX
                     inspectedFrame = true;
-#endif
                     isUhdInput = ((original_height * original_width) >= 8294400);
                     break;
                 }
             }
         }
-#ifdef PLATFORM_LINUX
         if (!inspectedFrame) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect frame dimensions for UHD detection: ") + SourcePath);
             return false;
         }
-#endif
     }
     if (isUhdInput == true)
         emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
@@ -717,7 +708,6 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
     QFileInfo SourceFile_fullPath_fileinfo(SourceFile_fullPath);
     QString SourceFile_BaseName = file_getBaseName(SourceFile_fullPath);
     QString SourceFile_Suffix = SourceFile_fullPath_fileinfo.suffix();
-    QString SourceFile_FolderPath = file_getFolderPath(SourceFile_fullPath_fileinfo);
 
     // ========== Convert to MP4 ==========
     QString video_mp4_fullpath = video_To_CFRMp4(SourceFile_fullPath);
@@ -824,7 +814,6 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
     int OLD_SegmentDuration = -1;
     bool read_OLD_SegmentDuration = false;
     int LastVideoClipNo = -1;
-#ifdef PLATFORM_LINUX
     QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
     if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
     StartTime = segmentState.value("start_time").toInt();
@@ -832,18 +821,6 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
     isScaleComplete = segmentState.value("scale_complete").toBool();
     OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
     LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
-#else
-    if (QFile::exists(VideoConfiguration_fullPath))
-    {
-        QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
-        configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
-        StartTime = configIniRead->value("/Progress/StartTime").toInt();
-        isSplitComplete = configIniRead->value("/Progress/isSplitComplete").toBool();
-        isScaleComplete = configIniRead->value("/Progress/isScaleComplete").toBool();
-        OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
-        LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
-    }
-#endif
     if (OLD_SegmentDuration > 0)
         read_OLD_SegmentDuration = true;
 
@@ -863,17 +840,9 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
 
     // ========== Main segment loop ==========
     int SegmentDuration_tmp = 0;
-#ifndef PLATFORM_LINUX
-    int TimeLeft_tmp = 0;
-#endif
-#ifdef PLATFORM_LINUX
     while (true)
-#else
-    while (VideoDuration > StartTime)
-#endif
     {
         // Calculate segment time
-#ifdef PLATFORM_LINUX
         segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
         if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
         if (segmentState.value("stage").toString() == "finished") break;
@@ -883,19 +852,6 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
         isScaleComplete = segmentState.value("scale_complete").toBool();
         LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
         read_OLD_SegmentDuration = false;
-#else
-        TimeLeft_tmp = VideoDuration - StartTime;
-        if ((TimeLeft_tmp) >= SegmentDuration)
-            SegmentDuration_tmp = SegmentDuration;
-        else
-            SegmentDuration_tmp = TimeLeft_tmp;
-
-        if (read_OLD_SegmentDuration)
-        {
-            SegmentDuration_tmp = OLD_SegmentDuration;
-            read_OLD_SegmentDuration = false;
-        }
-#endif
 
         // Split video segment
         if (isSplitComplete == false)
@@ -986,19 +942,11 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
         if (ui->checkBox_ShowInterPro->isChecked())
             ReportCurrentFileAddDuration(SegmentDuration_tmp);
 
-#ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
         if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
-#else
-        StartTime += SegmentDuration_tmp;
-#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo = VideoClipNo;
-#ifndef PLATFORM_LINUX
-        emit Send_video_write_Progress_ProcessBySegment(
-            VideoConfiguration_fullPath, StartTime, false, false, -1, VideoClipNo);
-#endif
     }
 
     ReportCurrentFileStop();
@@ -1076,61 +1024,11 @@ int MainWindow::Rife_v4_Video_BySegment(int rowNum)
 int MainWindow::Rife_v4_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU for RIFE v4.x, please wait."));
-#ifdef PLATFORM_LINUX
     QString diagnostic;
     const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("rife-ncnn-vulkan"), &Available_GPUID_FrameInterpolation, &diagnostic,
                                                     [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
     if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
     if (!detected) { emit Send_FrameInterpolation_DetectGPU_finished(); return 0; }
-#else
-    QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
-    QString InputPath_1 = Current_Path + "/Compatibility_Test/Compatibility_Test_1.jpg";
-    QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
-    QFile::remove(OutputPath);
-
-    QString programPath = resolveEnginePath(Current_Path,
-                                            engineFolderRIFE(),
-                                            QStringLiteral("rife-ncnn-vulkan"));
-    QString modelPath = resolveModelPath(Current_Path, engineFolderRIFE(),
-                                         QStringLiteral("rife-v4.6"));
-
-    int GPU_ID = -1;
-    while (true)
-    {
-        QFile::remove(OutputPath);
-        QProcess *proc = new QProcess();
-        QString gpu_str = " -g " + QString::number(GPU_ID, 10) + " ";
-        QString cmd = "\"" + programPath + "\""
-                      + " -0 \"" + InputPath + "\""
-                      + " -1 \"" + InputPath_1 + "\""
-                      + " -o \"" + OutputPath + "\""
-                      + " -j 1:1:1 "
-                      + gpu_str
-                      + " -m \"" + modelPath + "\"";
-        StartProcessCommand(proc, cmd);
-        while (!proc->waitForStarted(100) && !QProcess_stop) {}
-        while (!proc->waitForFinished(100) && !QProcess_stop) {}
-
-        if (QFile::exists(OutputPath)
-            && (proc->readAllStandardError().toLower().contains("failed")
-                || proc->readAllStandardOutput().toLower().contains("failed")) == false)
-        {
-            Available_GPUID_FrameInterpolation.append(QString::number(GPU_ID, 10));
-            GPU_ID++;
-            QFile::remove(OutputPath);
-        }
-        else
-        {
-            if (GPU_ID > -1)
-                break;
-            else
-                GPU_ID++;
-        }
-        delete proc;
-    }
-
-    QFile::remove(OutputPath);
-#endif
     emit Send_TextBrowser_NewMessage(tr("RIFE v4.x GPU detection is complete!"));
     if (Available_GPUID_FrameInterpolation.isEmpty())
         emit Send_TextBrowser_NewMessage(tr("No available GPU ID detected for RIFE v4.x!"));

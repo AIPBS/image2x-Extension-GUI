@@ -35,8 +35,7 @@ int MainWindow::Cain_FrameInterpolation(int) {
     Model: cain.bin (82MB, single largest model in the bundle)
     Follows the exact pattern from Frame_Interpolation.cpp.
 
-    Engine path: "<appdir>/cain-ncnn-vulkan/cain-ncnn-vulkan_waifu2xEX.exe" (Win)
-                 "<appdir>/cain-ncnn-vulkan/cain-ncnn-vulkan" (Linux)
+    Engine path: "<appdir>/cain-ncnn-vulkan/cain-ncnn-vulkan"
 
     Command: <exe> -i <input_frames> -o <output_frames> -m <model_dir> -g <gpu> -j <threads>
     */

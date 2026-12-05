@@ -40,15 +40,11 @@
 */
 
 #include "mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "../ipc/gpu_detection_request.h"
-#endif
 #include "ui_mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "../ipc/frame_request.h"
 #include <chrono>
 #include <future>
-#endif
 
 /*
 视频补帧 (IFRNet)
@@ -56,13 +52,11 @@
 std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QString OutputPath)
 {
     CurrentFileProgressScope progressScope(this);
-#ifdef PLATFORM_LINUX
     if (QThread::currentThread() == qApp->thread())
     {
         emit Send_TextBrowser_NewMessage(tr("IFRNet frame processing must run off the UI thread."));
         return false;
     }
-#endif
     if(SourcePath.right(1)=="/")
     {
         SourcePath = SourcePath.left(SourcePath.length() - 1);
@@ -75,7 +69,6 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     //=======
     emit Send_TextBrowser_NewMessage(tr("Starting to interpolate frames (IFRNet) in:[")+SourcePath+"]");
     //==== 检测是否启用了自动调整线程数量,若启用则强制设定重试次数大于6 ====
-#ifdef PLATFORM_LINUX
     int retryCount = 0;
     QString retryError;
     if (!backendClient || !FrameRequest::retryCount(backendClient, ui->spinBox_retry->value(),
@@ -85,13 +78,6 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         emit Send_TextBrowser_NewMessage(tr("Unable to plan frame retries: ") + retryError);
         return false;
     }
-#else
-    int retry_add = 0;
-    if(ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()==true && ui->spinBox_retry->value()<6 && ui->checkBox_MultiThread_VFI->isChecked())
-    {
-        retry_add = 6-ui->spinBox_retry->value();
-    }
-#endif
     //==== 检查是否需要启用uhd模式 (IFRNet不直接支持UHD参数，但检查大分辨率输入) ====
     QStringList SourceImagesNames;
     if (!file_getFileNames_in_Folder_nofilter(SourcePath, &SourceImagesNames))
@@ -106,9 +92,7 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         QMap<QString,int> res_map;
         int original_height;
         int original_width;
-#ifdef PLATFORM_LINUX
         bool inspectedFrame = false;
-#endif
         for(int i=0; i<SourceImagesNames.size(); i++)
         {
             ImgName_tmp = SourceImagesNames.at(i);
@@ -122,20 +106,16 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
                 original_width = res_map["width"];
                 if(original_height>0 && original_width>0)//判断是否读取失败
                 {
-#ifdef PLATFORM_LINUX
                     inspectedFrame = true;
-#endif
                     isUhdInput = ((original_height*original_width)>=8294400);
                     break;
                 }
             }
         }
-#ifdef PLATFORM_LINUX
         if (!inspectedFrame) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect frame dimensions for UHD detection: ") + SourcePath);
             return false;
         }
-#endif
     }
     if(isUhdInput==true)Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     //====================
@@ -143,20 +123,8 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
     int FileNum_New = 0;
     int FileNum_Old = 0;
     //========
-#ifndef PLATFORM_LINUX
-    QString FrameInterpolation_ProgramPath = resolveEnginePath(Current_Path, "ifrnet-ncnn-vulkan", "ifrnet-ncnn-vulkan");
-    QString CMD ="";
-    //========
-    bool FrameInterpolation_QProcess_failed = false;
-    QString ErrorMSG="";
-    QString StanderMSG="";
-#endif
-#ifndef PLATFORM_LINUX
-    int FrameNumDigits = CalNumDigits(FileNum_MAX);
-#endif
     //========
     int MultiFPS_MAX = ui->spinBox_MultipleOfFPS_VFI->value();
-#ifdef PLATFORM_LINUX
     const FrameRequest::JobSettings frameSettings{
         3, ui->comboBox_Model_IFRNet->currentText().trimmed(),
         QProcess::splitCommand(IFRNet_ReadConfig(isUhdInput, FileNum_MAX)),
@@ -168,9 +136,6 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         emit Send_TextBrowser_NewMessage(tr("Unable to plan frame interpolation."));
         return false;
     }
-#else
-    int MultiFPS_Init = 2;
-#endif
     //初始化进度讯息
     bool is_progressBar_CurrentFile_available = false;
     if(ui->checkBox_ShowInterPro->isChecked()==true && ui->progressBar_CurrentFile->isVisible()==false)
@@ -210,7 +175,6 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         file_DelDir(OutputPath_Curr);
         file_mkDir(OutputPath_Curr);
         //=======
-#ifdef PLATFORM_LINUX
         const QJsonObject plan = FrameRequest::plan(backendClient, frameSettings, SourcePath_Curr, OutputPath_Curr,
             roundSourceFrames.size(), FileNum_MAX, isUhdInput);
         const int expectedFrames = plan.value("expected_frames").toInt();
@@ -291,112 +255,6 @@ std::optional<bool> MainWindow::IFRNet_FrameInterpolation(QString SourcePath,QSt
         {
             emit Send_TextBrowser_NewMessage(tr("Rust backend is unavailable for IFRNet frame processing."));
         }
-#else
-        for(int retry=0; retry<(ui->spinBox_retry->value()+retry_add); retry++)
-        {
-            FrameInterpolation_QProcess_failed = false;
-            ErrorMSG="";
-            StanderMSG="";
-            //=====
-            QProcess FrameInterpolation_QProcess;
-            CMD ="\""+FrameInterpolation_ProgramPath+"\" -i \""+SourcePath_Curr+"\" -o \""+OutputPath_Curr+"\" -f %0"+QString("%1").arg(FrameNumDigits)+"d.png"+IFRNet_ReadConfig(isUhdInput,FileNum_MAX);
-            StartProcessCommand(FrameInterpolation_QProcess, CMD);
-            while(!FrameInterpolation_QProcess.waitForStarted(200)&&!QProcess_stop) {}
-            while(!FrameInterpolation_QProcess.waitForFinished(200)&&!QProcess_stop)
-            {
-                if(waifu2x_STOP)
-                {
-                    FrameInterpolation_QProcess.close();
-                    file_DelDir(OutputPath_Curr);
-                    if(SourcePath_Curr != SourcePath)file_DelDir(SourcePath_Curr);
-                    if(is_progressBar_CurrentFile_available)
-                    {
-                        ReportCurrentFileStop();//停止当前文件进度条
-                    }
-                    return false;
-                }
-                //=========
-                ErrorMSG.append(FrameInterpolation_QProcess.readAllStandardError().toLower());
-                StanderMSG.append(FrameInterpolation_QProcess.readAllStandardOutput().toLower());
-                if(ErrorMSG.contains("failed")||StanderMSG.contains("failed"))
-                {
-                    FrameInterpolation_QProcess_failed = true;
-                    FrameInterpolation_QProcess.close();
-                    file_DelDir(OutputPath_Curr);
-                    break;
-                }
-                //=========
-                if(ui->checkBox_ShowInterPro->isChecked())
-                {
-                    QStringList listedFrames;
-                    if (!file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &listedFrames))
-                    {
-                        FrameInterpolation_QProcess.close();
-                        if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
-                        emit Send_TextBrowser_NewMessage(tr("Unable to list frames in: ") + OutputPath_Curr);
-                        return std::nullopt;
-                    }
-                    FileNum_New = listedFrames.size();
-                    if(FileNum_New!=FileNum_Old)
-                    {
-                        if(is_progressBar_CurrentFile_available==false)
-                        {
-                            emit Send_TextBrowser_NewMessage(tr("Interpolating frames (IFRNet) in:[")+SourcePath_Curr+tr("] Progress:[")+QString::number(FileNum_New,10)+"/"+QString::number(FileNum_MAX,10)+"]");
-                        }
-                        else
-                        {
-                            ReportCurrentFileSet(FileNum_New);
-                        }
-                        FileNum_Old=FileNum_New;
-                    }
-                }
-            }
-            if(FrameInterpolation_QProcess_failed==false)
-            {
-                ErrorMSG.append(FrameInterpolation_QProcess.readAllStandardError().toLower());
-                StanderMSG.append(FrameInterpolation_QProcess.readAllStandardOutput().toLower());
-                if(ErrorMSG.contains("failed")||StanderMSG.contains("failed"))
-                {
-                    FrameInterpolation_QProcess_failed = true;
-                    file_DelDir(OutputPath_Curr);
-                }
-            }
-            //========= 检测是否成功,是否需要重试 ============
-            QStringList sourceFrames, outputFrames;
-            if (!FrameInterpolation_QProcess_failed &&
-                (!file_getFileNames_in_Folder_nofilter(SourcePath_Curr, &sourceFrames) ||
-                 !file_getFileNames_in_Folder_nofilter(OutputPath_Curr, &outputFrames)))
-            {
-                FrameInterpolation_QProcess.close();
-                if (is_progressBar_CurrentFile_available) ReportCurrentFileStop();
-                emit Send_TextBrowser_NewMessage(tr("Unable to list frames while interpolating: ") + SourcePath_Curr);
-                return std::nullopt;
-            }
-            if(FrameInterpolation_QProcess_failed==false && (sourceFrames.size() * MultiFPS_Init == outputFrames.size()))
-            {
-                isThisRoundSucceed = true;
-                break;
-            }
-            else
-            {
-                file_DelDir(OutputPath_Curr);
-                //===
-                if(retry==(ui->spinBox_retry->value()+retry_add-1))
-                {
-                    break;
-                }
-                //===
-                if(retry>=2 && ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()==true)
-                {
-                    isSuccessiveFailuresDetected_VFI=true;
-                }
-                //===
-                file_mkDir(OutputPath_Curr);
-                emit Send_TextBrowser_NewMessage(tr("Automatic retry, please wait."));
-                Delay_sec_sleep(5);
-            }
-        }
-#endif
         if(isThisRoundSucceed==true)
         {
             if(MultiFPS_curr == MultiFPS_MAX)
@@ -517,12 +375,7 @@ QString MainWindow::IFRNet_ReadConfig(bool isUhdInput,int)
         }
     }
     //Model
-#ifdef PLATFORM_LINUX
     VFI_Config.append("-m \""+ui->comboBox_Model_IFRNet->currentText().trimmed()+"\" ");
-#else
-    QString engine_folder = resolveEngineDirectory(Current_Path, "ifrnet-ncnn-vulkan");
-    VFI_Config.append("-m \""+engine_folder+"/"+ui->comboBox_Model_VFI->currentText().trimmed()+"\" ");
-#endif
     //========================
     return VFI_Config;
 }
@@ -542,63 +395,17 @@ void MainWindow::on_pushButton_DetectGPU_IFRNet_clicked()
     ui->pushButton_DetectGPU_VFI->setEnabled(0);
     ui->pushButton_DetectGPU_VFI->setEnabled(0);
     Available_GPUID_IFRNet.clear();
-#ifdef PLATFORM_LINUX
     gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::IFRNet_DetectGPU));
-#else
-    QtConcurrent::run(this, &MainWindow::IFRNet_DetectGPU);
-#endif
 }
 
 int MainWindow::IFRNet_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU for IFRNet, please wait."));
-#ifdef PLATFORM_LINUX
     QString diagnostic;
     const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("ifrnet-ncnn-vulkan"), &Available_GPUID_IFRNet, &diagnostic,
                                                     [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
     if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
     if (!detected) { emit Send_IFRNet_DetectGPU_finished(); return 0; }
-#else
-    //===============
-    QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
-    QString InputPath_1 = Current_Path + "/Compatibility_Test/Compatibility_Test_1.jpg";
-    QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
-    QFile::remove(OutputPath);
-    //==============
-    QString program = resolveEnginePath(Current_Path, "ifrnet-ncnn-vulkan", "ifrnet-ncnn-vulkan");
-    QString model_path = resolveModelPath(Current_Path, "ifrnet-ncnn-vulkan", "IFRNet_Vimeo90K");
-    //=========
-    int GPU_ID=-1;
-    //=========
-    while(true)
-    {
-        QFile::remove(OutputPath);
-        QProcess *Waifu2x = new QProcess();
-        QString gpu_str = " -g "+QString::number(GPU_ID,10)+" ";
-        QString cmd = "\"" + program + "\"" + " -0 " + "\"" + InputPath + "\"" + " -1 " + "\"" + InputPath_1 + "\" -o " + "\"" + OutputPath + "\"" + " -j 1:1:1 " + gpu_str + " -m \""+model_path+"\"";
-        StartProcessCommand(Waifu2x, cmd);
-        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {}
-        while(!Waifu2x->waitForFinished(100)&&!QProcess_stop) {}
-        if(QFile::exists(OutputPath) && (Waifu2x->readAllStandardError().toLower().contains("failed")||Waifu2x->readAllStandardOutput().toLower().contains("failed"))==false)
-        {
-            Available_GPUID_IFRNet.append(QString::number(GPU_ID,10));
-            GPU_ID++;
-            QFile::remove(OutputPath);
-        }
-        else
-        {
-            if(GPU_ID > -1)
-            {
-                break;
-            }
-            else
-            {
-                GPU_ID++;
-            }
-        }
-    }
-    QFile::remove(OutputPath);
-#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_IFRNet.isEmpty())

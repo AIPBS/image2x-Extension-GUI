@@ -33,8 +33,7 @@ int MainWindow::Dain_FrameInterpolation(int) {
     /*
     DAIN-NCNN-Vulkan frame interpolation.
     Models: best/flownet.bin (22MB) + best/interpolation.bin (18MB)
-    Engine path: "<appdir>/dain-ncnn-vulkan/dain-ncnn-vulkan_waifu2xEX.exe" (Win)
-                 "<appdir>/dain-ncnn-vulkan/dain-ncnn-vulkan" (Linux)
+    Engine path: "<appdir>/dain-ncnn-vulkan/dain-ncnn-vulkan"
     Command: <exe> -i <input_frames> -o <output_frames> -g <gpu> -j <threads>
     */
     return 0;

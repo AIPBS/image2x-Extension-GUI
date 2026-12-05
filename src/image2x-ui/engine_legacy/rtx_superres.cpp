@@ -60,12 +60,9 @@
 */
 
 #include "mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "image_request.h"
-#endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
-#include "platform_compat.h"
 
 // ============================================================================
 // RTX Super-Res — VFX SDK requirements
@@ -101,8 +98,6 @@ void MainWindow::RTXSuperRes_ShowRequirementsMessage()
  */
 int MainWindow::RTXSuperRes_Image(int rowNum, bool ReProcess_MissingAlphaChannel)
 {
-    Q_UNUSED(ReProcess_MissingAlphaChannel);
-
     // ========== Read settings ==========
     bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()
                         || ui->checkBox_ReplaceOriginalFile->isChecked());
@@ -180,7 +175,6 @@ int MainWindow::RTXSuperRes_Image(int rowNum, bool ReProcess_MissingAlphaChannel
     // ========== Check alpha channel ==========
     if (ReProcess_MissingAlphaChannel == false)
     {
-        #ifdef PLATFORM_LINUX
         const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
             ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
             : std::optional<bool>(false);
@@ -189,13 +183,6 @@ int MainWindow::RTXSuperRes_Image(int rowNum, bool ReProcess_MissingAlphaChannel
             return 0;
         }
         if (*alphaLost && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#else
-QImage QImage_source(SourceFile_fullPath_Original);
-        QImage QImage_Final(OutPutPath_Final);
-        if (QImage_source.hasAlphaChannel() == true
-            && QImage_Final.hasAlphaChannel() == false
-            && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#endif
         {
             QFile::remove(OutPutPath_Final);
             emit Send_TextBrowser_NewMessage(
@@ -655,8 +642,8 @@ void MainWindow::on_pushButton_InstallMaxineSDK_RTXSuperRes_clicked()
            "- Video Denoising\n"
            "- Virtual Background\n\n"
            "Download from: https://developer.nvidia.com/maxine\n\n"
-           "After installation, place the VideoEffectsApp_W2xEX.exe in the "
-           "NVIDIA-Maxine subfolder of the application directory."));
+           "After installation, make the NVIDIA VFX SDK Core and "
+           "nvvfxvideosuperres feature available to this application."));
     MSG->setIcon(QMessageBox::Information);
     MSG->setModal(true);
     MSG->show();
@@ -665,9 +652,8 @@ void MainWindow::on_pushButton_InstallMaxineSDK_RTXSuperRes_clicked()
 /*
  * Handle state change on checkBox_PrioritizeQuality_RTXSuperRes.
  */
-void MainWindow::on_checkBox_PrioritizeQuality_RTXSuperRes_stateChanged(int arg1)
+void MainWindow::on_checkBox_PrioritizeQuality_RTXSuperRes_stateChanged(int)
 {
-    Q_UNUSED(arg1);
     if (ui->checkBox_PrioritizeQuality_RTXSuperRes->isChecked())
     {
         emit Send_TextBrowser_NewMessage(
@@ -684,9 +670,8 @@ void MainWindow::on_checkBox_PrioritizeQuality_RTXSuperRes_stateChanged(int arg1
 /*
  * Handle state change on checkBox_DisableDenoise_RTXSuperRes.
  */
-void MainWindow::on_checkBox_DisableDenoise_RTXSuperRes_stateChanged(int arg1)
+void MainWindow::on_checkBox_DisableDenoise_RTXSuperRes_stateChanged(int)
 {
-    Q_UNUSED(arg1);
     if (ui->checkBox_DisableDenoise_RTXSuperRes->isChecked())
     {
         emit Send_TextBrowser_NewMessage(

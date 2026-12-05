@@ -41,18 +41,12 @@
 */
 
 #include "mainwindow.h"
-#ifdef PLATFORM_LINUX
 #include "../ipc/gpu_detection_request.h"
-#endif
-#ifdef PLATFORM_LINUX
-#include "image_request.h"
-#endif
 #include "ui_mainwindow.h"
 #include "processing_names.h"
 
 int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
-#ifdef PLATFORM_LINUX
     const QString original = Table_model_image->item(rowNum, 2)->text();
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     const auto resolution = CustRes_lookup(original);
@@ -155,477 +149,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         emit Send_TextBrowser_NewMessage(stagingDiagnostic);
     FinishStillImageOutcome(rowNum, original, output);
     return 0;
-#else
-    //============================= 读取设置 ================================
-    int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
-    bool DelOriginal = (ui->checkBox_DelOriginal->isChecked()||ui->checkBox_ReplaceOriginalFile->isChecked());
-#ifndef PLATFORM_LINUX
-    const QStringList animeModels{
-        QStringLiteral("realesr-animevideov3-x2"),
-        QStringLiteral("realesr-animevideov3-x3"),
-        QStringLiteral("realesr-animevideov3-x4"),
-        QStringLiteral("realesrgan-x4plus-anime"),
-        QStringLiteral("RealESRGANv2-animevideo-xsx2"),
-        QStringLiteral("RealESRGANv2-animevideo-xsx4")};
-    const QStringList photoModels{
-        QStringLiteral("realesrgan-x4plus"),
-        QStringLiteral("realesr-general-x4v3"),
-        QStringLiteral("realesr-general-wdn-x4v3")};
-    const bool animeStyle = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
-    const QStringList selectedModels = animeStyle ? animeModels : photoModels;
-    const int selectedModelIndex = animeStyle
-        ? ui->comboBox_Model_2D_RealESRGAN->currentIndex()
-        : ui->comboBox_Model_3D_RealESRGAN->currentIndex();
-    const QString modelRecord = selectedModelIndex >= 0
-        && selectedModelIndex < selectedModels.size()
-        ? selectedModels.at(selectedModelIndex)
-        : QString();
-#else
-    const bool animeStyle = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0;
-    const int selectedModelIndex = animeStyle
-        ? ui->comboBox_Model_2D_RealESRGAN->currentIndex()
-        : ui->comboBox_Model_3D_RealESRGAN->currentIndex();
-    QString modelRecord;
-#endif
-    QString OutPutPath_Final ="";
-    //========================= 拆解map得到参数 =============================
-    //将状态设定到处理中
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
-    //得到原文件路径
-    QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    if(!QFile::exists(SourceFile_fullPath))//判断源文件是否存在
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [File does not exist.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();//线程数量统计-1
-        return 0;
-    }
-    //========= 转换到 PNG =========
-    QString SourceFile_fullPath_Original = SourceFile_fullPath;
-    SourceFile_fullPath = Imgae_PreProcess(SourceFile_fullPath_Original,ReProcess_MissingAlphaChannel);
-    if (SourceFile_fullPath.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to pre-process the image."));
-        return 0;
-    }
-    //===============
-    int ScaleRatio=2;
-    bool CustRes_isEnabled = false;
-    int CustRes_height=0;
-    int CustRes_width=0;
-    //检查是是否有自定义分辨率
-    const auto customResolution = CustRes_lookup(SourceFile_fullPath_Original);
-    if (customResolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + customResolution.error);
-        return 0;
-    }
-    if(customResolution.status == ResolutionLookup::Status::Found)
-    {
-        CustRes_isEnabled=true;
-        QMap<QString, QString> Res_map = customResolution.record;
-        ScaleRatio = CustRes_CalNewScaleRatio(SourceFile_fullPath,Res_map["height"].toInt(),Res_map["width"].toInt());
-        if(ScaleRatio==0)
-        {
-            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original+tr("]. Error: [The resolution of the source file cannot be read, so the image cannot be scaled to a custom resolution.]"));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();//线程数量统计-1
-            return 0;
-        }
-        CustRes_height=Res_map["height"].toInt();
-        CustRes_width=Res_map["width"].toInt();
-    }
-    else
-    {
-        double ScaleRatio_double_tmp = ui->doubleSpinBox_ScaleRatio_image->value();
-        if(ScaleRatio_double_tmp == (int)ScaleRatio_double_tmp)
-        {
-            ScaleRatio = qRound(ScaleRatio_double_tmp);
-        }
-        else
-        {
-            CustRes_isEnabled=true;
-            QMap<QString, QString> Res_map = DoubleScaleRatio_Cal_NewScaleRatio_NewHW(SourceFile_fullPath,ScaleRatio_double_tmp);
-            //====
-            if(Res_map.isEmpty())
-            {
-                emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to read the resolution of the source file.]"));
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();//线程数量统计-1
-                return 0;
-            }
-            //====
-            ScaleRatio = Res_map["ScaleRatio"].toInt();
-            CustRes_height = Res_map["Height_new"].toInt();
-            CustRes_width = Res_map["width_new"].toInt();
-        }
-    }
-    //===============
-    QFileInfo fileinfo(SourceFile_fullPath);
-    QString file_name = file_getBaseName(SourceFile_fullPath);
-    QString file_ext = fileinfo.suffix();
-    QString file_path = file_getFolderPath(fileinfo);
-    QString OutPut_Path = file_path + "/" + file_name + "_waifu2x_"+QString::number(ScaleRatio, 10)+"x_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
-    //============================== 放大 =======================================
-    int ScaleRatio_tmp = 0;
-    QList<BackendImageStage> stages;
-    QString planningError;
-#ifdef PLATFORM_LINUX
-    QJsonObject request{
-        {"type", "plan_realesrgan_image"}, {"id", "realesrgan-image-plan"},
-        {"input_path", SourceFile_fullPath}, {"directory", file_path},
-        {"base_name", file_name}, {"extension", file_ext}, {"scale", ScaleRatio},
-        {"denoise", DenoiseLevel}, {"anime", animeStyle}, {"model_index", selectedModelIndex},
-        {"tta", ui->checkBox_TTA_RealESRGAN->isChecked()},
-        {"gpu_on_demand", ui->checkBox_TTA_RealESRGAN->isChecked()},
-        {"tile", ui->spinBox_TileSize_RealESRGAN->value()}
-    };
-    const QString gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
-    if (gpu != QStringLiteral("auto")) request.insert("gpu", gpu);
-    const QJsonObject response = backendClient->runRequestBlocking(request, 5000);
-    const QJsonObject data = response.value("data").toObject();
-    if (planningError.isEmpty() && (!response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("realesrgan_image_plan")))
-        planningError = data.value("message").toString(QStringLiteral("Unable to plan Real-ESRGAN image."));
-    if (planningError.isEmpty())
-    {
-        modelRecord = data.value("model").toString();
-        ScaleRatio_tmp = data.value("scale").toInt();
-        const QJsonValue stageValues = data.value("stages");
-        if (!stageValues.isArray()) planningError = QStringLiteral("Invalid Real-ESRGAN image plan.");
-        for (const QJsonValue &value : stageValues.toArray())
-        {
-            const QJsonObject stage = value.toObject();
-            const QString input = stage.value("input_path").toString();
-            const QString output = stage.value("output_path").toString();
-            const QJsonValue argumentsValue = stage.value("args");
-            QStringList arguments;
-            bool valid = !input.isEmpty() && !output.isEmpty() && argumentsValue.isArray();
-            for (const QJsonValue &argument : argumentsValue.toArray()) {
-                if (!argument.isString()) valid = false;
-                arguments.append(argument.toString());
-            }
-            if (!valid) {
-                planningError = QStringLiteral("Invalid Real-ESRGAN image plan.");
-                break;
-            }
-            stages.append(BackendImageStage{input, output, arguments});
-        }
-        if (modelRecord.isEmpty() || ScaleRatio_tmp < 2 || stages.isEmpty())
-            planningError = QStringLiteral("Invalid Real-ESRGAN image plan.");
-    }
-#else
-    QString program = backendClient->runtimeExecutable(
-        QStringLiteral("realesrgan-ncnn-vulkan"));
-    QMap<QString,int> result_map = Calculate_ScaleRatio_RealESRGAN_NCNNVulkan(ScaleRatio);
-    ScaleRatio_tmp=result_map["ScaleRatio_tmp"];
-    int Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
-    QString inputPath = SourceFile_fullPath;
-    for(int i=Initial_ScaleRatio; i<=ScaleRatio_tmp; i*=Initial_ScaleRatio)
-    {
-        const QString outputPath = file_path + "/" + file_name + "_waifu2x_"
-            + QString::number(i, 10) + "x_" + QString::number(DenoiseLevel, 10)
-            + "n_" + file_ext + ".png";
-        const QString cmd = "\"" + program + "\" -i \"" + inputPath
-            + "\" -o \"" + outputPath + "\" -s "
-            + QString::number(Initial_ScaleRatio, 10) + " "
-            + RealESRGAN_NCNN_Vulkan_ReadSettings();
-        const QStringList commandParts = QProcess::splitCommand(cmd);
-        stages.append(BackendImageStage{inputPath, outputPath, commandParts.mid(1)});
-        inputPath = outputPath;
-    }
-#endif
-#ifdef PLATFORM_LINUX
-    const QString scaleLabel = customResolution.status == ResolutionLookup::Status::Found
-        ? customResolution.record.value("width") + "x" + customResolution.record.value("height")
-        : QString("%1x").arg(ui->doubleSpinBox_ScaleRatio_image->value());
-    QJsonObject finishRequest{
-        {"original_path", SourceFile_fullPath_Original}, {"prepared_path", SourceFile_fullPath},
-        {"output_path", stages.isEmpty() ? QString() : stages.last().outputPath},
-        {"scale", ScaleRatio}, {"actual_scale", ScaleRatio_tmp}, {"aspect", Image_AspectMode()},
-        {"format", ui->comboBox_ImageSaveFormat->currentText()},
-        {"quality", ui->spinBox_ImageQualityLevel->value()},
-        {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"reprocessing", ReProcess_MissingAlphaChannel}, {"scale_label", scaleLabel},
-        {"denoise", DenoiseLevel}
-    };
-    if (CustRes_isEnabled) {
-        finishRequest.insert("custom_width", CustRes_width);
-        finishRequest.insert("custom_height", CustRes_height);
-    }
-    QJsonObject jobResponse;
-    if (planningError.isEmpty()) {
-        const QString jobId = QStringLiteral("realesrgan-still-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const int retryCount = ui->spinBox_retry->value() + ForceRetryCount - 1;
-        const QJsonObject job{{"type", "realesrgan_still_job"}, {"id", jobId},
-            {"plan", request}, {"finish", finishRequest},
-            {"model", modelRecord}, {"retry_count", retryCount}, {"timeout_ms", 120000},
-            {"preprocess_enabled", ui->checkBox_PreProcessImage->isChecked()}};
-        const qint64 maxWait = qMin<qint64>(2000000000,
-            7200000LL + 240000LL * qMax(1, int(stages.size())) * (qint64(qMax(0, retryCount)) + 1));
-        auto future = std::async(std::launch::async, [this, job, maxWait] {
-            return backendClient->runRequestBlocking(job, int(maxWait));
-        });
-        bool cancelled = false;
-        bool stopObserved = false;
-        QMap<qint64, QJsonArray> allocatedDevices;
-        while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready) {
-            if (waifu2x_STOP || QProcess_stop) {
-                stopObserved = true;
-                if (!cancelled) cancelled = backendClient->cancelFramesBlocking(jobId);
-                continue;
-            }
-            if (!ui->checkBox_TTA_RealESRGAN->isChecked()) continue;
-            const QString pollId = QStringLiteral("realesrgan-poll-%1")
-                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            const QJsonObject poll = backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}
-            }, 1000);
-            if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
-                || poll.value("event").toString() != QStringLiteral("waifu_gpu_poll")) continue;
-            const QJsonObject pollData = poll.value("data").toObject();
-            const QJsonValue countValue = pollData.value("count");
-            const int count = countValue.toInt(-1);
-            if (!countValue.isDouble() || count != 1
-                || countValue.toDouble() != count || count < 1) continue;
-            const QJsonValue generationValue = pollData.value("generation");
-            const double number = generationValue.toDouble(-1);
-            if (!generationValue.isDouble() || number < 0 || number > 9007199254740991.0) continue;
-            const qint64 generation = qint64(number);
-            if (double(generation) != number) continue;
-            if (!allocatedDevices.contains(generation)) {
-                // Allocate against the same cursor used by animated jobs, without
-                // holding the lock while either engine process runs.
-                QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
-                const int size = GPUIDs_List_MultiGPU_RealESRGAN.size();
-                int cursor = size ? qMax(0, GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU) % size : 0;
-                QJsonArray devices;
-                for (int pass = 0; pass < count && size; ++pass) {
-                    int searched = 0;
-                    while (searched < size && GPUIDs_List_MultiGPU_RealESRGAN.at(cursor).value("isEnabled") != "true") {
-                        cursor = (cursor + 1) % size;
-                        ++searched;
-                    }
-                    if (searched == size) break;
-                    const auto selected = GPUIDs_List_MultiGPU_RealESRGAN.at(cursor);
-                    bool validTile = false;
-                    const uint tile = selected.value("TileSize").toUInt(&validTile);
-                    if (!validTile || selected.value("ID").isEmpty()) break;
-                    devices.append(QJsonObject{{"gpu", selected.value("ID")}, {"tile", double(tile)}});
-                    cursor = (cursor + 1) % size;
-                }
-                if (devices.size() == count) {
-                    allocatedDevices.insert(generation, devices);
-                    GPU_ID_RealESRGAN_NCNN_Vulkan_MultiGPU = cursor;
-                }
-            }
-            if (!allocatedDevices.contains(generation)) {
-                backendClient->cancelFramesBlocking(jobId);
-                continue;
-            }
-            backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_reply"},
-                {"id", QStringLiteral("realesrgan-gpu-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
-                {"job_id", jobId}, {"generation", number}, {"devices", allocatedDevices.value(generation)}
-            }, 1000);
-        }
-        jobResponse = future.get();
-        if (stopObserved && jobResponse.value("ok").toBool())
-            planningError = cancelled
-                ? QStringLiteral("Cancellation was accepted but the image job reported success.")
-                : QStringLiteral("Image cancellation was not confirmed; output was retained.");
-    }
-    const QJsonObject jobData = jobResponse.value("data").toObject();
-    if (!planningError.isEmpty() || !jobResponse.value("ok").toBool()
-        || jobResponse.value("event").toString() != QStringLiteral("realesrgan_still_result")
-        || jobData.value("output_path").toString().isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to process the image: ")
-            + (planningError.isEmpty() ? jobData.value("message").toString() : planningError));
-        return 0;
-    }
-    OutPutPath_Final = jobData.value("output_path").toString();
-    if (jobData.value("retried_alpha").toBool())
-        emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-#else
-    BackendProcessResult result;
-    if (planningError.isEmpty())
-        result = backendClient->runImageStagesBlocking(
-            QStringLiteral("realesrgan-ncnn-vulkan"), modelRecord, stages, 120000,
-            ui->spinBox_retry->value() + ForceRetryCount - 1);
-    else
-        result.diagnostic = planningError;
-    QString OutputPath_tmp = stages.isEmpty() ? QString() : stages.last().outputPath;
-    if (!result.succeeded() || !QFile::exists(OutputPath_tmp))
-    {
-        qWarning().noquote() << "[image2x] realesrgan-ncnn-vulkan failed:"
-                             << result.diagnostic;
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath_Original+tr("]. Error: [Unable to scale the picture.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        mutex_ThreadNumRunning.lock();
-        ThreadNumRunning--;
-        mutex_ThreadNumRunning.unlock();
-        return 0;
-    }
-    OutPutPath_Final = OutputPath_tmp;
-    //============================ 调整大小 ====================================================
-    if(ScaleRatio_tmp != ScaleRatio||CustRes_isEnabled)
-    {
-        int New_height=0;
-        int New_width=0;
-        if(CustRes_isEnabled)
-        {
-            New_height= CustRes_height;
-            New_width= CustRes_width;
-        }
-        else
-        {
-            const auto dimensions = Image_Gif_Read_Resolution(SourceFile_fullPath);
-            if (!dimensions) {
-#ifdef PLATFORM_LINUX
-                Image_ProcessingFailed(rowNum, tr("Unable to read image dimensions."));
-#else
-                emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-                emit Send_progressbar_Add();
-                mutex_ThreadNumRunning.lock();
-                ThreadNumRunning--;
-                mutex_ThreadNumRunning.unlock();
-#endif
-                return 0;
-            }
-            const auto &res_map_OriginalFile = *dimensions;
-            New_height = res_map_OriginalFile.value("height")*ScaleRatio;
-            New_width = res_map_OriginalFile.value("width")*ScaleRatio;
-        }
-        #ifdef PLATFORM_LINUX
-        const bool imageResizeSucceeded = ImageRequest::resize(backendClient, OutputPath_tmp, OutPut_Path, New_width, New_height, Image_AspectMode());
-#else
-QImage qimage_adj(OutputPath_tmp);
-        //读取放大后的图片并调整大小
-        QImage qimage_adj_scaled = qimage_adj.scaled(New_width,New_height,CustRes_AspectRatioMode,Qt::SmoothTransformation);
-        QImageWriter qimageW_adj;
-        qimageW_adj.setFormat("png");
-        qimageW_adj.setFileName(OutPut_Path);
-        if(qimageW_adj.canWrite())
-        {
-            qimageW_adj.write(qimage_adj_scaled);
-        }
-        const bool imageResizeSucceeded = QFile::exists(OutPut_Path);
-#endif
-        if (imageResizeSucceeded && OutputPath_tmp != OutPut_Path) QFile::remove(OutputPath_tmp);
-        if(!imageResizeSucceeded || !QFile::exists(OutPut_Path))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [Unable to resize the scaled picture to the target size]"));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();//线程数量统计-1
-            return 0;
-        }
-        OutPutPath_Final = OutPut_Path;
-    }
-    if(CustRes_isEnabled)
-    {
-        QString OutPut_Path_CustRes = file_path + "/" + file_name + "_waifu2x_"+QString::number(CustRes_width, 10)+"x"+QString::number(CustRes_height, 10)+"_"+QString::number(DenoiseLevel, 10)+"n_"+file_ext+".png";
-#ifdef PLATFORM_LINUX
-        if (!ImageRequest::publish(backendClient, OutPut_Path, OutPut_Path_CustRes, SourceFile_fullPath_Original))
-        {
-            emit Send_TextBrowser_NewMessage(tr("Unable to save the resized image."));
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            mutex_ThreadNumRunning.lock();
-            ThreadNumRunning--;
-            mutex_ThreadNumRunning.unlock();
-            return 0;
-        }
-#else
-        QFile::remove(OutPut_Path_CustRes);
-        QFile::rename(OutPut_Path,OutPut_Path_CustRes);
-#endif
-        OutPutPath_Final = OutPut_Path_CustRes;
-    }
-    //=========================== 另存为JPG&压缩JPG ===========================================
-    OutPutPath_Final = SaveImageAs_FormatAndQuality(SourceFile_fullPath_Original,OutPutPath_Final,true,DenoiseLevel);
-    if (OutPutPath_Final.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
-    //================== 检查是否丢失了透明通道 =====================
-    if(ReProcess_MissingAlphaChannel==false)
-    {
-        #ifdef PLATFORM_LINUX
-        const auto alphaLost = ui->checkBox_AutoDetectAlphaChannel->isChecked()
-            ? ImageRequest::alphaLost(backendClient, SourceFile_fullPath_Original, OutPutPath_Final)
-            : std::optional<bool>(false);
-        if (!alphaLost) {
-            Image_ProcessingFailed(rowNum, tr("Unable to inspect image transparency."));
-            return 0;
-        }
-        if (*alphaLost && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#else
-QImage QImage_source(SourceFile_fullPath_Original);
-        QImage QImage_Final(OutPutPath_Final);
-        if(QImage_source.hasAlphaChannel()==true && QImage_Final.hasAlphaChannel()==false && ui->checkBox_AutoDetectAlphaChannel->isChecked())
-#endif
-        {
-            QFile::remove(OutPutPath_Final);
-            emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-            return RealESRGAN_NCNN_Vulkan_Image(rowNum,true);
-        }
-    }
-#endif
-    //============================= 删除原文件 &  & 更新table status ============================
-    if(SourceFile_fullPath_Original!=SourceFile_fullPath)
-    {
-#ifndef PLATFORM_LINUX
-        QFile::remove(SourceFile_fullPath);
-#endif
-        SourceFile_fullPath = SourceFile_fullPath_Original;
-    }
-    if(DelOriginal)
-    {
-        const auto replacement = ReplaceOriginalFile(SourceFile_fullPath,OutPutPath_Final);
-        if (replacement == ReplacementResult::Failed) { Image_ProcessingFailed(rowNum, tr("Unable to replace the original file.")); return 0; }
-        bool originalDeleted = replacement == ReplacementResult::Replaced;
-        if (replacement == ReplacementResult::NotRequested)
-        {
-            if(QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked())
-            {
-                originalDeleted = file_TrashOriginal(SourceFile_fullPath, OutPutPath_Final);
-            }
-            else
-            {
-                originalDeleted = file_RemoveOriginal(SourceFile_fullPath, OutPutPath_Final);
-            }
-        }
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, originalDeleted ? "Finished, original file deleted" : "Failed");
-    }
-    else
-    {
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Finished");
-    }
-    //========== 移动到输出路径 =========
-    if(ui->checkBox_OutPath_isEnabled->isChecked())
-    {
-        MoveFileToOutputPath(OutPutPath_Final,SourceFile_fullPath);
-    }
-    //============================ 更新进度条 =================================
-    emit Send_progressbar_Add();
-    //=========================== 更新线程数量统计==============================
-    mutex_ThreadNumRunning.lock();
-    ThreadNumRunning--;
-    mutex_ThreadNumRunning.unlock();//线程数量统计-1
-    return 0;
-#endif
 }
 
 /*
@@ -727,13 +250,11 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_GIF(int rowNum)
     if(CustRes_isEnabled == true)
     {
         ScaleRatio_Original = CustRes_CalNewScaleRatio(SourceFile_fullPath,CustRes_height,CustRes_width);
-#ifdef PLATFORM_LINUX
         if (ScaleRatio_Original <= 0) {
             emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
             emit Send_progressbar_Add();
             return 0;
         }
-#endif
     }
     else
     {
@@ -1196,7 +717,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video(int rowNum)
             QFileInfo finfo(Full_Path_File);
             if(finfo.suffix()=="png")break;
         }
-#ifdef PLATFORM_LINUX
         const auto dimensions = Image_Gif_Read_Resolution(Full_Path_File);
         if (!dimensions) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect cached frame dimensions: ") + Full_Path_File);
@@ -1205,11 +725,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video(int rowNum)
             return 0;
         }
         const int Frame_height = dimensions->value("height");
-#else
-        QImage qimage_original;
-        qimage_original.load(Full_Path_File);
-        int Frame_height = qimage_original.height();
-#endif
         QMap<QString,int> res_map = video_get_Resolution(SourceFile_fullPath);
         int Video_height = res_map["height"];
         if(Frame_height>0 && Video_height>0 && Frame_height>=Video_height)//判断是否读取失败
@@ -1644,7 +1159,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     int OLD_SegmentDuration=-1;
     bool read_OLD_SegmentDuration =false;
     int LastVideoClipNo = -1;
-#ifdef PLATFORM_LINUX
     QJsonObject segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
     if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
     StartTime = segmentState.value("start_time").toInt();
@@ -1652,19 +1166,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     isScaleComplete = segmentState.value("scale_complete").toBool();
     OLD_SegmentDuration = segmentState.value("old_duration").toInt(-1);
     LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
-#else
-    if(QFile::exists(VideoConfiguration_fullPath))
-    {
-        QSettings *configIniRead = new QSettings(VideoConfiguration_fullPath, QSettings::IniFormat);
-        configIniRead->setIniCodec(QTextCodec::codecForName("UTF-8"));
-        //=================== 加载进度 =========================
-        StartTime = configIniRead->value("/Progress/StartTime").toInt();
-        isSplitComplete = configIniRead->value("/Progress/isSplitComplete").toBool();
-        isScaleComplete = configIniRead->value("/Progress/isScaleComplete").toBool();
-        OLD_SegmentDuration = configIniRead->value("/Progress/OLDSegmentDuration").toInt();
-        LastVideoClipNo = configIniRead->value("/Progress/LastVideoClipNo").toInt();
-    }
-#endif
     if(OLD_SegmentDuration>0)
     {
         read_OLD_SegmentDuration = true;
@@ -1695,9 +1196,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     ============================================
     */
     int SegmentDuration_tmp=0;
-#ifndef PLATFORM_LINUX
-    int TimeLeft_tmp=0;
-#endif
     //==========开始放大前计算放大倍数===========
     int ScaleRatio_Original = 2;
     if(CustRes_isEnabled == true)
@@ -1713,16 +1211,11 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
     int Initial_ScaleRatio=result_map["Initial_ScaleRatio"];
     bool isOverScaled = (ScaleRatio_Max!=ScaleRatio_Original);
     //===========
-#ifdef PLATFORM_LINUX
     while(true)
-#else
-    while(VideoDuration>StartTime)
-#endif
     {
         /*==========================
                 计算视频片段时间
         ==========================*/
-#ifdef PLATFORM_LINUX
         segmentState = video_NextSegment(VideoConfiguration_fullPath, VideoDuration, SegmentDuration);
         if (segmentState.isEmpty()) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
         if (segmentState.value("stage").toString() == "finished") break;
@@ -1732,22 +1225,6 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         isScaleComplete = segmentState.value("scale_complete").toBool();
         LastVideoClipNo = segmentState.value("last_clip").toInt(-1);
         read_OLD_SegmentDuration = false;
-#else
-        TimeLeft_tmp = VideoDuration-StartTime;
-        if((TimeLeft_tmp)>=SegmentDuration)
-        {
-            SegmentDuration_tmp = SegmentDuration;
-        }
-        else
-        {
-            SegmentDuration_tmp = TimeLeft_tmp;
-        }
-        if(read_OLD_SegmentDuration)
-        {
-            SegmentDuration_tmp = OLD_SegmentDuration;
-            read_OLD_SegmentDuration=false;
-        }
-#endif
         /*==========================
                  拆分视频片段
         ==========================*/
@@ -2002,18 +1479,11 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Video_BySegment(int rowNum)
         {
             ReportCurrentFileAddDuration(SegmentDuration_tmp);
         }
-#ifdef PLATFORM_LINUX
         StartTime = video_AdvanceSegment(VideoConfiguration_fullPath, StartTime, SegmentDuration_tmp, VideoClipNo);
         if (StartTime < 0) { emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed"); return 0; }
-#else
-        StartTime+=SegmentDuration_tmp;
-#endif
         isSplitComplete = false;
         isScaleComplete = false;
         LastVideoClipNo=VideoClipNo;
-#ifndef PLATFORM_LINUX
-        emit Send_video_write_Progress_ProcessBySegment(VideoConfiguration_fullPath,StartTime,false,false,-1,VideoClipNo);
-#endif
     }
     ReportCurrentFileStop();
     //======================================================
@@ -2158,11 +1628,7 @@ QString MainWindow::RealESRGAN_NCNN_Vulkan_ReadSettings()
             case 2: model_name = "realesr-general-wdn-x4v3"; break;
         }
     }
-    #ifdef PLATFORM_LINUX
     model_path = "models";
-    #else
-    model_path = engine_folder + "/models";
-    #endif
     RealESRGAN_NCNN_Vulkan_Settings_str.append("-m \""+model_path+"\" ");
     RealESRGAN_NCNN_Vulkan_Settings_str.append("-n \""+model_name+"\" ");
     //=======================================
@@ -2191,11 +1657,7 @@ void MainWindow::on_pushButton_DetectGPU_RealESRGAN_clicked()
     ui->pushButton_DetectGPU_RealsrNCNNVulkan->setEnabled(0);
     ui->pushButton_DetectGPUID_srmd->setEnabled(0);
     Available_GPUID_RealESRGAN_ncnn_vulkan.clear();
-#ifdef PLATFORM_LINUX
     gpuDetectionFutures.append(QtConcurrent::run(this, &MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU));
-#else
-    QtConcurrent::run(this, &MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU);
-#endif
 }
 /*
 检测可用GPU ID中:
@@ -2203,52 +1665,11 @@ void MainWindow::on_pushButton_DetectGPU_RealESRGAN_clicked()
 int MainWindow::RealESRGAN_ncnn_vulkan_DetectGPU()
 {
     emit Send_TextBrowser_NewMessage(tr("Detecting available GPU, please wait."));
-#ifdef PLATFORM_LINUX
     QString diagnostic;
     const bool detected = GpuDetectionRequest::run(backendClient, QStringLiteral("realesrgan-ncnn-vulkan"), &Available_GPUID_RealESRGAN_ncnn_vulkan, &diagnostic,
                                                     [this] { return gpuDetectionStop.load() || QProcess_stop.load(); });
     if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
     if (!detected) { emit Send_RealESRGAN_ncnn_vulkan_DetectGPU_finished(); return 0; }
-#else
-    //===============
-    QString InputPath = Current_Path + "/Compatibility_Test/Compatibility_Test.jpg";
-    QString OutputPath = Current_Path + "/Compatibility_Test/res.png";
-    QFile::remove(OutputPath);
-    //==============
-    QString engine_folder = resolveEngineDirectory(Current_Path, "realesrgan-ncnn-vulkan");
-    QString program = resolveEnginePath(Current_Path, "realesrgan-ncnn-vulkan", "realesrgan-ncnn-vulkan");
-    QString model_path = engine_folder+"/models/realesrgan-x4plus";
-    //===========
-    int GPU_ID=-1;
-    //=========
-    while(true)
-    {
-        QFile::remove(OutputPath);
-        QProcess *Waifu2x = new QProcess();
-        QString cmd = "\"" + program + "\"" + " -i " + "\"" + InputPath + "\"" + " -o " + "\"" + OutputPath + "\"" + " -s 4 -n -1 -t 32 -m " + "\"" + model_path + "\" -g "+QString::number(GPU_ID,10);
-        StartProcessCommand(Waifu2x, cmd);
-        while(!Waifu2x->waitForStarted(100)&&!QProcess_stop) {}
-        while(!Waifu2x->waitForFinished(100)&&!QProcess_stop) {}
-        if(QFile::exists(OutputPath) && (Waifu2x->readAllStandardError().toLower().contains("failed")||Waifu2x->readAllStandardOutput().toLower().contains("failed"))==false)
-        {
-            Available_GPUID_RealESRGAN_ncnn_vulkan.append(QString::number(GPU_ID,10));
-            GPU_ID++;
-            QFile::remove(OutputPath);
-        }
-        else
-        {
-            if(GPU_ID > -1)
-            {
-                break;
-            }
-            else
-            {
-                GPU_ID++;
-            }
-        }
-    }
-    QFile::remove(OutputPath);
-#endif
     //===============
     emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     if(Available_GPUID_RealESRGAN_ncnn_vulkan.isEmpty())

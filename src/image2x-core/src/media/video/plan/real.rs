@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use super::completion::Completion;
 use super::upscale::{enabled_devices, Device};
-use super::Rejection;
+use super::{InterpolationInput, Rejection};
 use crate::runtime::engine_identity::{self, Workload};
 
 /// The real-engine widgets in their raw UI form.
@@ -53,6 +53,8 @@ pub struct RealPlan {
     pub devices_realsr: Vec<Device>,
     #[serde(default)]
     pub devices_realesrgan: Vec<Device>,
+    #[serde(default)]
+    pub interpolation: Option<InterpolationInput>,
     pub completion: Completion,
 }
 
@@ -193,6 +195,13 @@ pub(crate) fn plan(request: &RealPlan) -> Result<Value, Rejection> {
             "overwrite": completion.overwrite,
         }),
     );
+    if let Some(input) = request.interpolation.as_ref() {
+        let settings = input.settings()?;
+        if let Some(settings) = settings {
+            body.insert("interpolation".into(), settings);
+            body.insert("queue_row".into(), json!(input.queue_row));
+        }
+    }
     Ok(Value::Object(body))
 }
 
@@ -279,5 +288,37 @@ mod tests {
     fn refuses_unknown_engines() {
         assert_eq!(plan_at(0), Err("engine"));
         assert_eq!(plan_at(9), Err("engine"));
+    }
+
+    #[test]
+    fn interpolates_only_when_the_job_enables_it() {
+        let mut planned: RealPlan = serde_json::from_value(values(8)).expect("values");
+        assert!(plan(&planned)
+            .expect("realcugan plan")
+            .get("interpolation")
+            .is_none());
+        planned.interpolation = Some(
+            serde_json::from_value(json!({
+                "enabled": true, "queue_row": 1,
+                "values": {
+                    "engine_index": 3, "model_ifrnet": "IFRNet_Vimeo90K", "model_vfi": "",
+                    "multi_gpu": false, "gpu_ids": "", "gpu": "0",
+                    "fps_multiple": 4, "after_scale": true, "tta": true, "uhd": false,
+                    "multi_thread": true, "threads": 2, "auto_adjust_threads": true,
+                    "tile": 32, "attempts": 2
+                }
+            }))
+            .expect("interpolation input"),
+        );
+        let applied = plan(&planned).expect("realcugan plan");
+        assert_eq!(applied["interpolation"]["engine"], "ifrnet-ncnn-vulkan");
+        assert_eq!(applied["queue_row"], json!(1));
+        planned.interpolation = Some(
+            serde_json::from_value(json!({"enabled": false})).expect("disabled interpolation"),
+        );
+        assert!(plan(&planned)
+            .expect("realcugan plan")
+            .get("queue_row")
+            .is_none());
     }
 }

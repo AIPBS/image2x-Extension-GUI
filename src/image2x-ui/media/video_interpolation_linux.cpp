@@ -11,22 +11,7 @@
 QJsonObject MainWindow::Video_InterpolationSettings() const
 {
     // The core owns the engine, model, device and attempt mapping.
-    return VideoPlan::interpolation(backendClient, {
-        {"engine_index", ui->comboBox_Engine_VFI->currentIndex()},
-        {"model_ifrnet", ui->comboBox_Model_IFRNet->currentText()},
-        {"model_vfi", ui->comboBox_Model_VFI->currentText()},
-        {"multi_gpu", ui->checkBox_MultiGPU_VFI->isChecked()},
-        {"gpu_ids", ui->lineEdit_MultiGPU_IDs_VFI->text()},
-        {"gpu", ui->comboBox_GPUID_VFI->currentText()},
-        {"fps_multiple", ui->spinBox_MultipleOfFPS_VFI->value()},
-        {"after_scale", ui->checkBox_VfiAfterScale_VFI->isChecked()},
-        {"tta", ui->checkBox_TTA_VFI->isChecked()},
-        {"uhd", ui->checkBox_UHD_VFI->isChecked()},
-        {"multi_thread", ui->checkBox_MultiThread_VFI->isChecked()},
-        {"threads", ui->spinBox_NumOfThreads_VFI->value()},
-        {"auto_adjust_threads", ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()},
-        {"tile", ui->spinBox_TileSize_VFI->value()},
-        {"attempts", ui->spinBox_retry->value()}});
+    return VideoPlan::interpolation(backendClient, VideoPlan::interpolationValues(ui));
 }
 
 int MainWindow::Video_Interpolation(int row)

@@ -64,6 +64,7 @@ int MainWindow::Video_RealNCNN(int row)
         {"realcugan_always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
         {"devices_realsr", devicesRealsr},
         {"devices_realesrgan", devicesRealEsrgan},
+        {"interpolation", VideoPlan::interpolationInput(ui, row)},
         {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
             QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
             QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())}});
@@ -78,10 +79,6 @@ int MainWindow::Video_RealNCNN(int row)
     request.insert("id", id);
     request.insert("input_path", source);
     request.insert("timeout_ms", timeout);
-    if (ui->groupBox_FrameInterpolation->isChecked()) {
-        request.insert("interpolation", Video_InterpolationSettings());
-        request.insert("queue_row", row);
-    }
     bool stopped = false, accepted = false;
     QString displayedStage;
     QString reportedStage;

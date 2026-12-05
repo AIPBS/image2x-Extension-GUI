@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::completion::Completion;
-use super::Rejection;
+use super::{InterpolationInput, Rejection};
 use crate::runtime::engine_identity::{self, Workload};
 
 const MODELS_2D: [&str; 7] = [
@@ -78,6 +78,8 @@ pub struct UpscalePlan {
     pub devices_converter: Vec<Device>,
     #[serde(default)]
     pub devices_srmd: Vec<Device>,
+    #[serde(default)]
+    pub interpolation: Option<InterpolationInput>,
     pub completion: Completion,
 }
 
@@ -314,6 +316,13 @@ pub(crate) fn plan(request: &UpscalePlan) -> Result<Value, Rejection> {
     body.insert("keep_name".into(), json!(completion.keep_name));
     body.insert("keep_parent".into(), json!(completion.keep_parent));
     body.insert("overwrite".into(), json!(completion.overwrite));
+    if let Some(input) = request.interpolation.as_ref() {
+        let settings = input.settings()?;
+        if let Some(settings) = settings {
+            body.insert("interpolation".into(), settings);
+            body.insert("queue_row".into(), json!(input.queue_row));
+        }
+    }
     if caffe {
         body.insert("caffe".into(), request.caffe.clone());
     }
@@ -411,6 +420,31 @@ mod tests {
         let mut bad_processor: UpscalePlan = serde_json::from_value(values(1)).expect("values");
         bad_processor.gpu_converter = "gpu-0".into();
         assert_eq!(plan(&bad_processor), Err("processor"));
+    }
+
+    #[test]
+    fn interpolates_only_when_the_job_enables_it() {
+        let mut planned: UpscalePlan = serde_json::from_value(values(0)).expect("values");
+        assert!(plan(&planned)
+            .expect("waifu plan")
+            .get("interpolation")
+            .is_none());
+        planned.interpolation = Some(
+            serde_json::from_value(json!({
+                "enabled": true, "queue_row": 3,
+                "values": {
+                    "engine_index": 0, "model_ifrnet": "", "model_vfi": "rife-v4.6",
+                    "multi_gpu": false, "gpu_ids": "", "gpu": "auto",
+                    "fps_multiple": 2, "after_scale": false, "tta": false, "uhd": false,
+                    "multi_thread": false, "threads": 1, "auto_adjust_threads": false,
+                    "tile": 64, "attempts": 1
+                }
+            }))
+            .expect("interpolation input"),
+        );
+        let planned = plan(&planned).expect("waifu plan");
+        assert_eq!(planned["interpolation"]["engine"], "rife-ncnn-vulkan");
+        assert_eq!(planned["queue_row"], json!(3));
     }
 
     #[test]

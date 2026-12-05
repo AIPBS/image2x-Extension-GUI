@@ -35,12 +35,19 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const EngineIdentity::Record identity =
         EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex);
     QJsonObject settings = GifEngineSettings::read(ui, engineIndex, identity);
-    const QString engine = settings.value("engine").toString();
-    const QString model = settings.value("model").toString();
-    if (engine.isEmpty() || model.isEmpty()) {
+    const QJsonObject gifPlan = MediaPlanning::gifPlan(backendClient, {
+        {"engine", settings.value("engine")}, {"model", settings.value("model")},
+        {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
+        {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
+        {"realcugan_denoise", ui->comboBox_Denoise_RealCUGAN->currentIndex()},
+        {"gpu_on_demand", settings.value("gpu_on_demand").toBool()},
+        {"aspect_mode", static_cast<int>(CustRes_AspectRatioMode)}});
+    if (gifPlan.isEmpty()) {
         fail(tr("The selected APNG engine is unavailable on Linux."));
         return;
     }
+    const QString engine = gifPlan.value("engine").toString();
+    const QString model = gifPlan.value("model").toString();
     const auto resolution = CustRes_lookup(source);
     const auto sourceSize = Image_Gif_Read_Resolution(source);
     if (resolution.status == ResolutionLookup::Status::Error || !sourceSize) {
@@ -88,35 +95,33 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
                 + result.value("data").toObject().value("message").toString());
     };
-    if (engineIndex == 1 && settings.value("gpu_on_demand").toBool()) {
-        QJsonArray devices;
+    if (gifPlan.value("converter_devices_required").toBool()) {
+        QJsonArray rows;
         {
             QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
-            for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter) {
-                if (device.value("isEnabled") != "true") continue;
-                bool validId = false, validTile = false;
-                const uint id = device.value("ID").toUInt(&validId);
-                const uint tile = device.value("TileSize").toUInt(&validTile);
-                if (!validId || !validTile) {
-                    cleanup();
-                    fail(tr("Invalid Converter processor settings."));
-                    return;
-                }
-                devices.append(QJsonObject{{"id", QString::number(id)}, {"tile", double(tile)}});
-            }
+            rows = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
         }
-        if (devices.isEmpty()) {
+        // The core owns the converter row rules and their notice codes.
+        const QJsonObject control = DeviceControl::converter(backendClient, rows);
+        if (control.isEmpty() || control.value("notice").toString() != QStringLiteral("none")) {
             cleanup();
-            fail(tr("No Converter processor is enabled."));
+            fail(control.value("notice").toString() == QStringLiteral("no_device")
+                ? tr("No Converter processor is enabled.")
+                : tr("Invalid Converter processor settings."));
             return;
+        }
+        QJsonArray devices;
+        for (const QJsonValue &value : control.value("devices").toArray()) {
+            const QJsonObject device = value.toObject();
+            devices.append(QJsonObject{{"id", device.value("id")},
+                {"tile", device.value("tile").toString().toInt()}});
         }
         settings.insert("devices", devices);
         settings.insert("gpu_on_demand", false);
     }
-    const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
+    const bool gpuOnDemand = gifPlan.value("gpu_on_demand").toBool();
     QStringList options;
-    const bool realcugan = engineIndex == 8;
-    if (realcugan) {
+    if (gifPlan.value("realcugan").toBool()) {
         QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
@@ -153,8 +158,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     QJsonObject request{
         {"type", "process_apng"}, {"id", id}, {"input_path", source}, {"output_path", output},
         {"engine", engine}, {"scale", scale}, {"always_use_2x", settings.value("always_use_2x")},
-        {"denoise", realcugan ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
-                              : ui->spinBox_DenoiseLevel_gif->value()}, {"model", model},
+        {"denoise", gifPlan.value("denoise")}, {"model", model},
         {"options", QJsonArray::fromStringList(options)}, {"resize_mode", resize ? "exact" : "none"},
         {"width", width}, {"height", height}, {"disable_resize", false}, {"optimize", false},
         {"retry_count", retry.value("retry_count")},
@@ -168,7 +172,8 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
             {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
             {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
             {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}}}};
-    if (!realcugan) request.insert(QStringLiteral("engine_settings"), settings);
+    if (gifPlan.value("include_engine_settings").toBool())
+        request.insert(QStringLiteral("engine_settings"), settings);
     if (isFromImageList) {
         QMutexLocker lock(&animationRetryMutex);
         animationRetryJob = id;

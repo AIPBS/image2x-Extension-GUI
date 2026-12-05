@@ -86,7 +86,41 @@ inline QString rejection(const Outcome &outcome)
         return QCoreApplication::translate("MainWindow", "No video GPU is enabled.");
     if (code == QStringLiteral("processor"))
         return QCoreApplication::translate("MainWindow", "Invalid Converter processor.");
+    if (code == QStringLiteral("interpolation"))
+        return QCoreApplication::translate("MainWindow", "Invalid frame interpolation settings.");
     return QCoreApplication::translate("MainWindow", "The selected video engine is unavailable.");
+}
+
+// The frame-interpolation widgets in their raw form.
+inline QJsonObject interpolationValues(const Ui::MainWindow *ui)
+{
+    return QJsonObject{
+        {"engine_index", ui->comboBox_Engine_VFI->currentIndex()},
+        {"model_ifrnet", ui->comboBox_Model_IFRNet->currentText()},
+        {"model_vfi", ui->comboBox_Model_VFI->currentText()},
+        {"multi_gpu", ui->checkBox_MultiGPU_VFI->isChecked()},
+        {"gpu_ids", ui->lineEdit_MultiGPU_IDs_VFI->text()},
+        {"gpu", ui->comboBox_GPUID_VFI->currentText()},
+        {"fps_multiple", ui->spinBox_MultipleOfFPS_VFI->value()},
+        {"after_scale", ui->checkBox_VfiAfterScale_VFI->isChecked()},
+        {"tta", ui->checkBox_TTA_VFI->isChecked()},
+        {"uhd", ui->checkBox_UHD_VFI->isChecked()},
+        {"multi_thread", ui->checkBox_MultiThread_VFI->isChecked()},
+        {"threads", ui->spinBox_NumOfThreads_VFI->value()},
+        {"auto_adjust_threads", ui->checkBox_AutoAdjustNumOfThreads_VFI->isChecked()},
+        {"tile", ui->spinBox_TileSize_VFI->value()},
+        {"attempts", ui->spinBox_retry->value()},
+    };
+}
+
+// A whole-video job carries the widgets; the core decides whether it interpolates.
+inline QJsonObject interpolationInput(const Ui::MainWindow *ui, int queueRow)
+{
+    return QJsonObject{
+        {"enabled", ui->groupBox_FrameInterpolation->isChecked()},
+        {"values", interpolationValues(ui)},
+        {"queue_row", queueRow},
+    };
 }
 
 // Every completion widget in its raw form; the core owns the gating decisions.

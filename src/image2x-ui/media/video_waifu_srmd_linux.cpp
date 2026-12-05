@@ -81,6 +81,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"devices_waifu", devicesWaifu},
         {"devices_converter", devicesConverter},
         {"devices_srmd", devicesSrmd},
+        {"interpolation", VideoPlan::interpolationInput(ui, rowNum)},
         {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
             QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
             QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())}});
@@ -95,10 +96,6 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
     request.insert("id", id);
     request.insert("source", source);
     request.insert("timeout_ms", timeout);
-    if (ui->groupBox_FrameInterpolation->isChecked()) {
-        request.insert("interpolation", Video_InterpolationSettings());
-        request.insert("queue_row", rowNum);
-    }
     bool accepted = false;
     QString shownStage;
     int shownTotal = -1;

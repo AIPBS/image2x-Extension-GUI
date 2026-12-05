@@ -17,5 +17,31 @@ pub(crate) mod interpolation;
 pub(crate) mod real;
 pub(crate) mod upscale;
 
+use serde::Deserialize;
+use serde_json::Value;
+
 /// A refused selection. The UI owns the translated text for each code.
 pub(crate) type Rejection = &'static str;
+
+/// The frame-interpolation widgets of a whole-video job. The core decides
+/// whether the job interpolates and maps the settings it would run.
+#[derive(Debug, Deserialize)]
+pub struct InterpolationInput {
+    pub enabled: bool,
+    #[serde(default)]
+    pub values: Value,
+    #[serde(default)]
+    pub queue_row: usize,
+}
+
+impl InterpolationInput {
+    /// The settings to interpolate with, or `None` when the job does not.
+    pub(crate) fn settings(&self) -> Result<Option<Value>, Rejection> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let values: interpolation::InterpolationPlan =
+            serde_json::from_value(self.values.clone()).map_err(|_| "interpolation")?;
+        Ok(Some(interpolation::plan(&values)))
+    }
+}

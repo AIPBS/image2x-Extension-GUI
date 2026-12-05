@@ -218,7 +218,7 @@ pub(crate) fn run_scoped(
         return Err("video media operation cancelled or timed out".into());
     }
     let result = match request {
-        VideoMediaRequest::Probe { input_path, .. } => probe(input_path, deadline, &cancel)?,
+        VideoMediaRequest::Probe { input_path, .. } => probe(input_path, deadline, cancel)?,
         VideoMediaRequest::ExtractFrames {
             input_path,
             output_directory,
@@ -255,7 +255,7 @@ pub(crate) fn run_scoped(
                 args.extend(["-r".into(), fps.clone()]);
             }
             args.push(pattern(*digits)?);
-            execute("ffmpeg", &args, &folder, deadline, &cancel)?;
+            execute("ffmpeg", &args, &folder, deadline, cancel)?;
             json!({})
         }
         VideoMediaRequest::ExtractAudio {
@@ -282,7 +282,7 @@ pub(crate) fn run_scoped(
                 "-vn".into(),
                 text(&output)?,
             ];
-            execute("ffmpeg", &args, cwd, deadline, &cancel)?;
+            execute("ffmpeg", &args, cwd, deadline, cancel)?;
             json!({})
         }
         VideoMediaRequest::DenoiseAudio {
@@ -291,7 +291,7 @@ pub(crate) fn run_scoped(
             level,
             ..
         } => {
-            crate::media::video_audio::denoise(input_path, output, *level, deadline, &cancel)?;
+            crate::media::video_audio::denoise(input_path, output, *level, deadline, cancel)?;
             json!({})
         }
         VideoMediaRequest::Convert {
@@ -316,7 +316,7 @@ pub(crate) fn run_scoped(
             ];
             args.extend(options.iter().cloned());
             args.push(text(&output)?);
-            execute("ffmpeg", &args, cwd, deadline, &cancel)?;
+            execute("ffmpeg", &args, cwd, deadline, cancel)?;
             json!({})
         }
         VideoMediaRequest::AssembleFrames {
@@ -349,7 +349,7 @@ pub(crate) fn run_scoped(
                 audio_path.as_deref(),
                 *denoise_level,
                 deadline,
-                &cancel,
+                cancel,
             )?;
             if let Some(audio) = audio_path {
                 let audio = match &denoised {
@@ -364,7 +364,7 @@ pub(crate) fn run_scoped(
             args.extend(["-r".into(), fps.clone()]);
             args.extend(options.iter().cloned());
             args.push(text(&output)?);
-            execute("ffmpeg", &args, &folder, deadline, &cancel)?;
+            execute("ffmpeg", &args, &folder, deadline, cancel)?;
             json!({"warning": warning})
         }
         VideoMediaRequest::AssembleClips {
@@ -384,7 +384,7 @@ pub(crate) fn run_scoped(
                 audio_path.as_deref(),
                 *denoise_level,
                 deadline,
-                &cancel,
+                cancel,
             )?;
             let prepared_path = denoised
                 .as_ref()
@@ -396,7 +396,7 @@ pub(crate) fn run_scoped(
                 prepared_path.as_deref().or(audio_path.as_deref()),
                 options,
                 deadline,
-                &cancel,
+                cancel,
             )?;
             json!({"warning": warning})
         }

@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
 #include "caffe_settings.h"
+#include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include <QFileInfo>
 #include <QJsonArray>
@@ -52,19 +53,26 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
     }
     const bool converter = engineIndex == 1;
     const bool anime = engineIndex == 2;
-    const QJsonObject animeSettings = anime ? GifEngineSettings::read(ui, 3) : QJsonObject();
+    const QJsonObject animeSettings = anime
+        ? GifEngineSettings::read(ui, 3,
+              EngineIdentity::resolve(backendClient, QStringLiteral("gif"), 3))
+        : QJsonObject();
     if (anime && animeSettings.isEmpty()) {
         fail(tr("Invalid Anime4K device settings."), false);
         return 0;
     }
-    const QString engine = waifu ? QStringLiteral("waifu2x-ncnn-vulkan")
-        : converter ? QStringLiteral("waifu2x-converter") : anime ? QStringLiteral("anime4k")
-        : cuda ? QStringLiteral("srmd-cuda") : caffe ? QStringLiteral("waifu2x-caffe") : QStringLiteral("srmd-ncnn-vulkan");
+    const EngineIdentity::Record identity =
+        EngineIdentity::resolve(backendClient, QStringLiteral("video"), engineIndex);
+    if (!identity.isValid()) {
+        fail(tr("The selected video engine is unavailable."), false);
+        return 0;
+    }
+    const QString engine = identity.engine;
     const QString model = waifu
         ? (ui->comboBox_model_vulkan->currentIndex() == 1 ? QStringLiteral("waifu2x-cunet")
            : ui->comboBox_ImageStyle->currentIndex() == 0 ? QStringLiteral("waifu2x-upconv-anime")
                                                           : QStringLiteral("waifu2x-upconv-photo"))
-        : converter ? QStringLiteral("models_rgb") : anime ? QStringLiteral("anime4k") : cuda ? QStringLiteral("srmd-cuda") : caffe ? models.value(modelIndex) : QStringLiteral("srmd");
+        : caffe ? models.value(modelIndex) : identity.model;
     const bool multi = waifu
         ? ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked()
             && ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex() == 0

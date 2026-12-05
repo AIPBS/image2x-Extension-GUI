@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
+#include "engine_identity.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QProcess>
@@ -26,11 +27,17 @@ int MainWindow::Video_RealNCNN(int row)
     }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
     const int selected = ui->comboBox_Engine_Video->currentIndex();
-    QString engine, model, gpu;
+    const EngineIdentity::Record identity =
+        EngineIdentity::resolve(backendClient, QStringLiteral("video"), selected);
+    if (!identity.isValid()) {
+        fail(tr("The selected video engine is unavailable."));
+        return 0;
+    }
+    const QString engine = identity.engine;
+    QString model, gpu;
     int tile = 0, denoise = ui->spinBox_DenoiseLevel_video->value();
     bool multi = false, tta = false, always2 = false;
     if (selected == 5) {
-        engine = "realsr-ncnn-vulkan";
         denoise = 0;
         model = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0 ? "realsr-df2k-jpeg" : "realsr-df2k";
         gpu = ui->comboBox_GPUID_RealsrNCNNVulkan->currentText();
@@ -38,7 +45,6 @@ int MainWindow::Video_RealNCNN(int row)
         tta = ui->checkBox_TTA_RealsrNCNNVulkan->isChecked();
         multi = ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked();
     } else if (selected == 7) {
-        engine = "realesrgan-ncnn-vulkan";
         model = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0
             ? ui->comboBox_Model_2D_RealESRGAN->currentText() : ui->comboBox_Model_3D_RealESRGAN->currentText();
         gpu = ui->comboBox_GPUID_RealESRGAN->currentText();
@@ -46,7 +52,6 @@ int MainWindow::Video_RealNCNN(int row)
         tta = ui->checkBox_TTA_RealESRGAN->isChecked();
         multi = tta;
     } else if (selected == 8) {
-        engine = "realcugan-ncnn-vulkan";
         const QStringList variants{"models-se", "models-pro", "models-nose"};
         const int variant = ui->comboBox_ModelVariant_RealCUGAN->currentIndex();
         if (variant < 0 || variant >= variants.size()) { fail(tr("Invalid Real-CUGAN model.")); return 0; }

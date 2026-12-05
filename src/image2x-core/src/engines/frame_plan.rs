@@ -2,6 +2,8 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::runtime::engine_identity::{self, Workload};
+
 #[derive(Debug, Deserialize)]
 pub struct FramePlan {
     engine_index: u32,
@@ -16,12 +18,15 @@ pub struct FramePlan {
 }
 
 pub fn plan(request: &FramePlan) -> Result<Value, String> {
-    let (engine, model) = match request.engine_index {
-        0 => ("rife-ncnn-vulkan", request.model.as_str()),
-        1 => ("cain-ncnn-vulkan", "cain"),
-        2 => ("dain-ncnn-vulkan", "best"),
-        3 => ("ifrnet-ncnn-vulkan", request.model.as_str()),
-        _ => return Err("unsupported frame engine".into()),
+    let index = request.engine_index as usize;
+    let selector = engine_identity::select(Workload::FrameInterpolation, index)
+        .ok_or("unsupported frame engine")?;
+    let engine = selector.engine;
+    // RIFE and IFRNet take the model chosen by the user; CAIN and DAIN fix it.
+    let model = if request.engine_index == 0 || request.engine_index == 3 {
+        request.model.as_str()
+    } else {
+        selector.model
     };
     let multiplier = if request.engine_index == 2 {
         request.fps_multiple

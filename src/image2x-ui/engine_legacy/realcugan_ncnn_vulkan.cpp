@@ -44,6 +44,7 @@
 #include "../ipc/gpu_detection_request.h"
 #include "cancellable_request.h"
 #include "ui_mainwindow.h"
+#include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include <QJsonArray>
 #include <QJsonObject>
@@ -232,9 +233,11 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         return 0;
     }
     const bool custom = customResolution.status == ResolutionLookup::Status::Found;
-    QJsonObject settings = GifEngineSettings::read(ui);
+    const int engineIndex = ui->comboBox_Engine_GIF->currentIndex();
+    QJsonObject settings = GifEngineSettings::read(ui, engineIndex,
+        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex));
     const QString engine = settings.value("engine").toString();
-    const bool realcugan = engine == QStringLiteral("realcugan-ncnn-vulkan");
+    const bool realcugan = engineIndex == 8;
     const int denoise = realcugan ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
                                   : ui->spinBox_DenoiseLevel_gif->value();
     const QStringList variants{QStringLiteral("models-se"), QStringLiteral("models-pro"),
@@ -251,7 +254,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     QStringList options;
     if (realcugan) options = QProcess::splitCommand(
         RealCUGAN_NCNN_Vulkan_ReadSettings_Video_GIF(ui->spinBox_ThreadNum_gif_internal->value()));
-    if (engine == QStringLiteral("waifu2x-converter") && settings.value("gpu_on_demand").toBool()) {
+    if (engineIndex == 1 && settings.value("gpu_on_demand").toBool()) {
         QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);

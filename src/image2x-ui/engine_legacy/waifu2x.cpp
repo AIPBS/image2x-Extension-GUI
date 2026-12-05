@@ -21,6 +21,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QUuid>
+#include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include <memory>
 
@@ -529,7 +530,11 @@ int MainWindow::Waifu2xMainThread()
             }
             if(*animated)
             {
-                const QJsonObject animationSettings = GifEngineSettings::read(ui);
+                const int animationEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
+                const QJsonObject animationSettings = GifEngineSettings::read(ui,
+                    animationEngineIndex,
+                    EngineIdentity::resolve(backendClient, QStringLiteral("gif"),
+                                            animationEngineIndex));
                 const QString animationEngine = animationSettings.value("engine").toString();
                 const QString animationModel = animationSettings.value("model").toString();
                 if (animationEngine.isEmpty() || !backendClient->hasCapability(QStringLiteral("process_apng"))

@@ -20,6 +20,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include "runtime_dependencies.h"
 
@@ -1984,7 +1985,9 @@ QString MainWindow::EngineRuntimeGuidance(const QString &engine) const
 
 bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
 {
-    const QJsonObject gifSettings = GifEngineSettings::read(ui);
+    const int gifEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
+    const QJsonObject gifSettings = GifEngineSettings::read(ui, gifEngineIndex,
+        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), gifEngineIndex));
     bool unsupportedGif = false;
     bool scheduledGif = false;
     bool hasGif = false;
@@ -2069,11 +2072,12 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
         }
         if (!interpolationOnly) {
         const int selected = ui->comboBox_Engine_Video->currentIndex();
-        QString engine, model;
+        const QString engine =
+            EngineIdentity::resolve(backendClient, QStringLiteral("video"), selected).engine;
+        QString model;
         switch (selected)
         {
         case 0:
-            engine = QStringLiteral("waifu2x-ncnn-vulkan");
             model = ui->comboBox_model_vulkan->currentIndex() == 1
                 ? QStringLiteral("waifu2x-cunet")
                 : ui->comboBox_ImageStyle->currentIndex() == 0
@@ -2081,38 +2085,30 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
                     : QStringLiteral("waifu2x-upconv-photo");
             break;
         case 1:
-            engine = QStringLiteral("waifu2x-converter");
             model = QStringLiteral("models_rgb");
             break;
         case 2:
-            engine = QStringLiteral("anime4k");
             model = QStringLiteral("anime4k");
             break;
         case 3:
-            engine = QStringLiteral("srmd-ncnn-vulkan");
             model = QStringLiteral("srmd");
             break;
          case 4:
-             engine = QStringLiteral("waifu2x-caffe");
              model = QStringLiteral("caffe");
              break;
          case 5:
-            engine = QStringLiteral("realsr-ncnn-vulkan");
             model = ui->comboBox_Model_RealsrNCNNVulkan->currentIndex() == 0
                 ? QStringLiteral("realsr-df2k-jpeg") : QStringLiteral("realsr-df2k");
              break;
          case 6:
-             engine = QStringLiteral("srmd-cuda");
              model = QStringLiteral("srmd-cuda");
              break;
         case 7:
-            engine = QStringLiteral("realesrgan-ncnn-vulkan");
             model = ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0
                 ? ui->comboBox_Model_2D_RealESRGAN->currentText()
                 : ui->comboBox_Model_3D_RealESRGAN->currentText();
             break;
         case 8:
-            engine = QStringLiteral("realcugan-ncnn-vulkan");
             if (ui->comboBox_ModelVariant_RealCUGAN->currentIndex() >= 0
                 && ui->comboBox_ModelVariant_RealCUGAN->currentIndex() <= 2)
                 model = ui->comboBox_ModelVariant_RealCUGAN->currentText();

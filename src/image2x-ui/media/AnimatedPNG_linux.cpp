@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include "animation_request.h"
 #include "cancellable_request.h"
+#include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include <QJsonArray>
 #include <QUuid>
@@ -23,7 +24,14 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         status(interrupted ? "Interrupted" : "Failed");
         emit Send_progressbar_Add();
     };
-    QJsonObject settings = GifEngineSettings::read(ui);
+    if (!backendClient) {
+        fail(tr("Unable to inspect APNG or custom resolution: ") + source);
+        return;
+    }
+    const int engineIndex = ui->comboBox_Engine_GIF->currentIndex();
+    const EngineIdentity::Record identity =
+        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex);
+    QJsonObject settings = GifEngineSettings::read(ui, engineIndex, identity);
     const QString engine = settings.value("engine").toString();
     const QString model = settings.value("model").toString();
     if (engine.isEmpty() || model.isEmpty()) {
@@ -32,7 +40,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     }
     const auto resolution = CustRes_lookup(source);
     const auto sourceSize = Image_Gif_Read_Resolution(source);
-    if (resolution.status == ResolutionLookup::Status::Error || !sourceSize || !backendClient) {
+    if (resolution.status == ResolutionLookup::Status::Error || !sourceSize) {
         fail(tr("Unable to inspect APNG or custom resolution: ") + source);
         return;
     }
@@ -76,7 +84,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
             emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
                 + result.value("data").toObject().value("message").toString());
     };
-    if (engine == QStringLiteral("waifu2x-converter") && settings.value("gpu_on_demand").toBool()) {
+    if (engineIndex == 1 && settings.value("gpu_on_demand").toBool()) {
         QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
@@ -103,7 +111,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     }
     const bool gpuOnDemand = settings.value("gpu_on_demand").toBool();
     QStringList options;
-    const bool realcugan = engine == QStringLiteral("realcugan-ncnn-vulkan");
+    const bool realcugan = engineIndex == 8;
     if (realcugan && gpuOnDemand) {
         bool enabled = false;
         {
@@ -132,8 +140,8 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     QJsonObject request{
         {"type", "process_apng"}, {"id", id}, {"input_path", source}, {"output_path", output},
         {"engine", engine}, {"scale", scale}, {"always_use_2x", settings.value("always_use_2x")},
-        {"denoise", engine == "realcugan-ncnn-vulkan" ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
-                                                      : ui->spinBox_DenoiseLevel_gif->value()}, {"model", model},
+        {"denoise", realcugan ? ui->comboBox_Denoise_RealCUGAN->currentIndex()
+                              : ui->spinBox_DenoiseLevel_gif->value()}, {"model", model},
         {"options", QJsonArray::fromStringList(options)}, {"resize_mode", resize ? "exact" : "none"},
         {"width", width}, {"height", height}, {"disable_resize", false}, {"optimize", false},
         {"retry_count", qMax(0, ui->spinBox_retry->value() + ForceRetryCount - 1)},
@@ -158,7 +166,7 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     int displayedPass = -1;
     const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &stopObserved, &cancellationAccepted,
-        [this, id, source, engine, gpuOnDemand, showProgress, &allocations, &displayedPass] {
+        [this, id, source, engineIndex, gpuOnDemand, showProgress, &allocations, &displayedPass] {
             if (waifu2x_STOP || QProcess_stop) return;
             if (gpuOnDemand) {
                 const QJsonObject poll = backendClient->runRequestBlocking({
@@ -175,19 +183,19 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
                     if (waifu2x_STOP || QProcess_stop) return;
                     if (!allocations.contains(key)) {
                         QMap<QString, QString> selected;
-                        if (engine == "waifu2x-ncnn-vulkan") selected = Waifu2x_NCNN_Vulkan_MultiGPU();
-                        else if (engine == "waifu2x-converter") selected = Waifu2xConverter_MultiGPU();
-                        else if (engine == "anime4k") {
+                        if (engineIndex == 0) selected = Waifu2x_NCNN_Vulkan_MultiGPU();
+                        else if (engineIndex == 1) selected = Waifu2xConverter_MultiGPU();
+                        else if (engineIndex == 3) {
                             const QStringList parts = QProcess::splitCommand(Anime4k_GetGPUInfo());
                             if (parts.size() == 4 && parts.at(0) == "-h" && parts.at(2) == "-d") {
                                 selected["ID"] = parts.at(1);
                                 selected["TileSize"] = parts.at(3);
                             }
                         }
-                        else if (engine == "srmd-ncnn-vulkan") selected = SrmdNcnnVulkan_MultiGPU();
-                        else if (engine == "realsr-ncnn-vulkan") selected = RealsrNcnnVulkan_MultiGPU();
-                        else if (engine == "realesrgan-ncnn-vulkan") selected = RealESRGAN_NCNN_Vulkan_MultiGPU();
-                        else if (engine == "realcugan-ncnn-vulkan") selected = RealCUGAN_NCNN_Vulkan_MultiGPU();
+                        else if (engineIndex == 2) selected = SrmdNcnnVulkan_MultiGPU();
+                        else if (engineIndex == 5) selected = RealsrNcnnVulkan_MultiGPU();
+                        else if (engineIndex == 7) selected = RealESRGAN_NCNN_Vulkan_MultiGPU();
+                        else if (engineIndex == 8) selected = RealCUGAN_NCNN_Vulkan_MultiGPU();
                         allocations.insert(key, selected);
                     }
                     const auto selected = allocations.value(key);

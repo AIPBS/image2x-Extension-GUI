@@ -281,6 +281,14 @@ pub enum Request {
         choice: Option<u8>,
         model_relative_path: Option<String>,
     },
+    EngineIdentity {
+        id: String,
+        workload: String,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        engine: Option<String>,
+    },
     CurrentProgress {
         id: String,
         #[serde(flatten)]
@@ -875,6 +883,19 @@ mod tests {
             serde_json::json!({ "protocol": PROTOCOL_VERSION }),
         );
         assert!(response.to_json_line().contains("\"protocol\":1"));
+    }
+
+    #[test]
+    fn parses_engine_identity_request() {
+        let request: Request = serde_json::from_str(
+            r#"{"type":"engine_identity","id":"identity-one","workload":"video","index":2}"#,
+        )
+        .expect("engine identity request should parse");
+        assert!(matches!(
+            request,
+            Request::EngineIdentity { workload, index, engine, .. }
+                if workload == "video" && index == Some(2) && engine.is_none()
+        ));
     }
 
     #[test]

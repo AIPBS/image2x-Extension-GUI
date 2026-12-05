@@ -102,6 +102,7 @@ HEADERS += \
     app/caffe_settings.h \
     ipc/backend_client.h \
     ipc/cancellable_request.h \
+    ipc/engine_identity.h \
     ipc/gpu_detection_request.h \
     ipc/processing_names.h \
     ipc/frame_request.h \

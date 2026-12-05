@@ -6,6 +6,7 @@
 // (at your option) any later version.
 
 pub(crate) mod engine_gpu_detection;
+pub(crate) mod engine_identity;
 pub(crate) mod gpu_support;
 pub mod manifest;
 pub mod process;
@@ -14,6 +15,22 @@ pub mod runtime_paths;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+
+// Engine identifiers are declared once here and referenced by the runtime table
+// and by the per-workload selector tables in `engine_identity`.
+pub(crate) const CAIN_NCNN_VULKAN: &str = "cain-ncnn-vulkan";
+pub(crate) const DAIN_NCNN_VULKAN: &str = "dain-ncnn-vulkan";
+pub(crate) const IFRNET_NCNN_VULKAN: &str = "ifrnet-ncnn-vulkan";
+pub(crate) const RIFE_NCNN_VULKAN: &str = "rife-ncnn-vulkan";
+pub(crate) const ANIME4K: &str = "anime4k";
+pub(crate) const WAIFU2X_CONVERTER: &str = "waifu2x-converter";
+pub(crate) const WAIFU2X_NCNN_VULKAN: &str = "waifu2x-ncnn-vulkan";
+pub(crate) const SRMD_NCNN_VULKAN: &str = "srmd-ncnn-vulkan";
+pub(crate) const SRMD_CUDA: &str = "srmd-cuda";
+pub(crate) const WAIFU2X_CAFFE: &str = "waifu2x-caffe";
+pub(crate) const REALSR_NCNN_VULKAN: &str = "realsr-ncnn-vulkan";
+pub(crate) const REALESRGAN_NCNN_VULKAN: &str = "realesrgan-ncnn-vulkan";
+pub(crate) const REALCUGAN_NCNN_VULKAN: &str = "realcugan-ncnn-vulkan";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RuntimeRecord {
@@ -34,37 +51,37 @@ const RUNTIMES: &[RuntimeDefinition] = &[
     // Directory sentinels shared by pair-input probes and typed folder jobs.
     // Inventory is filesystem availability, not proof of runtime compatibility.
     RuntimeDefinition {
-        engine: "cain-ncnn-vulkan",
+        engine: CAIN_NCNN_VULKAN,
         executable: "cain-ncnn-vulkan",
         models: &["cain"],
     },
     RuntimeDefinition {
-        engine: "dain-ncnn-vulkan",
+        engine: DAIN_NCNN_VULKAN,
         executable: "dain-ncnn-vulkan",
         models: &["best"],
     },
     RuntimeDefinition {
-        engine: "rife-ncnn-vulkan",
+        engine: RIFE_NCNN_VULKAN,
         executable: "rife-ncnn-vulkan",
         models: &["rife-v4.6"],
     },
     RuntimeDefinition {
-        engine: "ifrnet-ncnn-vulkan",
+        engine: IFRNET_NCNN_VULKAN,
         executable: "ifrnet-ncnn-vulkan",
         models: &["IFRNet_Vimeo90K"],
     },
     RuntimeDefinition {
-        engine: "anime4k",
+        engine: ANIME4K,
         executable: "Anime4KCPP_CLI",
         models: &[],
     },
     RuntimeDefinition {
-        engine: "waifu2x-converter",
+        engine: WAIFU2X_CONVERTER,
         executable: "waifu2x-converter-cpp",
         models: &["models_rgb"],
     },
     RuntimeDefinition {
-        engine: "waifu2x-ncnn-vulkan",
+        engine: WAIFU2X_NCNN_VULKAN,
         executable: "waifu2x-ncnn-vulkan",
         models: &[
             "models-cunet",
@@ -73,32 +90,32 @@ const RUNTIMES: &[RuntimeDefinition] = &[
         ],
     },
     RuntimeDefinition {
-        engine: "srmd-ncnn-vulkan",
+        engine: SRMD_NCNN_VULKAN,
         executable: "srmd-ncnn-vulkan",
         models: &["models-srmd"],
     },
     RuntimeDefinition {
-        engine: "srmd-cuda",
+        engine: SRMD_CUDA,
         executable: "sr-cuda",
         models: &["model"],
     },
     RuntimeDefinition {
-        engine: "waifu2x-caffe",
+        engine: WAIFU2X_CAFFE,
         executable: "waifu2x-caffe",
         models: &["models"],
     },
     RuntimeDefinition {
-        engine: "realsr-ncnn-vulkan",
+        engine: REALSR_NCNN_VULKAN,
         executable: "realsr-ncnn-vulkan",
         models: &["models-DF2K", "models-DF2K_JPEG"],
     },
     RuntimeDefinition {
-        engine: "realesrgan-ncnn-vulkan",
+        engine: REALESRGAN_NCNN_VULKAN,
         executable: "realesrgan-ncnn-vulkan",
         models: &["models"],
     },
     RuntimeDefinition {
-        engine: "realcugan-ncnn-vulkan",
+        engine: REALCUGAN_NCNN_VULKAN,
         executable: "realcugan-ncnn-vulkan",
         models: &["models-se", "models-pro", "models-nose"],
     },

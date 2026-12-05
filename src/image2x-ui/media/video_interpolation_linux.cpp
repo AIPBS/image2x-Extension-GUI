@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "cancellable_request.h"
+#include "engine_identity.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QProcess>
@@ -12,13 +13,13 @@
 QJsonObject MainWindow::Video_InterpolationSettings() const
 {
     const int index = ui->comboBox_Engine_VFI->currentIndex();
-    const QStringList engines{"rife-ncnn-vulkan", "cain-ncnn-vulkan",
-                              "dain-ncnn-vulkan", "ifrnet-ncnn-vulkan"};
-    const QString engine = index >= 0 && index < engines.size() ? engines.at(index) : QString();
-    const QString model = index == 1 ? QStringLiteral("cain")
-        : index == 2 ? QStringLiteral("best")
-        : index == 3 ? ui->comboBox_Model_IFRNet->currentText().trimmed()
-        : ui->comboBox_Model_VFI->currentText().trimmed();
+    const EngineIdentity::Record identity =
+        EngineIdentity::resolve(backendClient, QStringLiteral("frame_interpolation"), index);
+    const QString engine = identity.engine;
+    // RIFE and IFRNet take the model chosen by the user; CAIN and DAIN fix it.
+    const QString model = index == 3 ? ui->comboBox_Model_IFRNet->currentText().trimmed()
+        : index == 0 ? ui->comboBox_Model_VFI->currentText().trimmed()
+        : identity.model;
     QStringList ids;
     if (ui->checkBox_MultiGPU_VFI->isChecked()) {
         QString text = ui->lineEdit_MultiGPU_IDs_VFI->text().trimmed();

@@ -42,8 +42,8 @@ use media::{
     video_interpolation_job, video_job_progress, video_media, video_orchestration, video_policy,
     video_prepare, video_progress, video_real_job, video_upscale_job, video_workflow,
 };
-use runtime::engine_gpu_detection;
 use runtime::gpu_support;
+use runtime::{engine_gpu_detection, engine_identity};
 use state::{
     current_progress, finish_legacy, finish_transaction, progress_watch, queue, settings_store,
     ui_progress,
@@ -176,6 +176,20 @@ pub fn handle_line_with_disconnect(
                 Err(error) => Response::error(id, error.to_string()),
             }
         }
+        Request::EngineIdentity {
+            id,
+            workload,
+            index,
+            engine,
+        } => match engine_identity::resolve(
+            application_directory,
+            &workload,
+            index,
+            engine.as_deref(),
+        ) {
+            Ok(data) => Response::ok(id, "engine_identity", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::DownloadFile {
             id,
             url,
@@ -268,6 +282,7 @@ pub fn handle_line_with_disconnect(
                 capabilities.push(serde_json::json!("process_video_interpolation"));
                 capabilities.push(serde_json::json!("interpolation_runtime"));
                 capabilities.push(serde_json::json!("detect_engine_gpus"));
+                capabilities.push(serde_json::json!("engine_identity"));
             }
             hello
         }),

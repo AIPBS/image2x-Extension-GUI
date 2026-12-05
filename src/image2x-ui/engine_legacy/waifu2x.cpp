@@ -1403,6 +1403,10 @@ int MainWindow::Waifu2xMainThread()
                 return 0;
             }
 #ifdef PLATFORM_LINUX
+            if (waifu2x_STOP) {
+                abortQueue();
+                return 0;
+            }
             if (!exclusive(QStringLiteral("end_exclusive"), 2, currentRowNumber))
             { abortQueue(); return 0; }
 #endif

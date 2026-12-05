@@ -73,11 +73,22 @@ MainWindow::MainWindow(QWidget *parent)
     ui->gridLayout_32->setRowStretch(2, 0);
     backendClient = new BackendClient(this);
     connect(backendClient, &BackendClient::backendStopped, this, [this] {
-        if (!finishActionPending) return;
-        finishStopRequested = true;
-        finishActionPending = false;
-        finishCleanupUnknown = true;
-        emit Send_TextBrowser_NewMessage(tr("The finish-action backend stopped; guarded cleanup was requested."));
+        if (finishActionPending) {
+            finishStopRequested = true;
+            finishActionPending = false;
+            finishCleanupUnknown = true;
+            emit Send_TextBrowser_NewMessage(tr("The finish-action backend stopped; guarded cleanup was requested."));
+        }
+        if (!isAlreadyClosed && Waifu2xMain.isRunning()) {
+            if (!waifu2x_STOP) {
+                emit Send_TextBrowser_NewMessage(tr("The backend stopped; the active queue was interrupted."));
+                on_pushButton_Stop_clicked();
+            }
+            QTimer::singleShot(0, this, [this] {
+                if (!isAlreadyClosed && !backendClient->restartForRecovery())
+                    emit Send_TextBrowser_NewMessage(tr("Unable to restart the backend."));
+            });
+        }
     });
     connect(backendClient, &BackendClient::uiProgress, this, [this](const QJsonObject &data) {
         const QString action = data.value("action").toString();

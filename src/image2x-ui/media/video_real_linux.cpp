@@ -231,6 +231,10 @@ int MainWindow::Video_RealNCNN(int row)
     if (diagnostic.isEmpty()) diagnostic = data.value("diagnostic").toString();
     if (response.value("id").toString() != id) {
         if (diagnostic.isEmpty()) diagnostic = tr("The backend did not return a terminal result.");
+        if (waifu2x_STOP || QProcess_stop) {
+            fail(tr("Video processing was interrupted: ") + diagnostic, true);
+            return 0;
+        }
         fail(tr("Video outcome and cleanup could not be confirmed: ") + diagnostic);
         return 0;
     }

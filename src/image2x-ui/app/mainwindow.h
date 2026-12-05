@@ -616,6 +616,7 @@ public slots:
 
     int Settings_Save();//保存设置
     int Settings_Save(bool migrationComplete, const QString &intent);
+    void Settings_SaveQueued();//交互后异步保存设置
     std::optional<bool> Settings_AutoSaveAllowed() const;
     QString Settings_FilePath() const;
 

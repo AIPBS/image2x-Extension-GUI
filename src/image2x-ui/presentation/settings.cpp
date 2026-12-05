@@ -30,6 +30,7 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QStringList>
+#include <QUuid>
 #include <QVariant>
 #include <QVector>
 
@@ -648,6 +649,35 @@ int MainWindow::Settings_Save(bool migrationComplete, const QString &intent)
     }
     else return 1;
     return 0;
+}
+
+/*
+Persist the current window values through the core without waiting for it.
+Used by interactions that own no save dialog; a failed reply is only logged.
+*/
+void MainWindow::Settings_SaveQueued()
+{
+    // The path is resolved once at startup, so a click never waits for the core.
+    if (!backendClient || settingsResolvedPath.isEmpty())
+    {
+        qWarning() << "Settings are not available; the change was not saved.";
+        return;
+    }
+    SettingsDocument capture;
+    if (!captureSettings(this, &capture) || !capture.valid)
+    {
+        qWarning() << "Unable to read the settings values; the change was not saved.";
+        return;
+    }
+    backendClient->sendRequest({
+        {QStringLiteral("type"), QStringLiteral("settings_save")},
+        {QStringLiteral("id"), QStringLiteral("settings-save-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
+        {QStringLiteral("path"), settingsResolvedPath},
+        {QStringLiteral("values"), capture.values},
+        {QStringLiteral("migration_complete"), true},
+        {QStringLiteral("intent"), QStringLiteral("normal")}
+    });
 }
 /*
 读取&应用设置

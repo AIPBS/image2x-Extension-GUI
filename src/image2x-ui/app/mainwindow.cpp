@@ -200,6 +200,15 @@ MainWindow::MainWindow(QWidget *parent)
             emit Send_TextBrowser_NewMessage(refreshed
                 ? tr("Engine availability refreshed.") : tr("Unable to refresh engine availability."));
         }
+        if (event.value(QStringLiteral("id")).toString().startsWith(QStringLiteral("settings-save-"))
+            && (!event.value(QStringLiteral("ok")).toBool()
+                || event.value(QStringLiteral("event")).toString() != QStringLiteral("settings_save")))
+        {
+            // Interaction saves are queued; only a late failure is reported.
+            qWarning() << "Unable to save settings:"
+                       << event.value(QStringLiteral("data")).toObject()
+                              .value(QStringLiteral("message")).toString();
+        }
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime"))
         {
             qInfo().noquote() << "[core] runtime discovery completed";
@@ -1095,12 +1104,8 @@ void MainWindow::on_Ext_video_editingFinished()
 
 void MainWindow::on_checkBox_AutoSaveSettings_clicked()
 {
-    const QString settings_ini = Settings_FilePath();
-    if(QFile::exists(settings_ini))
-    {
-        QSettings *configIniWrite = new QSettings(settings_ini, QSettings::IniFormat);
-        configIniWrite->setValue("/settings/AutoSaveSettings", ui->checkBox_AutoSaveSettings->isChecked());
-    }
+    // The core owns the settings document and its INI bytes.
+    Settings_SaveQueued();
 }
 
 void MainWindow::on_pushButton_about_clicked()
@@ -1155,9 +1160,8 @@ void MainWindow::on_checkBox_AlwaysHideSettings_stateChanged(int)
 
 void MainWindow::on_pushButton_Save_GlobalFontSize_clicked()
 {
-    const QString settings_ini = Settings_FilePath();
-    QSettings *configIniWrite = new QSettings(settings_ini, QSettings::IniFormat);
-    configIniWrite->setValue("/settings/GlobalFontSize", ui->spinBox_GlobalFontSize->value());
+    // The core owns the settings document and its INI bytes.
+    Settings_SaveQueued();
     //=========
     QMessageBox *MSG = new QMessageBox();
     MSG->setWindowTitle(tr("Notification"));

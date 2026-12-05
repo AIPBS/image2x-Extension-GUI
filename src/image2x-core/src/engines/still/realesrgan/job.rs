@@ -476,11 +476,14 @@ fn run_in_scope(
             }
             if let Err(error) = attempt.cleanup_confirmed() {
                 return Ok(
-                    json!({"output_path": finished["output_path"], "retried_alpha": retried,
-                    "diagnostic": error}),
+                    json!({"succeeded": true, "output_path": finished["output_path"],
+                    "retried_alpha": retried, "diagnostic": error}),
                 );
             }
-            return Ok(json!({"output_path": finished["output_path"], "retried_alpha": retried}));
+            return Ok(
+                json!({"succeeded": true, "output_path": finished["output_path"],
+                "retried_alpha": retried}),
+            );
         }
         if retried {
             return Err("unexpected repeated alpha retry".into());

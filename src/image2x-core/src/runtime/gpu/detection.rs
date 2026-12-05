@@ -185,20 +185,22 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
                 ));
             }
             if !result.passed {
-                let diagnostic = if !ids.is_empty() {
-                    String::new()
-                } else if result.diagnostic.is_empty() {
+                // Earlier devices already passed; the scan ends at the first one
+                // that does not. A scan that finds no device is a failed detection.
+                if !ids.is_empty() {
+                    return Ok(json!({"ids": ids}));
+                }
+                return Err(if result.diagnostic.is_empty() {
                     "GPU probe did not produce a hardware result".to_owned()
                 } else {
                     result.diagnostic
-                };
-                return Ok(json!({"ids": ids, "diagnostic": diagnostic}));
+                });
             }
             if pair {
                 crate::compat::engine_probe::decode_png(&output)
                     .map_err(|error| format!("invalid GPU probe image: {error}"))?;
             }
-            ids.push(id);
+            ids.push(i32::try_from(id).map_err(|_| "GPU ID overflow")?);
             id = id.checked_add(1).ok_or("GPU ID overflow")?;
         }
     })();

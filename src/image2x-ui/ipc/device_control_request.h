@@ -14,7 +14,7 @@
 
 namespace DeviceControl
 {
-// One device rule request; data is empty unless the reply matches its event.
+// One device rule request; data is empty when the rule refuses the change.
 inline QJsonObject run(const BackendClient *client, QJsonObject payload)
 {
     if (!client) return {};
@@ -22,13 +22,11 @@ inline QJsonObject run(const BackendClient *client, QJsonObject payload)
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     payload.insert(QStringLiteral("type"), QStringLiteral("device_control"));
     payload.insert(QStringLiteral("id"), id);
-    const QJsonObject response = client->runRequestBlocking(payload, 3000);
-    const QJsonObject data = response.value("data").toObject();
-    if (response.value("id").toString() != id || !response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("device_control")
-        || !data.value("devices").isArray() || !data.value("notice").isString())
+    const QJsonObject response = client->runRequestBlocking(
+        payload, client->requestDeadline(QStringLiteral("device_control")));
+    if (response.value("id").toString() != id || !response.value("ok").toBool())
         return {};
-    return data;
+    return response.value("data").toObject();
 }
 
 // The core owns the multi-GPU enable rules and the engine version constraint.
@@ -124,14 +122,11 @@ inline QJsonObject parse(const BackendClient *client, const QString &text)
     const QString id = QStringLiteral("anime4k-devices-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = client->runRequestBlocking({
-        {"type", "anime4k_devices"}, {"id", id}, {"text", text}}, 3000);
-    const QJsonObject data = response.value("data").toObject();
-    if (response.value("id").toString() != id || !response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("anime4k_devices")
-        || !data.value("normalized").isString() || !data.value("entries").isArray()
-        || !data.value("devices").isArray())
+        {"type", "anime4k_devices"}, {"id", id}, {"text", text}},
+        client->requestDeadline(QStringLiteral("anime4k_devices")));
+    if (response.value("id").toString() != id || !response.value("ok").toBool())
         return {};
-    return data;
+    return response.value("data").toObject();
 }
 
 inline QJsonArray platforms(const BackendClient *client, const QString &text)

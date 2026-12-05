@@ -4,6 +4,7 @@
 #include "backend_client.h"
 
 #include <QJsonArray>
+#include <QString>
 #include <QUuid>
 
 namespace FrameRequest
@@ -11,28 +12,6 @@ namespace FrameRequest
 #ifdef QT_TESTLIB_LIB
 bool legacyFixtureSuccess(const QJsonObject &data);
 #endif
-inline bool retryCount(BackendClient *backend, int attempts, bool autoAdjust,
-                       bool multiThread, int *count, QString *error)
-{
-    const QJsonObject response = backend->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("queue_frame_retries")},
-        {QStringLiteral("id"), QStringLiteral("frame-retries")},
-        {QStringLiteral("attempts"), attempts},
-        {QStringLiteral("auto_adjust"), autoAdjust},
-        {QStringLiteral("multi_thread"), multiThread}
-    }, 3000);
-    const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || !data.value(QStringLiteral("retry_count")).isDouble())
-    {
-        *error = data.value(QStringLiteral("message")).toString();
-        if (error->isEmpty()) *error = QStringLiteral("Invalid retry planning response.");
-        return false;
-    }
-    *count = data.value(QStringLiteral("retry_count")).toInt(-1);
-    return true;
-}
-
 struct JobSettings
 {
     const int engineIndex;
@@ -52,58 +31,9 @@ struct JobSettings
 #endif
 };
 
-inline QJsonObject plan(BackendClient *client, const JobSettings &settings,
-                        const QString &input, const QString &output,
-                        int sourceFrames, int targetFrames, bool automaticUhd)
-{
-    if (!client) return {};
-    const QJsonObject response = client->runRequestBlocking({
-        {"type", "plan_frames"}, {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
-        {"engine_index", settings.engineIndex}, {"model", settings.model},
-        {"options", QJsonArray::fromStringList(settings.options)},
-        {"fps_multiple", settings.fpsMultiple}, {"source_frames", sourceFrames},
-        {"target_frames", targetFrames}, {"automatic_uhd", automaticUhd},
-        {"input_path", input}, {"output_path", output}
-    }, 3000);
-    if (!response.value("ok").toBool() || response.value("event").toString() != "frame_plan")
-        return {};
-    return response.value("data").toObject();
-}
-
 inline QString newId()
 {
     return QStringLiteral("frames-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-}
-
-// The core owns the IFRNet argv and the automatic-UHD decision; the caller
-// supplies the inspected frame dimensions and the widget values.
-inline QJsonObject config(const BackendClient *client, QJsonObject values)
-{
-    if (!client) return {};
-    const QString id = QStringLiteral("frame-config-%1").arg(
-        QUuid::createUuid().toString(QUuid::WithoutBraces));
-    values.insert(QStringLiteral("type"), QStringLiteral("frame_config"));
-    values.insert(QStringLiteral("id"), id);
-    const QJsonObject response = client->runRequestBlocking(values, 3000);
-    if (response.value("id").toString() != id || !response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("frame_config"))
-        return {};
-    return response.value("data").toObject();
-}
-
-// One entry per doubling pass, with the exact source and output folders.
-inline QJsonArray rounds(const BackendClient *client, QJsonObject values)
-{
-    if (!client) return {};
-    const QString id = QStringLiteral("frame-rounds-%1").arg(
-        QUuid::createUuid().toString(QUuid::WithoutBraces));
-    values.insert(QStringLiteral("type"), QStringLiteral("frame_rounds"));
-    values.insert(QStringLiteral("id"), id);
-    const QJsonObject response = client->runRequestBlocking(values, 3000);
-    if (response.value("id").toString() != id || !response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("frame_rounds"))
-        return {};
-    return response.value("data").toObject().value("rounds").toArray();
 }
 
 inline QJsonObject cancel(const QString &id, const QString &targetId)
@@ -126,7 +56,7 @@ inline QJsonObject make(const QString &id, const QString &engine, const QString 
                         const QStringList &arguments, int timeoutMs,
                         int expectedFrames, int retryCount)
 {
-    QJsonObject request{
+    return QJsonObject{
         {QStringLiteral("type"), QStringLiteral("process_frames")},
         {QStringLiteral("id"), id},
         {QStringLiteral("engine"), engine},
@@ -138,24 +68,20 @@ inline QJsonObject make(const QString &id, const QString &engine, const QString 
         {QStringLiteral("expected_frames"), expectedFrames},
         {QStringLiteral("retry_count"), retryCount},
     };
-    if (engine.isNull()) request.remove(QStringLiteral("engine"));
-    return request;
 }
 
+#ifdef QT_TESTLIB_LIB
+// The fixture models the engine the core fills in for a request without one.
 inline QJsonObject make(const QString &id, const QString &model,
                         const QString &inputPath, const QString &outputPath,
                         const QStringList &arguments, int timeoutMs,
                         int expectedFrames, int retryCount)
 {
-#ifdef QT_TESTLIB_LIB
     const JobSettings legacy{3, model, {}, 2, retryCount, false};
     return make(id, legacy.engine(), model, inputPath, outputPath,
                 arguments, timeoutMs, expectedFrames, retryCount);
-#else
-    return make(id, QString(), model, inputPath, outputPath,
-                arguments, timeoutMs, expectedFrames, retryCount);
-#endif
 }
+#endif
 
 inline BackendProcessResult result(const QJsonObject &response)
 {
@@ -165,9 +91,7 @@ inline BackendProcessResult result(const QJsonObject &response)
     result.finished = data.value(QStringLiteral("finished")).toBool();
     result.exitCode = data.value(QStringLiteral("exit_code")).toInt(-1);
     result.timedOut = data.value(QStringLiteral("timed_out")).toBool();
-    result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
     result.success = response.value(QStringLiteral("ok")).toBool()
-        && response.value(QStringLiteral("event")).toString() == QStringLiteral("process_frames")
         && (data.value(QStringLiteral("succeeded")).toBool()
 #ifdef QT_TESTLIB_LIB
             || (!data.contains(QStringLiteral("succeeded")) && legacyFixtureSuccess(data))
@@ -177,8 +101,9 @@ inline BackendProcessResult result(const QJsonObject &response)
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     // The backend fills the diagnostic on failure too.
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
-    result.outputValid = result.outputValid
-        && response.value(QStringLiteral("event")).toString() == QStringLiteral("process_frames");
+    // Only a completed frame run can leave valid output.
+    // Only a completed frame run can leave valid output.
+    result.outputValid = data.value(QStringLiteral("output_valid")).toBool();
     return result;
 }
 

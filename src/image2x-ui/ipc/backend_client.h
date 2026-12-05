@@ -15,6 +15,8 @@
 #ifndef IMAGE2X_BACKEND_CLIENT_H
 #define IMAGE2X_BACKEND_CLIENT_H
 
+#include <QByteArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QLocalSocket>
@@ -40,20 +42,11 @@ struct BackendProcessResult
     QByteArray standardOutput;
     QByteArray standardError;
     QString diagnostic;
-    int imageScale = 0;
-    QString imageOutput;
 
     bool succeeded() const
     {
         return success;
     }
-};
-
-struct BackendImageStage
-{
-    QString inputPath;
-    QString outputPath;
-    QStringList arguments;
 };
 
 // The waiting policy the backend declares for its own request kinds. Written
@@ -62,8 +55,11 @@ struct BackendBudget
 {
     std::atomic_int overheadMs{0};
     std::atomic_int cancelMs{0};
+    std::atomic_int cleanupMs{0};
     std::atomic_int gpuPollMs{0};
     std::atomic_int destructiveAttempts{0};
+    mutable QMutex deadlineMutex;
+    QHash<QString, int> deadlines;
 };
 
 class BackendClient final : public QObject
@@ -91,7 +87,6 @@ public:
     void requestUiEstimate(quint64 elapsed);
     void invalidateProgressEstimates();
     quint64 progressGeneration() const { return progressGenerationValue; }
-    bool requestFileEstimate(QJsonObject request);
     void queueCurrentProgress(QJsonObject request, quint64 generation);
     void allowCurrentProgressRecovery() { currentProgressRecoveryAllowed = true; }
     bool isConnected() const;
@@ -101,54 +96,18 @@ public:
     bool hasModelRecords() const;
     QJsonObject runRequestBlocking(const QJsonObject &request, int timeoutMs,
                                   const std::atomic_bool *stopRequested = nullptr) const;
+    // How long the backend allows one request type to take, declared in its handshake.
+    int requestDeadline(const QString &type) const;
+    // The overhead the backend adds around every job it runs.
+    int requestOverhead() const { return budget.overheadMs.load(); }
     QJsonObject runDestructiveBlocking(QJsonObject request, int timeoutMs);
-    BackendProcessResult runCommandBlocking(const QString &program,
-                                            const QStringList &arguments,
-                                            const QString &workingDirectory,
-                                            const QString &outputPath,
-                                            int timeoutMs) const;
-    BackendProcessResult runImageJobBlocking(const QString &engine,
-                                             const QString &model,
-                                             const QString &inputPath,
-                                             const QStringList &arguments,
-                                             const QString &outputPath,
-                                             int timeoutMs) const;
-    BackendProcessResult runImageStagesBlocking(const QString &engine,
-                                                const QString &model,
-                                                const QList<BackendImageStage> &stages,
-                                                int timeoutMs,
-                                                int retryCount,
-                                                const QJsonObject &waifu2x = QJsonObject(),
-                                                int plannedStages = 0,
-                                                const std::function<QMap<QString, QString>()> &gpuAllocator = {}) const;
     void setImageJobsStopped(bool stopped) { imageJobsStopped.store(stopped); }
     void forceRetryAnime4k() { anime4kRetryGeneration.fetch_add(1); }
-    QJsonObject runCancellableImageRequest(QJsonObject request, int timeoutMs,
-                                           bool *stopObserved, bool *cancelAccepted) const;
     QJsonObject runWaifuImageBlocking(QJsonObject request, int timeoutMs,
                                       const std::function<void(const QString &)> &poll) const;
     QJsonObject runAnime4kStillBlocking(QJsonObject request, int timeoutMs,
                                        const std::function<void(const QString &, quint64)> &poll) const;
-    BackendProcessResult runFramesBlocking(const QString &model,
-                                          const QString &inputPath,
-                                          const QString &outputPath,
-                                          const QStringList &arguments,
-                                          int timeoutMs,
-                                          int expectedFrames,
-                                          int retryCount,
-                                          const QString &requestId = QString(),
-                                          const std::atomic_bool *stopRequested = nullptr) const;
     bool cancelFramesBlocking(const QString &targetId) const;
-    BackendProcessResult runFramesBlocking(const QString &engine,
-                                          const QString &model,
-                                          const QString &inputPath,
-                                          const QString &outputPath,
-                                          const QStringList &arguments,
-                                          int timeoutMs,
-                                          int expectedFrames,
-                                          int retryCount,
-                                          const QString &requestId = QString(),
-                                          const std::atomic_bool *stopRequested = nullptr) const;
 
 signals:
     void ready();
@@ -158,7 +117,6 @@ signals:
     void eventReceived(const QJsonObject &event);
     void unavailable(const QString &message);
     void uiProgress(const QJsonObject &data);
-    void fileEstimate(const QJsonObject &data);
     void currentProgress(const QJsonObject &data);
     void currentProgressStorageFailure(const QString &message);
     void runtimeSnapshotReadyChanged();
@@ -193,9 +151,6 @@ private:
     int acknowledgedTotal = 0;
     QQueue<QJsonObject> progressRequests;
     bool progressInFlight = false;
-    bool fileEstimatePending = false;
-    double fileEstimateGeneration = 0;
-    QString fileEstimateRequestId;
     QString currentProgressSession;
     quint64 currentProgressSequence = 0;
     QQueue<QJsonObject> currentProgressRequests;

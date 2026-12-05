@@ -9,6 +9,9 @@
 ### Changed
 - Dead members and empty compatibility handlers removed after the move into the
   Rust core.
+- Declare the per-kind request deadlines and the default frame engine in the
+  Rust backend, drop the request builders and reply checks that repeated those
+  guarantees, and remove the socket-client wrappers no caller used.
 - Move video planning for the Waifu2x/SRMD, RealSR and Real-ESRGAN upscalers,
   the interpolation paths and the IFRNet frame arguments into the Rust backend.
 - Drop the duplicate Waifu2x Converter and Caffe video pipelines, which the

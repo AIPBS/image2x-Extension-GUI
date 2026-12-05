@@ -24,17 +24,12 @@ inline bool next(const BackendClient *client, const QString &engine, const QJson
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = client->runRequestBlocking({
         {"type", "animation_gpu_selection"}, {"id", id}, {"engine", engine}, {"gpus", devices}
-    }, 3000);
-    const QJsonObject data = response.value("data").toObject();
-    const QJsonValue tile = data.value("tile");
-    if (response.value("id").toString() != id || !response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("animation_gpu_selection")
-        || data.value("gpu").toString().isEmpty() || !tile.isDouble() || tile.toDouble() < 0) {
-        *error = data.value("message").toString();
-        if (error->isEmpty()) *error = QStringLiteral("GPU selection failed.");
+    }, client->requestDeadline(QStringLiteral("animation_gpu_selection")));
+    if (response.value("id").toString() != id || !response.value("ok").toBool()) {
+        *error = response.value("data").toObject().value("message").toString();
         return false;
     }
-    *selected = data;
+    *selected = response.value("data").toObject();
     return true;
 }
 

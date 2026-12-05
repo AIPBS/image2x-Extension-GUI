@@ -137,19 +137,66 @@ pub const CAPABILITIES: &[&str] = &[
 ];
 
 /// Fixed waiting policy the client applies to its own blocking requests.
-/// Operation timeouts still come from the caller; this is only the overhead and
-/// the client-side budgets the queue and engine protocols need.
+/// Job sizes still come from the caller; this is the overhead around a call,
+/// the client-side budgets the queue and engine protocols need, and how long
+/// each request type may take when it is sent on its own.
 pub fn transport_budget() -> Value {
     serde_json::json!({
         "overhead_ms": 5000,
         "cancel_ms": 3000,
+        "cleanup_ms": 5000,
         "gpu_poll_ms": 1000,
         "destructive_attempts": 2,
+        "deadlines": {
+            // One decision round trip.
+            "runtime_layout": 3000,
+            "capabilities": 3000,
+            "engine_identity": 3000,
+            "device_control": 3000,
+            "anime4k_devices": 3000,
+            "animation_gpu_selection": 3000,
+            "queue_frame_retries": 3000,
+            "plan_frames": 3000,
+            "frame_config": 3000,
+            "frame_rounds": 3000,
+            // Planning that reads the settings snapshot and the engines.
+            "media_retry_count": 5000,
+            "video_output_options": 5000,
+            "realcugan_media_options": 5000,
+            "gif_plan": 5000,
+            "caffe_selection": 5000,
+            "apng_geometry": 5000,
+            // Planning that walks the runtime and model trees.
+            "runtime_snapshot": 30000,
+            // A probe waits for the engine to decode one fixture.
+            "video_media": 60000,
+            "video_policy": 60000,
+            // Whole jobs: the caller sizes these, this is the default wait.
+            "image_media": 3605000,
+            "animation": 3605000,
+            "animation_flow": 3605000,
+            // Device detection answers once every probe has finished.
+            "detect_engine_gpus": i32::MAX,
+        },
     })
 }
 
 fn default_frame_engine() -> String {
     "ifrnet-ncnn-vulkan".to_owned()
+}
+
+/// A frame request without an engine runs the default one, so the client can
+/// send the field it holds instead of deciding to omit it.
+fn frame_engine<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let engine = String::deserialize(deserializer)?;
+    Ok(if engine.trim().is_empty() {
+        default_frame_engine()
+    } else {
+        engine
+    })
 }
 
 fn normal_settings_save() -> String {
@@ -159,7 +206,7 @@ fn normal_settings_save() -> String {
 /// One frame-engine folder pass. Core paths override matching argv options.
 #[derive(Debug, Deserialize)]
 pub struct FrameJob {
-    #[serde(default = "default_frame_engine")]
+    #[serde(default = "default_frame_engine", deserialize_with = "frame_engine")]
     pub engine: String,
     pub model: String,
     pub input_path: String,
@@ -1115,8 +1162,46 @@ mod tests {
         let budget = super::transport_budget();
         assert_eq!(budget["overhead_ms"], serde_json::json!(5000));
         assert_eq!(budget["cancel_ms"], serde_json::json!(3000));
+        assert_eq!(budget["cleanup_ms"], serde_json::json!(5000));
         assert_eq!(budget["gpu_poll_ms"], serde_json::json!(1000));
         assert_eq!(budget["destructive_attempts"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn transport_budget_declares_every_request_deadline() {
+        let budget = super::transport_budget();
+        for name in [
+            "runtime_layout",
+            "capabilities",
+            "engine_identity",
+            "device_control",
+            "anime4k_devices",
+            "animation_gpu_selection",
+            "queue_frame_retries",
+            "plan_frames",
+            "frame_config",
+            "frame_rounds",
+            "media_retry_count",
+            "video_output_options",
+            "realcugan_media_options",
+            "gif_plan",
+            "caffe_selection",
+            "apng_geometry",
+            "runtime_snapshot",
+            "video_media",
+            "video_policy",
+            "image_media",
+            "animation",
+            "animation_flow",
+            "detect_engine_gpus",
+        ] {
+            let declared = &budget["deadlines"][name];
+            assert!(declared.as_i64().is_some_and(|ms| ms > 0), "{name}");
+        }
+        assert_eq!(
+            budget["deadlines"]["detect_engine_gpus"],
+            serde_json::json!(i32::MAX)
+        );
     }
 
     #[test]
@@ -1169,6 +1254,27 @@ mod tests {
             request,
             Request::ProcessImage { engine, model, .. }
                 if engine == "waifu2x-ncnn-vulkan" && model == "waifu2x-upconv-anime"
+        ));
+    }
+
+    #[test]
+    fn empty_frame_engine_uses_the_default() {
+        let request: Request = serde_json::from_str(
+            r#"{
+                "type":"process_frames",
+                "id":"frames-one",
+                "engine":"",
+                "model":"IFRNet_Vimeo90K",
+                "input_path":"/tmp/in",
+                "output_path":"/tmp/out",
+                "timeout_ms":600000,
+                "expected_frames":24
+            }"#,
+        )
+        .expect("frame request should parse");
+        assert!(matches!(
+            request,
+            Request::ProcessFrames { job, .. } if job.engine == "ifrnet-ncnn-vulkan"
         ));
     }
 

@@ -3,13 +3,10 @@
 
 #include "backend_client.h"
 #include <QJsonArray>
-#include <QSet>
 #include <QUuid>
 #include <chrono>
-#include <cmath>
 #include <functional>
 #include <future>
-#include <limits>
 
 namespace GpuDetectionRequest {
 inline bool run(BackendClient *backend, const QString &engine, QStringList *ids, QString *diagnostic,
@@ -33,7 +30,7 @@ inline bool run(BackendClient *backend, const QString &engine, QStringList *ids,
         if (stop && stop())
             return QJsonObject{{"id", id}, {"ok", false}, {"event", "error"},
                                {"data", QJsonObject{{"message", QStringLiteral("GPU detection was interrupted.")}}}};
-        return backend->runRequestBlocking(request, std::numeric_limits<int>::max());
+        return backend->runRequestBlocking(request, backend->requestDeadline(QStringLiteral("detect_engine_gpus")));
     });
     bool stopped = false;
     while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready) {
@@ -55,32 +52,15 @@ inline bool run(BackendClient *backend, const QString &engine, QStringList *ids,
         if (diagnostic->isEmpty()) *diagnostic = QStringLiteral("GPU detection was interrupted.");
         return false;
     }
-    if (!response.value("ok").toBool()
-        || response.value("event").toString() != "engine_gpus") {
+    if (!response.value("ok").toBool()) {
         *diagnostic = data.value("message").toString();
-        if (diagnostic->isEmpty()) *diagnostic = QStringLiteral("GPU detection did not return a valid result.");
-        return false;
-    }
-    if (!data.value("ids").isArray() || !data.value("diagnostic").isString()) {
-        *diagnostic = QStringLiteral("GPU detection returned invalid data.");
         return false;
     }
     QStringList result;
-    QSet<int> seen;
-    for (const QJsonValue &value : data.value("ids").toArray()) {
-        const double number = value.toDouble(-1);
-        if (!value.isDouble() || !std::isfinite(number) || number < 0 || number > std::numeric_limits<int>::max()
-            || number != double(int(number)) || seen.contains(int(number))) {
-            *diagnostic = QStringLiteral("GPU detection returned invalid device IDs.");
-            return false;
-        }
-        const int gpu = int(number);
-        seen.insert(gpu);
-        result.append(QString::number(gpu));
-    }
+    for (const QJsonValue &value : data.value("ids").toArray())
+        result.append(QString::number(value.toInt()));
     *ids = result;
     *diagnostic = data.value("diagnostic").toString();
-    if (result.isEmpty() && !diagnostic->isEmpty()) return false;
     return true;
 }
 }

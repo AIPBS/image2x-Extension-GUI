@@ -21,14 +21,13 @@ struct Record
 
 inline Record resolve(const BackendClient *client, const QString &workload, int index)
 {
-    if (!client || index < 0) return {};
+    if (!client) return {};
     const QString id = QStringLiteral("engine-identity-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = client->runRequestBlocking({
         {"type", "engine_identity"}, {"id", id}, {"workload", workload}, {"index", index}
-    }, 3000);
-    if (response.value("id").toString() != id || !response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("engine_identity"))
+    }, client->requestDeadline(QStringLiteral("engine_identity")));
+    if (response.value("id").toString() != id || !response.value("ok").toBool())
         return {};
     const QJsonObject data = response.value("data").toObject();
     Record record;

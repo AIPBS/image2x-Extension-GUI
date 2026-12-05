@@ -220,10 +220,14 @@ int MainWindow::Realsr_ncnn_vulkan_DetectGPU_finished()
 */
 void MainWindow::AddGPU_MultiGPU_RealsrNcnnVulkan(QString GPUID)
 {
+    LoadWidgetPolicy();
+    const QString engine = QStringLiteral("realsr-ncnn-vulkan");
+    const bool disableNew = DeviceRows::disablesNewRows(widgetPolicyTable, engine)
+        && !GPUIDs_List_MultiGPU_RealsrNcnnVulkan.isEmpty();
     QMap<QString,QString> GPUInfo;
     GPUInfo["ID"] = GPUID;
-    GPUInfo["isEnabled"] = "true";
-    GPUInfo["TileSize"] = "100";
+    GPUInfo["isEnabled"] = disableNew ? QStringLiteral("false") : QStringLiteral("true");
+    GPUInfo["TileSize"] = DeviceRows::newTile(widgetPolicyTable, engine);
     GPUIDs_List_MultiGPU_RealsrNcnnVulkan.append(GPUInfo);
     ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->addItem(GPUID);
     ui->comboBox_GPUIDs_MultiGPU_RealsrNcnnVulkan->setCurrentIndex(0);

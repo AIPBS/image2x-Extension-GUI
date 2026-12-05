@@ -248,10 +248,14 @@ void MainWindow::on_checkBox_MultiGPU_Waifu2xNCNNVulkan_clicked()
 
 void MainWindow::AddGPU_MultiGPU_Waifu2xNCNNVulkan(QString GPUID)
 {
+    LoadWidgetPolicy();
+    const QString engine = QStringLiteral("waifu2x-ncnn-vulkan");
+    const bool disableNew = DeviceRows::disablesNewRows(widgetPolicyTable, engine)
+        && !GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.isEmpty();
     QMap<QString,QString> GPUInfo;
     GPUInfo["ID"] = GPUID;
-    GPUInfo["isEnabled"] = "true";
-    GPUInfo["TileSize"] = "100";
+    GPUInfo["isEnabled"] = disableNew ? QStringLiteral("false") : QStringLiteral("true");
+    GPUInfo["TileSize"] = DeviceRows::newTile(widgetPolicyTable, engine);
     GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan.append(GPUInfo);
     ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->addItem(GPUID);
     ui->comboBox_GPUIDs_MultiGPU_Waifu2xNCNNVulkan->setCurrentIndex(0);

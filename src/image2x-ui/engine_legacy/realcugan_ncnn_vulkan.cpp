@@ -52,6 +52,8 @@
 #include <QMutexLocker>
 #include <QUuid>
 #include <QTemporaryDir>
+#include <QHash>
+#include <functional>
 
 int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
@@ -151,7 +153,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         || response.value("event").toString() != QStringLiteral("real_image_result") || !data.value("succeeded").toBool()) {
         QString diagnostic = data.value("diagnostic").toString();
         if (diagnostic.isEmpty()) diagnostic = data.value("message").toString();
-        if (diagnostic == QStringLiteral("Enter distinct numeric Real-CUGAN GPU IDs.")) {
+        if (data.value("code").toString() == QStringLiteral("distinct_gpu_ids")) {
             Image_ProcessingFailed(rowNum, tr("Enter distinct numeric Real-CUGAN GPU IDs."));
             return 0;
         }
@@ -268,6 +270,32 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         settings.insert("gpu_on_demand", false);
     }
     const bool gpuOnDemand = gifPlan.value("gpu_on_demand").toBool();
+    // The core names the device list this engine draws from; this owner only
+    // says which of its own widgets holds the list with that name.
+    using DeviceSource = std::function<QJsonArray()>;
+    const QHash<QString, DeviceSource> deviceSources{
+        {QStringLiteral("waifu2x"), [this] {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+            return GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan); }},
+        {QStringLiteral("converter"), [this] {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+            return GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter); }},
+        {QStringLiteral("anime4k"), [this] {
+            return Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text()); }},
+        {QStringLiteral("srmd"), [this] {
+            QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+            return GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan); }},
+        {QStringLiteral("realsr"), [this] {
+            QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+            return GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan); }},
+        {QStringLiteral("realesrgan"), [this] {
+            QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+            return GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN); }},
+        {QStringLiteral("realcugan"), [this] {
+            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+            return GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN); }},
+    };
+    const QString sourceName = gifPlan.value("device_source").toString();
     QString retryDiagnostic;
     const QJsonObject retry = MediaPlanning::retryCount(backendClient,
         ui->spinBox_retry->value(), ForceRetryCount, &retryDiagnostic);
@@ -315,7 +343,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     const QJsonObject response = CancellableRequest::run(
         backendClient, request, timeoutMs + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &cancelled, &cancellationAccepted,
-        [this, &id, source, engine, gpuOnDemand, showProgress, &allocations, &displayedPass] {
+        [this, &id, source, engine, sourceName, deviceSources, gpuOnDemand, showProgress, &allocations, &displayedPass] {
           const auto supplyGpu = [&] {
             if (!gpuOnDemand) return;
             const QJsonObject poll = backendClient->runRequestBlocking({
@@ -332,27 +360,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
             const qint64 key = qint64(generation);
             if (!allocations.contains(key)) {
                 QJsonArray devices;
-                if (engine == "waifu2x-ncnn-vulkan") {
-                    QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
-                } else if (engine == "waifu2x-converter") {
-                    QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
-                } else if (engine == "anime4k") {
-                    devices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
-                } else if (engine == "srmd-ncnn-vulkan") {
-                    QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
-                } else if (engine == "realsr-ncnn-vulkan") {
-                    QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
-                } else if (engine == "realesrgan-ncnn-vulkan") {
-                    QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
-                } else if (engine == "realcugan-ncnn-vulkan") {
-                    QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
-                }
+                if (const DeviceSource deviceSource = deviceSources.value(sourceName))
+                    devices = deviceSource();
                 QString gpu, tile, selectionError;
                 if (!GpuSelection::next(backendClient, engine, devices, &gpu, &tile, &selectionError)
                     || gpu.isEmpty() || tile.isEmpty()) {

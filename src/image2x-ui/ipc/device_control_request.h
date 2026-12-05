@@ -30,18 +30,20 @@ inline QJsonObject run(const BackendClient *client, QJsonObject payload)
 }
 
 // The core owns the multi-GPU enable rules and the engine version constraint.
+// Converter processors use their own notices, so the toggle says which it is.
 inline QJsonObject multiGpu(const BackendClient *client, bool checked, const QJsonArray &devices,
-                            const QJsonValue &versionIndex = QJsonValue())
+                            const QJsonValue &versionIndex = QJsonValue(),
+                            bool processor = false)
 {
     return run(client, {{"action", "multi_gpu"}, {"checked", checked}, {"devices", devices},
-                        {"version_index", versionIndex}});
+                        {"version_index", versionIndex}, {"processor", processor}});
 }
 
 inline QJsonObject enable(const BackendClient *client, const QJsonArray &devices, int index,
-                          bool checked)
+                          bool checked, bool processor = false)
 {
     return run(client, {{"action", "enable"}, {"devices", devices}, {"index", index},
-                        {"checked", checked}});
+                        {"checked", checked}, {"processor", processor}});
 }
 
 // Converter rows become numeric IDs, or the rule reports why they cannot.
@@ -87,10 +89,19 @@ inline void showNotice(const QJsonObject &control)
         title = QCoreApplication::translate("MainWindow", "Notification");
         text = QCoreApplication::translate("MainWindow",
             "Please detect available GPU ID before enable Multi-GPU.");
+    } else if (notice == QStringLiteral("no_processors")) {
+        title = QCoreApplication::translate("MainWindow", "Notification");
+        text = QCoreApplication::translate("MainWindow",
+            "Please dump processor list before enable Multi-Processor.");
     } else if (notice == QStringLiteral("too_few_devices")) {
         title = QCoreApplication::translate("MainWindow", "Error");
         text = QCoreApplication::translate("MainWindow",
             "Insufficient number of available GPUs.");
+        icon = QMessageBox::Warning;
+    } else if (notice == QStringLiteral("too_few_processors")) {
+        title = QCoreApplication::translate("MainWindow", "Error");
+        text = QCoreApplication::translate("MainWindow",
+            "Insufficient number of available Processors.");
         icon = QMessageBox::Warning;
     } else if (notice == QStringLiteral("old_version")) {
         title = QCoreApplication::translate("MainWindow", "Warning");
@@ -100,6 +111,11 @@ inline void showNotice(const QJsonObject &control)
     } else if (notice == QStringLiteral("minimum_devices")) {
         title = QCoreApplication::translate("MainWindow", "Warning");
         text = QCoreApplication::translate("MainWindow", "At least 2 GPUs need to be enabled !!");
+        icon = QMessageBox::Warning;
+    } else if (notice == QStringLiteral("minimum_processors")) {
+        title = QCoreApplication::translate("MainWindow", "Warning");
+        text = QCoreApplication::translate("MainWindow",
+            "At least 2 Processors need to be enabled !!");
         icon = QMessageBox::Warning;
     } else {
         return;

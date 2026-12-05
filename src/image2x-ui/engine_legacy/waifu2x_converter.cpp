@@ -19,9 +19,13 @@
 
 #include "mainwindow.h"
 #include <QTemporaryDir>
+#include <QHash>
 #include <QJsonArray>
+#include <QMutexLocker>
 #include <QSignalBlocker>
 #include <QUuid>
+#include "device_control_request.h"
+#include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 
 int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
@@ -48,23 +52,33 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
     QString processor = ui->comboBox_TargetProcessor_converter->currentText();
     int blockSize = ui->spinBox_BlockSize_converter->value();
     if (ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()) {
-        MultiGPU_QMutex_Waifu2xConverter.lock();
-        bool enabled = false;
-        for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter)
-            enabled = enabled || device.value("isEnabled") == "true";
-        MultiGPU_QMutex_Waifu2xConverter.unlock();
-        if (!enabled) {
-            Image_ProcessingFailed(rowNum, tr("No Converter processor is enabled."));
+        QJsonArray devices;
+        {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
+        }
+        // The core turns the widget rows into numeric processor IDs and names
+        // the field that makes them unusable; the text for it stays here.
+        const QJsonObject control = DeviceControl::converter(backendClient, devices);
+        const QString notice = control.value("notice").toString();
+        if (notice != QStringLiteral("none")) {
+            const QHash<QString, QString> texts{
+                {QStringLiteral("invalid_tile"), tr("Invalid Converter block size.")},
+                {QStringLiteral("invalid_device"), tr("Invalid Converter processor.")},
+            };
+            Image_ProcessingFailed(rowNum,
+                texts.value(notice, tr("No Converter processor is enabled.")));
             return 0;
         }
-        const auto device = Waifu2xConverter_MultiGPU();
-        processor = device.value("ID");
-        bool validBlock = false;
-        blockSize = device.value("TileSize").toInt(&validBlock);
-        if (!validBlock || blockSize < 0) {
-            Image_ProcessingFailed(rowNum, tr("Invalid Converter block size."));
+        QJsonObject selected;
+        QString selectionError;
+        if (!GpuSelection::next(backendClient, QStringLiteral("waifu2x-converter"),
+                                control.value("devices").toArray(), &selected, &selectionError)) {
+            Image_ProcessingFailed(rowNum, tr("Unable to select a Converter processor."));
             return 0;
         }
+        processor = selected.value("gpu").toString();
+        blockSize = static_cast<int>(selected.value("tile").toDouble());
     }
     QJsonValue processorValue(QJsonValue::Null);
     if (processor != QStringLiteral("auto")) {
@@ -183,11 +197,7 @@ int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
         bool exists = false;
         for (const auto &device : GPUIDs_List_MultiGPU_Waifu2xConverter)
             exists = exists || device.value("ID") == id;
-        if (!exists) {
-            const bool preserveExisting = !GPUIDs_List_MultiGPU_Waifu2xConverter.isEmpty();
-            AddGPU_MultiGPU_Waifu2xConverter(id);
-            if (preserveExisting) GPUIDs_List_MultiGPU_Waifu2xConverter.last()["isEnabled"] = "false";
-        }
+        if (!exists) AddGPU_MultiGPU_Waifu2xConverter(id);
     }
     const int targetIndex = ui->comboBox_TargetProcessor_converter->findText(selected);
     if (targetIndex >= 0) ui->comboBox_TargetProcessor_converter->setCurrentIndex(targetIndex);
@@ -199,51 +209,16 @@ int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
     return 0;
 }
 
-QMap<QString,QString> MainWindow::Waifu2xConverter_MultiGPU()
-{
-    MultiGPU_QMutex_Waifu2xConverter.lock();
-    //====
-    int MAX_GPU_ID_Waifu2xConverter = GPUIDs_List_MultiGPU_Waifu2xConverter.size()-1;
-    if(GPU_ID_Waifu2xConverter_MultiGPU>MAX_GPU_ID_Waifu2xConverter)
-    {
-        GPU_ID_Waifu2xConverter_MultiGPU=0;
-    }
-    //======
-    QMap<QString,QString> GPUInfo;
-    do
-    {
-        GPUInfo = GPUIDs_List_MultiGPU_Waifu2xConverter.at(GPU_ID_Waifu2xConverter_MultiGPU);
-        if(GPUInfo["isEnabled"] != "true")
-        {
-            GPU_ID_Waifu2xConverter_MultiGPU++;
-            if(GPU_ID_Waifu2xConverter_MultiGPU>MAX_GPU_ID_Waifu2xConverter)
-            {
-                GPU_ID_Waifu2xConverter_MultiGPU=0;
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-    while(true);
-    //======
-    GPU_ID_Waifu2xConverter_MultiGPU++;
-    if(GPU_ID_Waifu2xConverter_MultiGPU>MAX_GPU_ID_Waifu2xConverter)
-    {
-        GPU_ID_Waifu2xConverter_MultiGPU=0;
-    }
-    //======
-    MultiGPU_QMutex_Waifu2xConverter.unlock();
-    return GPUInfo;
-}
-
 void MainWindow::AddGPU_MultiGPU_Waifu2xConverter(QString GPUID)
 {
+    LoadWidgetPolicy();
+    const QString engine = QStringLiteral("waifu2x-converter");
+    const bool disableNew = DeviceRows::disablesNewRows(widgetPolicyTable, engine)
+        && !GPUIDs_List_MultiGPU_Waifu2xConverter.isEmpty();
     QMap<QString,QString> GPUInfo;
     GPUInfo["ID"] = GPUID;
-    GPUInfo["isEnabled"] = "true";
-    GPUInfo["TileSize"] = "300";
+    GPUInfo["isEnabled"] = disableNew ? QStringLiteral("false") : QStringLiteral("true");
+    GPUInfo["TileSize"] = DeviceRows::newTile(widgetPolicyTable, engine);
     GPUIDs_List_MultiGPU_Waifu2xConverter.append(GPUInfo);
     ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->addItem(GPUID);
     ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->setCurrentIndex(0);
@@ -267,31 +242,16 @@ void MainWindow::on_checkBox_MultiGPU_Waifu2xConverter_stateChanged(int)
 
 void MainWindow::on_checkBox_MultiGPU_Waifu2xConverter_clicked()
 {
-    if(ui->checkBox_MultiGPU_Waifu2xConverter->isChecked())
+    QJsonArray devices;
     {
-        if(GPUIDs_List_MultiGPU_Waifu2xConverter.size()==0)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Notification"));
-            MSG->setText(tr("Please dump processor list before enable Multi-Processor."));
-            MSG->setIcon(QMessageBox::Information);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_Waifu2xConverter->setChecked(0);
-            return;
-        }
-        if(GPUIDs_List_MultiGPU_Waifu2xConverter.size()<2)
-        {
-            QMessageBox *MSG = new QMessageBox();
-            MSG->setWindowTitle(tr("Error"));
-            MSG->setText(tr("Insufficient number of available Processors."));
-            MSG->setIcon(QMessageBox::Warning);
-            MSG->setModal(true);
-            MSG->show();
-            ui->checkBox_MultiGPU_Waifu2xConverter->setChecked(0);
-            return;
-        }
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
     }
+    // The core owns the processor list rules; its notices name processors here.
+    const QJsonObject control = DeviceControl::multiGpu(backendClient,
+        ui->checkBox_MultiGPU_Waifu2xConverter->isChecked(), devices, QJsonValue(), true);
+    DeviceControl::applyToggle(control, ui->checkBox_MultiGPU_Waifu2xConverter);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_comboBox_GPUIDs_MultiGPU_Waifu2xConverter_currentIndexChanged(int)
@@ -307,38 +267,19 @@ void MainWindow::on_comboBox_GPUIDs_MultiGPU_Waifu2xConverter_currentIndexChange
 
 void MainWindow::on_checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter_clicked()
 {
-    QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_Waifu2xConverter.at(ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex());
-    if(ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter->isChecked())
+    const int index = ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex();
+    QJsonArray devices;
     {
-        GPUInfo["isEnabled"] = "true";
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
     }
-    else
-    {
-        GPUInfo["isEnabled"] = "false";
-    }
-    GPUIDs_List_MultiGPU_Waifu2xConverter.replace(ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex(),GPUInfo);
-    int enabledGPUs = 0;
-    for (int i=0; i<GPUIDs_List_MultiGPU_Waifu2xConverter.size(); i++)
-    {
-        QMap<QString,QString> GPUInfo_tmp = GPUIDs_List_MultiGPU_Waifu2xConverter.at(i);
-        if(GPUInfo_tmp["isEnabled"] == "true")
-        {
-            enabledGPUs++;
-        }
-    }
-    if(enabledGPUs<2)
-    {
-        QMap<QString,QString> GPUInfo=GPUIDs_List_MultiGPU_Waifu2xConverter.at(ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex());
-        GPUInfo["isEnabled"] = "true";
-        GPUIDs_List_MultiGPU_Waifu2xConverter.replace(ui->comboBox_GPUIDs_MultiGPU_Waifu2xConverter->currentIndex(),GPUInfo);
-        ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter->setChecked(1);
-        QMessageBox *MSG = new QMessageBox();
-        MSG->setWindowTitle(tr("Warning"));
-        MSG->setText(tr("At least 2 Processors need to be enabled !!"));
-        MSG->setIcon(QMessageBox::Warning);
-        MSG->setModal(true);
-        MSG->show();
-    }
+    const QJsonObject control = DeviceControl::enable(backendClient, devices, index,
+        ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter->isChecked(), true);
+    if (control.isEmpty()) return;
+    GPUIDs_List_MultiGPU_Waifu2xConverter = DeviceControl::rows(control);
+    DeviceControl::applyDevice(control, index,
+        ui->checkBox_isEnable_CurrentGPU_MultiGPU_Waifu2xConverter);
+    DeviceControl::showNotice(control);
 }
 
 void MainWindow::on_spinBox_TileSize_CurrentGPU_MultiGPU_Waifu2xConverter_valueChanged(int)

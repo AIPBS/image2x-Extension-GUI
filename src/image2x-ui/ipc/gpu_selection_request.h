@@ -55,4 +55,25 @@ inline QJsonArray devices(const QList<QMap<QString, QString>> &entries)
     return devices;
 }
 }
+
+// The row a newly detected device adds, as the core policy describes it.
+namespace DeviceRows
+{
+inline QJsonObject defaults(const QJsonObject &policy, const QString &engine)
+{
+    return policy.value(QStringLiteral("device_defaults")).toObject()
+        .value(engine).toObject();
+}
+
+inline QString newTile(const QJsonObject &policy, const QString &engine)
+{
+    return defaults(policy, engine).value(QStringLiteral("tile")).toString();
+}
+
+// Only the engines whose new rows start disabled once a row is listed.
+inline bool disablesNewRows(const QJsonObject &policy, const QString &engine)
+{
+    return defaults(policy, engine).value(QStringLiteral("disable_new_rows")).toBool();
+}
+}
 #endif

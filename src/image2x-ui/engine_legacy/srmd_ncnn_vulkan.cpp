@@ -70,6 +70,14 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         Image_ProcessingFailed(rowNum, tr("The engine widget policy has no entry for: ") + engine);
         return 0;
     }
+    // The core names the controls this engine reads; an absent name means the
+    // engine takes no TTA, device or tile at all.
+    const QString ttaName = capabilities.value(QStringLiteral("tta")).toString();
+    const QString deviceName = capabilities.value(QStringLiteral("device")).toString();
+    const QString tileName = capabilities.value(QStringLiteral("tile")).toString();
+    QCheckBox *ttaBox = ttaName.isEmpty() ? nullptr : findChild<QCheckBox *>(ttaName);
+    QComboBox *deviceBox = deviceName.isEmpty() ? nullptr : findChild<QComboBox *>(deviceName);
+    QSpinBox *tileBox = tileName.isEmpty() ? nullptr : findChild<QSpinBox *>(tileName);
     const bool caffe = capabilities.value(QStringLiteral("caffe_settings")).toBool();
     const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
     if (caffe && caffeSettings.isEmpty()) {
@@ -93,7 +101,6 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         : QJsonValue(QJsonValue::Null);
     const bool multiGpu = capabilities.value(QStringLiteral("per_pass_devices")).toBool()
         && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
-    const QString gpu = ui->comboBox_GPUID_srmd->currentText();
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
@@ -109,12 +116,10 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
-        {"denoise", DenoiseLevel}, {"tta", capabilities.value(QStringLiteral("tta")).toBool()
-            && (caffe ? ui->checkBox_TTA_Waifu2xCaffe->isChecked()
-                      : ui->checkBox_TTA_srmd->isChecked())},
+        {"denoise", DenoiseLevel}, {"tta", ttaBox && ttaBox->isChecked()},
         {"multi_gpu", multiGpu},
-        {"gpu", capabilities.value(QStringLiteral("device")).toBool() ? QJsonValue(gpu) : QJsonValue()},
-        {"tile", capabilities.value(QStringLiteral("tile")).toBool() ? ui->spinBox_TileSize_srmd->value() : 0},
+        {"gpu", deviceBox ? QJsonValue(deviceBox->currentText()) : QJsonValue()},
+        {"tile", tileBox ? tileBox->value() : 0},
         {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()},
         {"force_retry_count", ForceRetryCount},
@@ -244,10 +249,14 @@ void MainWindow::SRMD_DetectGPU_finished()
 }
 void MainWindow::AddGPU_MultiGPU_SrmdNcnnVulkan(QString GPUID)
 {
+    LoadWidgetPolicy();
+    const QString engine = QStringLiteral("srmd-ncnn-vulkan");
+    const bool disableNew = DeviceRows::disablesNewRows(widgetPolicyTable, engine)
+        && !GPUIDs_List_MultiGPU_SrmdNcnnVulkan.isEmpty();
     QMap<QString,QString> GPUInfo;
     GPUInfo["ID"] = GPUID;
-    GPUInfo["isEnabled"] = "true";
-    GPUInfo["TileSize"] = "100";
+    GPUInfo["isEnabled"] = disableNew ? QStringLiteral("false") : QStringLiteral("true");
+    GPUInfo["TileSize"] = DeviceRows::newTile(widgetPolicyTable, engine);
     GPUIDs_List_MultiGPU_SrmdNcnnVulkan.append(GPUInfo);
     ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->addItem(GPUID);
     ui->comboBox_GPUIDs_MultiGPU_SrmdNCNNVulkan->setCurrentIndex(0);

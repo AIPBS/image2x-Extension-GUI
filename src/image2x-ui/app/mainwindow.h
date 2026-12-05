@@ -324,8 +324,6 @@ public:
     void AddGPU_MultiGPU_RealsrNcnnVulkan(QString GPUID);
 
     //Waifu2xConverter
-    int GPU_ID_Waifu2xConverter_MultiGPU = 0;
-    QMap<QString,QString> Waifu2xConverter_MultiGPU();
     QMutex MultiGPU_QMutex_Waifu2xConverter;
     QList<QMap<QString, QString>> GPUIDs_List_MultiGPU_Waifu2xConverter;
     void AddGPU_MultiGPU_Waifu2xConverter(QString GPUID);

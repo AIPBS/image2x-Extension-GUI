@@ -89,14 +89,16 @@ void MainWindow::on_checkBox_EnableMultiGPU_Waifu2xCaffe_stateChanged(int)
 
 void MainWindow::on_comboBox_ProcessMode_Waifu2xCaffe_currentIndexChanged(int)
 {
-    if(ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()==0)
+    // The core says which process choices keep the per-device worker toggles.
+    const QJsonValue allowed = widgetPolicyTable.value(QStringLiteral("caffe_process"))
+        .toObject().value(QString::number(ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()));
+    // Without the cached policy this owner changes no widget.
+    if (!allowed.isBool()) return;
+    const bool multiGpu = allowed.toBool();
+    ui->checkBox_EnableMultiGPU_Waifu2xCaffe->setEnabled(multiGpu);
+    if(!multiGpu)
     {
-        ui->checkBox_EnableMultiGPU_Waifu2xCaffe->setEnabled(0);
         ui->checkBox_EnableMultiGPU_Waifu2xCaffe->setChecked(0);
-    }
-    else
-    {
-        ui->checkBox_EnableMultiGPU_Waifu2xCaffe->setEnabled(1);
     }
 }
 //读取多显卡设定

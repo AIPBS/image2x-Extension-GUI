@@ -70,6 +70,8 @@ fn run_inner(
     progress: Option<&crate::video_job_progress::Lease>,
     original_source: Option<&Path>,
     reuse_cache: bool,
+    allow_empty: bool,
+    protect_split: bool,
 ) -> Result<Value, String> {
     if request.segment_duration <= 0 {
         return Err("invalid video segment duration".into());
@@ -153,7 +155,7 @@ fn run_inner(
         } else {
             None
         };
-        crate::video_prepare_media::run(request, media, &metadata, variable_frame_rate, legacy, Path::new(config), original_source, reuse_cache, deadline, cancel, progress)?
+        crate::video_prepare_media::run(request, media, &metadata, variable_frame_rate, legacy, Path::new(config), original_source, reuse_cache, deadline, cancel, progress, allow_empty, protect_split)?
     } else {
         Value::Null
     };
@@ -170,7 +172,7 @@ pub(crate) fn run_scoped(
     deadline: Instant,
     cancel: &Cancellation,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, None, None, true)
+    run_inner(request, deadline, cancel, None, None, true, false, false)
 }
 
 /// Prepare while updating the coordinator's job-scoped progress lease.
@@ -180,7 +182,7 @@ pub(crate) fn run_scoped_with_progress(
     cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, Some(progress), None, true)
+    run_inner(request, deadline, cancel, Some(progress), None, true, false, false)
 }
 
 /// Prepare a private source snapshot with original-path naming.
@@ -198,7 +200,34 @@ pub(crate) fn run_scoped_with_source(
     cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache)
+    run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, false, false)
+}
+
+/// Segment extraction distinguishes a successful empty range from an error.
+#[derive(Clone)]
+pub(crate) enum SegmentPreparation {
+    Frames(Value),
+    Empty(Value),
+}
+
+impl SegmentPreparation {
+    pub(crate) fn value(&self) -> &Value {
+        match self { Self::Frames(value) | Self::Empty(value) => value }
+    }
+}
+
+pub(crate) fn run_scoped_segment(
+    request: &Request, original_source: &Path, reuse_cache: bool, deadline: Instant,
+    cancel: &Cancellation, progress: &crate::video_job_progress::Lease, protect_split: bool,
+) -> Result<SegmentPreparation, String> {
+    let result = run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, true, protect_split)?;
+    if cancel.is_cancelled() { return Err("video preparation cancelled".into()); }
+    if Instant::now() >= deadline { return Err("video preparation timed out".into()); }
+    match result["prepared"]["frame_count"].as_u64() {
+        Some(0) => Ok(SegmentPreparation::Empty(result)),
+        Some(_) => Ok(SegmentPreparation::Frames(result)),
+        None => Err("video segment frame count unavailable".into()),
+    }
 }
 
 /// Standalone protocol wrapper owns and completes its own cancellation token.

@@ -120,7 +120,17 @@ pub fn initialize(config: &VideoConfig) -> Result<(), String> {
 
 /// Persist one complete checkpoint without discarding other INI sections.
 pub fn write(progress: &Progress) -> Result<(), String> {
-    let values = vec![
+    write_inner(progress, None, None, None)
+}
+
+/// Persist interpolation EOF state together with its ordinary checkpoint fields.
+pub(crate) fn write_eof(progress: &Progress, duration: i32, pending: bool, complete: bool) -> Result<(), String> {
+    if duration <= 0 || (pending && complete) { return Err("invalid video EOF checkpoint".into()); }
+    write_inner(progress, Some(duration), Some(pending), Some(complete))
+}
+
+fn write_inner(progress: &Progress, duration: Option<i32>, pending: Option<bool>, complete: Option<bool>) -> Result<(), String> {
+    let mut values = vec![
         ("StartTime", progress.start_time.to_string()),
         ("isSplitComplete", progress.split_complete.to_string()),
         ("isScaleComplete", progress.scale_complete.to_string()),
@@ -130,6 +140,11 @@ pub fn write(progress: &Progress) -> Result<(), String> {
         ),
         ("LastVideoClipNo", progress.last_video_clip.to_string()),
     ];
+    if let Some(duration) = duration {
+        values.push(("TotalDuration", duration.to_string()));
+    }
+    if let Some(pending) = pending { values.push(("EofSplit", pending.to_string())); }
+    if let Some(complete) = complete { values.push(("EofComplete", complete.to_string())); }
     update(&progress.path, &[("Progress", values)])
 }
 

@@ -184,6 +184,25 @@ impl Lease {
         })
     }
 
+    /// EOF extraction has no known time span until it completes.
+    pub(crate) fn segment_indeterminate(&self) -> Result<(), String> {
+        self.change(|state| {
+            state.stage = "segment_assembly".into();
+            state.completed = 0;
+            state.total = 0;
+            state.units = "none";
+            state.directory = None;
+            state.pass = None;
+            state.passes = None;
+            state.attempt = None;
+            state.segment_start = None;
+            state.segment_duration = None;
+            state.video_duration = None;
+            state.video_completed = None;
+            state.started = Instant::now();
+        })
+    }
+
     pub(crate) fn frames_done(&self, count: u64) -> Result<(), String> {
         self.change(|state| {
             state.completed = count;

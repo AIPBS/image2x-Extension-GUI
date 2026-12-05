@@ -68,6 +68,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
     }
     let checkpoint = cache.join("segments").join("video.ini");
     let mut missing_split = cache.join("segments").exists() && !cache.join("frames").is_dir();
+    let mut protect_root_split = false;
     if checkpoint.is_file() {
         let bytes = fs::read(&checkpoint).map_err(|e| format!("video checkpoint: {e}"))?;
         let values = crate::qt_ini::parse(&bytes, true).map_err(|e| format!("video checkpoint: {e}"))?;
@@ -84,18 +85,24 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .and_then(|owner| owner["settings"]["duration_seconds"].as_u64())
                 .and_then(|v| u32::try_from(v).ok());
-            let frames = if start == 0 && root_duration == Some(duration) {
+            let eof_split = matches!(text("Progress/EofSplit"), Some("true" | "1"));
+            let frames = if eof_split {
+                cache.join(format!("segment-{start}-eof")).join("frames")
+            } else if start == 0 && root_duration == Some(duration) {
+                protect_root_split = true;
                 cache.join("frames")
             } else {
                 cache.join(format!("segment-{start}-{duration}")).join("frames")
             };
             missing_split |= !frames.is_dir();
+            if !missing_split {
+                crate::video_prepare_media::validate_saved_split(&frames)
+                    .map_err(|error| format!("{error}; video cache retained at {}", cache.display()))?;
+            }
         }
     }
     if missing_split {
-        let lease = crate::video_cache_cleanup::Lease::acquire(&cache)?;
-        lease.cleanup(&HashSet::new(), true)?;
-        lease.release()?;
+        return Err(format!("saved video split is missing; video cache retained at {}", cache.display()));
     }
     let owner = match fs::read(cache.join(".image2x-owner")) {
         Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("video cache identity: {e}"))?),
@@ -121,7 +128,7 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
         }
     } else { 0 };
     let c = &job.conversion;
-    let prepared = crate::video_prepare::run_scoped_with_source(&crate::video_prepare::Request {
+    let preparation_request = crate::video_prepare::Request {
         input_path: path(&snapshot)?, segment_enabled: segment_duration.is_some(),
         segment_duration: preparation_segment_duration,
         timeout_ms: job.timeout_ms, settings: None, progress: false,
@@ -134,7 +141,17 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
                 extra_options: c.extra_options.clone(),
             }, start_seconds: segment_duration.map(|_| 0), duration_seconds: job.segment_duration.map(|_| first_duration),
         }),
-    }, &source, digest.is_some(), deadline, &cancel, &progress).map_err(|error| {
+    };
+    let first_segment = if job.segment_duration.is_some() {
+        Some(crate::video_prepare::run_scoped_segment(
+            &preparation_request, &source, digest.is_some(), deadline, &cancel, &progress, protect_root_split))
+    } else { None };
+    let prepared = match first_segment.as_ref() {
+        Some(Ok(value)) => Ok(value.value().clone()),
+        Some(Err(error)) => Err(error.clone()),
+        None => crate::video_prepare::run_scoped_with_source(
+            &preparation_request, &source, digest.is_some(), deadline, &cancel, &progress),
+    }.map_err(|error| {
         if error.contains("cleanup unconfirmed") { work.retain.set(true); }
         format!("{error}; video cache retained at {}", cache.display())
     })?;
@@ -174,7 +191,8 @@ pub(crate) fn run(application: &Path, id: &str, job: &Request,
         options.extend(job.output_options.iter().cloned());
         let input = if let Some(segment_length) = job.segment_duration {
             let clips = segment::run(
-                application, job, &prepared, &cache, &work.path, &source, &snapshot,
+                application, job, first_segment.as_ref().ok_or("video segment preparation unavailable")?
+                    .as_ref().map_err(Clone::clone)?, &cache, &work.path, &source, &snapshot,
                 &identity, digest.is_some(), segment_length, first_duration, &output_fps, &options,
                 deadline, &cancel, &progress, &interpolation_state,
             )?;

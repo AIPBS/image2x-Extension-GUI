@@ -207,13 +207,13 @@ fn has_audio(input: &Path, cwd: &Path, deadline: Instant, cancel: &Cancellation)
     Ok(!data["streams"].as_array().ok_or("audio streams are unavailable")?.is_empty())
 }
 
-fn frame_count(folder: &Path, digits: usize) -> Result<usize, String> {
+fn frame_count(folder: &Path, digits: usize, allow_empty: bool) -> Result<usize, String> {
     if !fs::symlink_metadata(folder).map_err(|e| format!("video frames: {e}"))?.file_type().is_dir() {
         return Err("video frame cache is not a directory".into());
     }
     let entries = fs::read_dir(folder).map_err(|e| format!("video frames: {e}"))?
         .collect::<Result<Vec<_>, _>>().map_err(|e| format!("video frames: {e}"))?;
-    if entries.is_empty() { return Err("video frame extraction produced no frames".into()); }
+    if entries.is_empty() && !allow_empty { return Err("video frame extraction produced no frames".into()); }
     for index in 0..entries.len() {
         let name = format!("{:0width$}.png", index + 1, width = digits);
         let file = folder.join(name);
@@ -231,6 +231,21 @@ fn frame_count(folder: &Path, digits: usize) -> Result<usize, String> {
     Ok(entries.len())
 }
 
+/// Inspect a saved split without modifying its files.
+pub(crate) fn validate_saved_split(folder: &Path) -> Result<(), String> {
+    let marker = folder.parent().ok_or("saved video frame parent missing")?.join("frames.done");
+    if !fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file())
+        || fs::read(&marker).map_err(|e| format!("saved video split marker: {e}"))? != b"complete\n"
+    {
+        return Err("saved video split is incomplete".into());
+    }
+    let name = fs::read_dir(folder).map_err(|e| format!("saved video frames: {e}"))?
+        .next().ok_or("saved video split is empty")?.map_err(|e| format!("saved video frames: {e}"))?
+        .file_name();
+    let stem = Path::new(&name).file_stem().and_then(|v| v.to_str()).ok_or("invalid saved video frame name")?;
+    frame_count(folder, stem.len(), false).map(|_| ())
+}
+
 pub(crate) fn run(
     request: &Request,
     media: &MediaSettings,
@@ -243,8 +258,11 @@ pub(crate) fn run(
     deadline: Instant,
     cancel: &Cancellation,
     progress: Option<&crate::video_job_progress::Lease>,
+    allow_empty: bool,
+    protect_split: bool,
 ) -> Result<Value, String> {
-    if !matches!((media.start_seconds, media.duration_seconds), (None, None) | (Some(_), Some(1..))) {
+    if !matches!((media.start_seconds, media.duration_seconds), (None, None) | (Some(_), Some(1..)))
+        && !(allow_empty && media.start_seconds.is_some() && media.duration_seconds.is_none()) {
         return Err("invalid video segment bounds".into());
     }
     let source = video_media::canonical_file(&request.input_path)?;
@@ -320,14 +338,25 @@ pub(crate) fn run(
         let frames = workspace.join("frames");
         let frames_done = workspace.join("frames.done");
         if let Some(progress) = progress {
-            progress.extraction(&frames, if media.duration_seconds.is_none() { count } else { 0 })?;
+            progress.extraction(&frames, if media.start_seconds.is_none() { count } else { 0 })?;
         }
         let completed = fs::symlink_metadata(&frames_done).ok().is_some_and(|m| m.file_type().is_file())
             && fs::read(&frames_done).ok().as_deref() == Some(b"complete\n")
-            && frame_count(&frames, digits).is_ok();
+            && frame_count(&frames, digits, false).is_ok();
+        if protect_split && !completed {
+            return Err("saved video split is incompatible or incomplete".into());
+        }
         let mut adopted = false;
         let resumed = if completed { true } else {
-            if present(&frames)? || present(&frames_done)? {
+            let empty_staging = if allow_empty && !present(&frames_done)?
+                && fs::symlink_metadata(&frames).is_ok_and(|m| m.file_type().is_dir()) {
+                match fs::read_dir(&frames).map_err(|e| format!("video frames: {e}"))?.next() {
+                    None => true,
+                    Some(Ok(_)) => false,
+                    Some(Err(error)) => return Err(format!("video frames: {error}")),
+                }
+            } else { false };
+            if !empty_staging && (present(&frames)? || present(&frames_done)?) {
                 if let Some(path) = preserve(&workspace, &[&frames, &frames_done])? {
                     recovered.push(path);
                 }
@@ -336,30 +365,37 @@ pub(crate) fn run(
                 adopted = crate::video_prepare_legacy::copy_frames(
                     legacy, legacy_configuration, &frames, &source, metadata, digits, cancel)?;
             }
-            if !adopted {
+            if !adopted && !empty_staging {
                 fs::create_dir(&frames).map_err(|e| format!("reserve video frames: {e}"))?;
+            }
+            if !adopted {
             video_media::run_scoped(&VideoMediaRequest::ExtractFrames {
                 input_path: path(&input)?, output_directory: path(&frames)?, fps: fps.clone(),
                 digits: u32::try_from(digits).map_err(|_| "invalid frame filename width")?,
                 start_seconds: media.start_seconds, duration_seconds: media.duration_seconds, timeout_ms: 1,
             }, deadline, cancel)?;
             }
-            frame_count(&frames, digits)?;
-            marker(&frames_done, cancel)?;
+            if frame_count(&frames, digits, allow_empty)? > 0 {
+                marker(&frames_done, cancel)?;
+            }
             false
         };
-        let extracted = frame_count(&frames, digits)?;
+        let extracted = frame_count(&frames, digits, allow_empty)?;
         if let Some(progress) = progress { progress.frames_done(extracted as u64)?; }
         if !recovered.is_empty() {
             warnings.push(format!("Video recovery data retained at {}",
                 recovered.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")));
         }
-        Ok(json!({"workspace": path(&workspace)?, "input_path": path(&input)?,
+        let mut result = json!({"workspace": path(&workspace)?, "input_path": path(&input)?,
             "audio_path": if audio_available { Some(path(&audio)?) } else { None },
             "audio_warning": if warnings.is_empty() { None } else { Some(warnings.join("\n")) },
             "frame_directory": path(&frames)?, "frame_count": extracted,
             "fps": fps, "digits": digits, "resumed": resumed,
-            "legacy_adopted": adopted, "recovered": recovered}))
+            "legacy_adopted": adopted, "recovered": recovered});
+        if allow_empty {
+            result["input_duration"] = details["duration"].clone();
+        }
+        Ok(result)
     })();
     if outcome.as_ref().err().is_some_and(|e| e.contains("process cleanup unconfirmed")) {
         lease.retain = true;

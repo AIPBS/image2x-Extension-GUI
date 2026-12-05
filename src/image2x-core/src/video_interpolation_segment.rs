@@ -13,17 +13,28 @@ use crate::video_upscale_job::{path, Request};
 
 static NEXT_CLIP: AtomicU64 = AtomicU64::new(0);
 
+fn container_duration(value: &Value) -> Result<Option<u32>, String> {
+    let Some(value) = value.as_str().and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| *v > 0.0) else { return Ok(None); };
+    if !value.is_finite() { return Err("video duration too large".into()); }
+    let rounded = value.ceil();
+    if rounded > f64::from(i32::MAX) { return Err("video duration too large".into()); }
+    Ok(Some(rounded as u32))
+}
+
 pub(super) fn run(
-    application: &Path, job: &Request, first: &Value, cache: &Path, work: &Path,
+    application: &Path, job: &Request, first: &crate::video_prepare::SegmentPreparation, cache: &Path, work: &Path,
     source: &Path, snapshot: &Path, identity: &str, reuse: bool, length: u32, first_duration: u32,
     fps: &str, options: &[String], deadline: Instant, cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease, interpolation_state: &AtomicBool,
 ) -> Result<Vec<String>, String> {
     let settings = job.interpolation.as_ref().ok_or("interpolation settings are required")?;
-    let duration = first["metadata"]["duration"].as_str()
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0 && *v <= f64::from(u32::MAX))
-        .ok_or("video duration unavailable for segmented processing")?.ceil() as u32;
+    let first_value = first.value();
+    let source_duration = container_duration(&first_value["metadata"]["duration"])?
+        .ok_or("video duration unavailable for segmented processing")?;
+    let prepared_duration = container_duration(&first_value["prepared"]["input_duration"])?
+        .unwrap_or(source_duration);
+    let mut duration = source_duration.max(prepared_duration);
     let segment_length = i32::try_from(length).map_err(|_| "video segment duration is too large")?;
     if segment_length <= 0 { return Err("video segment duration must be positive".into()); }
     let root = cache.join("segments");
@@ -54,6 +65,25 @@ pub(super) fn run(
         }
         Err(error) => return Err(format!("reserve video segment cache: {error}")),
     }
+    let bytes = fs::read(&checkpoint).map_err(|e| format!("video checkpoint: {e}"))?;
+    let config = crate::qt_ini::parse(&bytes, true).map_err(|e| format!("video checkpoint: {e}"))?;
+    let flag = |key: &str| -> Result<bool, String> {
+        match config.get(key) {
+            None => Ok(false),
+            Some(crate::qt_ini::IniValue::String(value)) if value == "true" || value == "1" => Ok(true),
+            Some(crate::qt_ini::IniValue::String(value)) if value == "false" || value == "0" || value.is_empty() => Ok(false),
+            _ => Err(format!("invalid video checkpoint {key}")),
+        }
+    };
+    let eof_complete = flag("Progress/EofComplete")?;
+    let resumed_eof = flag("Progress/EofSplit")?;
+    if let Some(value) = config.get("Progress/TotalDuration") {
+        let saved = match value {
+            crate::qt_ini::IniValue::String(value) => value.parse::<u32>().ok(),
+            _ => None,
+        }.filter(|value| *value > 0).ok_or("invalid saved video duration")?;
+        duration = duration.max(saved);
+    }
     let duration_i32 = i32::try_from(duration).map_err(|_| "video duration too large")?;
     let state = crate::video_orchestration::next(&crate::video_orchestration::SegmentRequest {
         path: path(&checkpoint)?, duration: duration_i32, segment_duration: segment_length,
@@ -65,6 +95,9 @@ pub(super) fn run(
     let resumed_duration = state["old_duration"].as_i64().and_then(|n| u32::try_from(n).ok())
         .filter(|n| *n > 0);
     let resumed_split = state["split_complete"].as_bool().ok_or("invalid video split checkpoint")?;
+    if (resumed_eof && !resumed_split) || (eof_complete && (resumed_eof || resumed_split)) {
+        return Err("invalid video EOF checkpoint".into());
+    }
     let mut clips = Vec::new();
     for number in 0..=last {
         let clip = clips_dir.join(format!("{number}.mp4"));
@@ -74,26 +107,40 @@ pub(super) fn run(
         }
         clips.push(path(&clip)?);
     }
-    while start < duration {
+    if eof_complete {
+        if clips.is_empty() { return Err("video frame extraction produced no frames".into()); }
+        return Ok(clips);
+    }
+    loop {
         if cancel.is_cancelled() { return Err("video processing cancelled".into()); }
-        let part_length = if clips.len() == (last + 1) as usize {
+        if Instant::now() >= deadline { return Err("video processing timed out".into()); }
+        let at_bound = start >= duration;
+        if at_bound {
+            duration = start.checked_add(1).ok_or("video duration overflow")?;
+            i32::try_from(duration).map_err(|_| "video duration too large")?;
+        }
+        let mut part_length = if clips.len() == (last + 1) as usize {
             resumed_duration.unwrap_or(length.min(duration - start))
         } else {
             length.min(duration - start)
         };
         let continuing = clips.len() == (last + 1) as usize;
-        cancel.run_if_active(|| crate::video_progress::write(&crate::video_progress::Progress {
-            path: path(&checkpoint)?, start_time: i32::try_from(start).map_err(|_| "video start too large")?,
-            split_complete: continuing && resumed_split, scale_complete: false,
-            old_segment_duration: i32::try_from(part_length).map_err(|_| "video segment too large")?,
-            last_video_clip: i32::try_from(clips.len()).map_err(|_| "too many video clips")? - 1,
-        }))?;
-        progress.segment_context(start, part_length, duration)?;
-        let prepared = if start == 0 && part_length == first_duration {
+        let mut eof = if continuing && resumed_split {
+            resumed_eof
+        } else {
+            at_bound || start.checked_add(part_length).ok_or("video segment overflow")? >= duration
+        };
+        let prepared = loop {
+        if cancel.is_cancelled() { return Err("video processing cancelled".into()); }
+        if Instant::now() >= deadline { return Err("video processing timed out".into()); }
+        if eof { progress.segment_indeterminate()?; }
+        else { progress.segment_context(start, part_length, duration)?; }
+        let prepared = if !eof && start == 0 && part_length == first_duration {
             first.clone()
         } else {
             let c = &job.conversion;
-            let segment_cache = cache.join(format!("segment-{start}-{part_length}"));
+            let segment_cache = if eof { cache.join(format!("segment-{start}-eof")) }
+                else { cache.join(format!("segment-{start}-{part_length}")) };
             let preparation_duration = match fs::read(segment_cache.join(".image2x-owner")) {
                 Ok(bytes) => {
                     let owner: Value = serde_json::from_slice(&bytes).map_err(|e| format!("video cache identity: {e}"))?;
@@ -103,7 +150,7 @@ pub(super) fn run(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => segment_length,
                 Err(error) => return Err(format!("video cache identity: {error}")),
             };
-            crate::video_prepare::run_scoped_with_source(&crate::video_prepare::Request {
+            crate::video_prepare::run_scoped_segment(&crate::video_prepare::Request {
                 input_path: path(snapshot)?, segment_enabled: true, segment_duration: preparation_duration,
                 timeout_ms: job.timeout_ms, settings: None, progress: false,
                 media: Some(crate::video_prepare_media::MediaSettings {
@@ -114,27 +161,59 @@ pub(super) fn run(
                         video_bitrate_kbps: c.video_bitrate_kbps, audio_bitrate_kbps: c.audio_bitrate_kbps,
                         extra_options: c.extra_options.clone(),
                     },
-                    start_seconds: Some(start), duration_seconds: Some(part_length),
+                    start_seconds: Some(start), duration_seconds: if eof { None } else { Some(part_length) },
                 }),
-            }, source, reuse, deadline, cancel, progress)?
+            }, source, reuse, deadline, cancel, progress, continuing && resumed_split)?
         };
-        if prepared["cache_reuse"].as_bool() != Some(reuse) {
+        if prepared.value()["cache_reuse"].as_bool() != Some(reuse) {
             return Err("video segment preparation cache policy was not confirmed".into());
         }
+        if let Some(new_duration) = container_duration(&prepared.value()["prepared"]["input_duration"])? {
+            duration = duration.max(new_duration);
+        }
+        match prepared {
+            crate::video_prepare::SegmentPreparation::Frames(value) => break Some(value),
+            crate::video_prepare::SegmentPreparation::Empty(_) => {
+                if continuing && resumed_split {
+                    return Err("saved video segment split could not be resumed".into());
+                }
+                if eof { break None; }
+                let remaining = duration.checked_sub(start).and_then(|v| v.checked_sub(part_length))
+                    .ok_or("video segment exceeds planned duration")?;
+                if remaining == 0 { eof = true; continue; }
+                part_length = part_length.checked_add(length.min(remaining)).ok_or("video segment duration overflow")?;
+                eof = start.checked_add(part_length).ok_or("video segment overflow")? >= duration;
+            }
+        }
+        };
+        let Some(prepared) = prepared else {
+            if clips.is_empty() { return Err("video frame extraction produced no frames".into()); }
+            if Instant::now() >= deadline { return Err("video processing timed out".into()); }
+            cancel.run_if_active(|| {
+                if Instant::now() >= deadline { return Err("video processing timed out".into()); }
+                crate::video_progress::write_eof(&crate::video_progress::Progress {
+                path: path(&checkpoint)?, start_time: i32::try_from(start).map_err(|_| "video start too large")?,
+                split_complete: false, scale_complete: false, old_segment_duration: -1,
+                last_video_clip: i32::try_from(clips.len()).map_err(|_| "too many video clips")? - 1,
+                }, i32::try_from(duration).map_err(|_| "video duration too large")?, false, true)
+            })?;
+            break;
+        };
         let data = &prepared["prepared"];
         if continuing && resumed_split && data["resumed"].as_bool() != Some(true) {
             return Err("saved video segment split could not be resumed".into());
         }
-        cancel.run_if_active(|| crate::video_progress::write(&crate::video_progress::Progress {
-            path: path(&checkpoint)?, start_time: i32::try_from(start).map_err(|_| "video start too large")?,
-            split_complete: true, scale_complete: true,
-            old_segment_duration: i32::try_from(part_length).map_err(|_| "video segment too large")?,
-            last_video_clip: i32::try_from(clips.len()).map_err(|_| "too many video clips")? - 1,
-        }))?;
         let segment_fps = data["fps"].as_str().ok_or("video segment frame rate unavailable")?;
         if crate::video_upscale_job::interpolated_fps(segment_fps, settings.fps_multiple)? != fps {
             return Err("video segment frame rate changed".into());
         }
+        if Instant::now() >= deadline { return Err("video processing timed out".into()); }
+        cancel.run_if_active(|| crate::video_progress::write_eof(&crate::video_progress::Progress {
+            path: path(&checkpoint)?, start_time: i32::try_from(start).map_err(|_| "video start too large")?,
+            split_complete: true, scale_complete: true,
+            old_segment_duration: i32::try_from(part_length).map_err(|_| "video segment too large")?,
+            last_video_clip: i32::try_from(clips.len()).map_err(|_| "too many video clips")? - 1,
+        }, i32::try_from(duration).map_err(|_| "video duration too large")?, eof, false))?;
         let frames = Path::new(data["frame_directory"].as_str().ok_or("video segment frames unavailable")?);
         let segment_work = work.join(format!("interpolation-segment-{}", clips.len()));
         fs::create_dir(&segment_work).map_err(|e| format!("reserve interpolation segment: {e}"))?;
@@ -143,7 +222,8 @@ pub(super) fn run(
             .map_err(|error| match error {
                 crate::frame_workflow::Error::Engine(error) | crate::frame_workflow::Error::Fatal(error) => error,
             })?;
-        progress.segment(start, part_length, duration, false)?;
+        if eof { progress.segment_indeterminate()?; }
+        else { progress.segment(start, part_length, duration, false)?; }
         let clip = clips_dir.join(format!("{}.mp4", clips.len()));
         let staged_clip = segment_work.join("clip.mp4");
         crate::video_media::run_scoped(&crate::video_media::VideoMediaRequest::AssembleFrames {
@@ -179,27 +259,38 @@ pub(super) fn run(
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
+        if !job.keep_cache {
+            if let Err(error) = fs::remove_dir_all(&segment_work) {
+                let _ = fs::remove_file(&temporary);
+                return Err(format!("video segment workspace retained: {error}"));
+            }
+        }
         let published = cancel.run_if_active(|| {
-            if clip.exists() {
-                if !fs::symlink_metadata(&clip).map_err(|e| format!("video clip: {e}"))?.file_type().is_file() {
-                    return Err("unfinished video clip is not a regular file".into());
-                }
-                fs::remove_file(&clip).map_err(|e| format!("remove unfinished video clip: {e}"))?;
+            if Instant::now() >= deadline { return Err("video processing timed out".into()); }
+            match fs::symlink_metadata(&clip) {
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => return Err("unfinished video clip is not a regular file".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("video clip inspection: {error}")),
             }
             fs::rename(&temporary, &clip).map_err(|e| format!("publish video clip: {e}"))?;
-            crate::video_progress::advance(&crate::video_progress::SegmentAdvance {
+            if eof {
+                crate::video_progress::write_eof(&crate::video_progress::Progress {
+                    path: path(&checkpoint)?, start_time: i32::try_from(start).map_err(|_| "video start too large")?,
+                    split_complete: false, scale_complete: false, old_segment_duration: -1,
+                    last_video_clip: i32::try_from(clips.len()).map_err(|_| "too many video clips")?,
+                }, i32::try_from(duration).map_err(|_| "video duration too large")?, false, true)
+            } else { crate::video_progress::advance(&crate::video_progress::SegmentAdvance {
                 path: path(&checkpoint)?, start_time: i32::try_from(start).map_err(|_| "video start too large")?,
                 segment_duration: i32::try_from(part_length).map_err(|_| "video segment too large")?,
                 video_clip: i32::try_from(clips.len()).map_err(|_| "too many video clips")?,
-            }).map(|_| ())
+            }).map(|_| ()) }
         });
         if published.is_err() { let _ = fs::remove_file(&temporary); }
         published?;
         clips.push(path(&clip)?);
-        if !job.keep_cache {
-            fs::remove_dir_all(&segment_work).map_err(|e| format!("video segment workspace retained: {e}"))?;
-        }
-        progress.segment(start, part_length, duration, true)?;
+        if !eof { progress.segment(start, part_length, duration, true)?; }
+        if eof { break; }
         start = start.checked_add(part_length).ok_or("video segment position overflow")?;
     }
     Ok(clips)

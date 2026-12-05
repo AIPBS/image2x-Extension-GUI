@@ -67,13 +67,15 @@ pub(crate) fn finish(ctx: &mut Context<'_>, request: FinishStill) -> Result<Valu
             return finish_staged(
                 ctx,
                 &request,
-                &original,
-                &prepared,
-                &scaled,
-                custom,
-                directory,
-                final_output,
-                true,
+                StagedPaths {
+                    original: &original,
+                    prepared: &prepared,
+                    scaled: &scaled,
+                    custom,
+                    directory,
+                    final_output,
+                    require_staged_input: true,
+                },
             );
         }
         (None, None) => {}
@@ -122,13 +124,15 @@ pub(crate) fn finish(ctx: &mut Context<'_>, request: FinishStill) -> Result<Valu
     let result = finish_staged(
         ctx,
         &request,
-        &original,
-        &prepared,
-        &scaled,
-        custom,
-        &text(&directory)?,
-        final_output,
-        false,
+        StagedPaths {
+            original: &original,
+            prepared: &prepared,
+            scaled: &scaled,
+            custom,
+            directory: &text(&directory)?,
+            final_output,
+            require_staged_input: false,
+        },
     );
     // A failed or retrying operation may still have a child using this directory.
     // Keep it rather than deleting files whose lifetime is not confirmed here.
@@ -162,17 +166,30 @@ fn clean_directory(_path: &Path, _original: &fs::Metadata) -> std::io::Result<()
     ))
 }
 
+struct StagedPaths<'a> {
+    original: &'a Path,
+    prepared: &'a Path,
+    scaled: &'a Path,
+    custom: Option<(i32, i32)>,
+    directory: &'a str,
+    final_output: &'a str,
+    require_staged_input: bool,
+}
+
 fn finish_staged(
     ctx: &mut Context<'_>,
     request: &FinishStill,
-    original: &Path,
-    prepared: &Path,
-    scaled: &Path,
-    custom: Option<(i32, i32)>,
-    directory: &str,
-    final_output: &str,
-    require_staged_input: bool,
+    paths: StagedPaths<'_>,
 ) -> Result<Value, String> {
+    let StagedPaths {
+        original,
+        prepared,
+        scaled,
+        custom,
+        directory,
+        final_output,
+        require_staged_input,
+    } = paths;
     let directory = fs::canonicalize(directory).map_err(|e| format!("staging directory: {e}"))?;
     if !directory.is_dir() || (require_staged_input && !scaled.starts_with(&directory)) {
         return Err("scaled image is outside the staging directory".into());

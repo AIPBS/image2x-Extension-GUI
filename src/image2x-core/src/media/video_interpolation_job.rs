@@ -345,20 +345,21 @@ pub(crate) fn run(
             let interpolation_work = work.path.join("interpolation");
             fs::create_dir(&interpolation_work)
                 .map_err(|e| format!("reserve interpolation workspace: {e}"))?;
-            let output = crate::engines::frame_workflow::run(
-                application,
-                settings,
-                frames,
-                &interpolation_work,
-                deadline,
-                &cancel,
-                &progress,
-                &interpolation_state,
-            )
-            .map_err(|error| match error {
-                crate::engines::frame_workflow::Error::Engine(error)
-                | crate::engines::frame_workflow::Error::Fatal(error) => error,
-            })?;
+            let output =
+                crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
+                    application,
+                    settings,
+                    input: frames,
+                    workspace: &interpolation_work,
+                    deadline,
+                    cancel: &cancel,
+                    progress: &progress,
+                    reduced_threads: &interpolation_state,
+                })
+                .map_err(|error| match error {
+                    crate::engines::frame_workflow::Error::Engine(error)
+                    | crate::engines::frame_workflow::Error::Fatal(error) => error,
+                })?;
             crate::media::video_assembly::Input::Frames {
                 frame_directory: path(&output.frames)?,
                 fps: output_fps,

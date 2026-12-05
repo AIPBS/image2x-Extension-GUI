@@ -4,6 +4,21 @@ use crate::ipc::protocol::ImageJobStage;
 use std::io;
 use std::path::Path;
 
+pub(super) type StageAllocator<'a> =
+    &'a mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>;
+
+struct ImageJobRequest<'a, 'b> {
+    program: &'b str,
+    cwd: &'b Path,
+    stages: &'b [ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &'b Cancellation,
+    complete: bool,
+    gpu_lease: Option<&'b crate::engines::srmd_gpu::Lease>,
+    allocator: Option<StageAllocator<'a>>,
+}
+
 pub(crate) fn run_image_job_cancellable(
     program: &str,
     cwd: &Path,
@@ -13,17 +28,17 @@ pub(crate) fn run_image_job_cancellable(
     cancellation: &Cancellation,
     gpu_lease: Option<&crate::engines::srmd_gpu::Lease>,
 ) -> ProcessResult {
-    run_image_job(
+    run_image_job(ImageJobRequest {
         program,
         cwd,
         stages,
         timeout_ms,
         retry_count,
         cancellation,
-        true,
+        complete: true,
         gpu_lease,
-        None,
-    )
+        allocator: None,
+    })
 }
 
 /// Runs stages under a caller-owned reservation, leaving completion to the caller.
@@ -54,32 +69,33 @@ pub(crate) fn run_image_job_in_scope_with_allocator(
     timeout_ms: u64,
     retry_count: u32,
     cancellation: &Cancellation,
-    allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
+    allocator: Option<StageAllocator<'_>>,
 ) -> ProcessResult {
-    run_image_job(
+    run_image_job(ImageJobRequest {
         program,
         cwd,
         stages,
         timeout_ms,
         retry_count,
         cancellation,
-        false,
-        None,
+        complete: false,
+        gpu_lease: None,
         allocator,
-    )
+    })
 }
 
-fn run_image_job(
-    program: &str,
-    cwd: &Path,
-    stages: &[ImageJobStage],
-    timeout_ms: u64,
-    retry_count: u32,
-    cancellation: &Cancellation,
-    complete: bool,
-    gpu_lease: Option<&crate::engines::srmd_gpu::Lease>,
-    mut allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
-) -> ProcessResult {
+fn run_image_job(request: ImageJobRequest<'_, '_>) -> ProcessResult {
+    let ImageJobRequest {
+        program,
+        cwd,
+        stages,
+        timeout_ms,
+        retry_count,
+        cancellation,
+        complete,
+        gpu_lease,
+        mut allocator,
+    } = request;
     if !stages.is_empty()
         && !stages.iter().any(|stage| {
             !stage.args.iter().any(|arg| arg == &stage.output_path)
@@ -92,7 +108,7 @@ fn run_image_job(
                 })
         })
     {
-        return super::image_direct::run_staged(
+        return super::image_direct::run_staged(super::image_direct::StagedJob {
             program,
             cwd,
             stages,
@@ -102,7 +118,7 @@ fn run_image_job(
             complete,
             gpu_lease,
             allocator,
-        );
+        });
     }
     // Opaque arguments retain their original semantics and exclusive reservations.
     let mut devices = vec![None; stages.len()];

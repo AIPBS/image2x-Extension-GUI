@@ -443,20 +443,21 @@ pub(super) fn run(context: Context<'_>) -> Result<Vec<String>, String> {
         let segment_work = work.join(format!("interpolation-segment-{}", clips.len()));
         fs::create_dir(&segment_work).map_err(|e| format!("reserve interpolation segment: {e}"))?;
         // The workflow reaps its process before returning; failures preserve the workspace.
-        let output = crate::engines::frame_workflow::run(
-            application,
-            settings,
-            frames,
-            &segment_work,
-            deadline,
-            cancel,
-            progress,
-            interpolation_state,
-        )
-        .map_err(|error| match error {
-            crate::engines::frame_workflow::Error::Engine(error)
-            | crate::engines::frame_workflow::Error::Fatal(error) => error,
-        })?;
+        let output =
+            crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
+                application,
+                settings,
+                input: frames,
+                workspace: &segment_work,
+                deadline,
+                cancel,
+                progress,
+                reduced_threads: interpolation_state,
+            })
+            .map_err(|error| match error {
+                crate::engines::frame_workflow::Error::Engine(error)
+                | crate::engines::frame_workflow::Error::Fatal(error) => error,
+            })?;
         if eof {
             progress.segment_indeterminate()?;
         } else {

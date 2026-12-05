@@ -401,11 +401,6 @@ fn run_in_scope(
             .as_str()
             .ok_or("missing custom output")?
             .to_owned()
-    } else if job.finish.scale != job.finish.actual_scale {
-        names["output"]
-            .as_str()
-            .ok_or("missing image output")?
-            .to_owned()
     } else {
         names["output"]
             .as_str()
@@ -508,7 +503,7 @@ fn run_in_scope(
                 request: job.finish.clone(),
             },
             application,
-            &cancel,
+            cancel,
         )?;
         if finished["retry_alpha"].as_bool() != Some(true) {
             if cancel.try_complete()? {
@@ -536,7 +531,7 @@ fn run_in_scope(
                 enabled: job.preprocess_enabled,
             },
             application,
-            &cancel,
+            cancel,
         )?;
         let path = prepared["output_path"]
             .as_str()

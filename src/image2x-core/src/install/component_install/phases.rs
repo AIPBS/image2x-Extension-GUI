@@ -54,7 +54,7 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
         writeln!(io::stdout(), "IMAGE2X_PHASE distributable")?;
         progress(0)?;
         let work = Workspace::new(runtime)?;
-        if let Err(error) = crate::install::install_public::install(runtime, &work, &progress) {
+        if let Err(error) = crate::install::install_public::install(runtime, &work, progress) {
             if matches!(
                 error.kind(),
                 io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted

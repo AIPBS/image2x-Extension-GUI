@@ -109,18 +109,30 @@ fn options(settings: &Settings, uhd: bool, target: u32) -> Result<Vec<String>, E
     Ok(args)
 }
 
+pub(crate) struct RunRequest<'a> {
+    pub application: &'a Path,
+    pub settings: &'a Settings,
+    pub input: &'a Path,
+    pub workspace: &'a Path,
+    pub deadline: Instant,
+    pub cancel: &'a Cancellation,
+    pub progress: &'a video_job_progress::Lease,
+    pub reduced_threads: &'a AtomicBool,
+}
+
 /// The caller retains the workspace and cancellation lease until all returned
 /// frames are consumed; the scoped runner reaps its child before returning.
-pub(crate) fn run(
-    application: &Path,
-    settings: &Settings,
-    input: &Path,
-    workspace: &Path,
-    deadline: Instant,
-    cancel: &Cancellation,
-    progress: &video_job_progress::Lease,
-    reduced_threads: &AtomicBool,
-) -> Result<Output, Error> {
+pub(crate) fn run(request: RunRequest<'_>) -> Result<Output, Error> {
+    let RunRequest {
+        application,
+        settings,
+        input,
+        workspace,
+        deadline,
+        cancel,
+        progress,
+        reduced_threads,
+    } = request;
     let dain = settings.engine == "dain-ncnn-vulkan";
     if !matches!(
         settings.engine.as_str(),

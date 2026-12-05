@@ -116,11 +116,13 @@ pub(crate) fn run_confirming_tree(
 ) -> (ProcessResult, bool) {
     let mut confirmed = false;
     let result = run_inner(
-        program,
-        args,
-        cwd,
-        deadline,
-        cancellation,
+        Invocation {
+            program,
+            args,
+            cwd,
+            deadline,
+            cancellation,
+        },
         &[],
         Some((&mut confirmed, gate)),
         true,
@@ -138,11 +140,13 @@ pub(crate) fn run_generic(
     contain_tree: bool,
 ) -> ProcessResult {
     run_inner(
-        program,
-        args,
-        cwd,
-        deadline,
-        cancellation,
+        Invocation {
+            program,
+            args,
+            cwd,
+            deadline,
+            cancellation,
+        },
         &[],
         None,
         false,
@@ -162,11 +166,13 @@ pub(crate) fn run_with_environment(
     environment: &[(String, String)],
 ) -> ProcessResult {
     run_inner(
-        program,
-        args,
-        cwd,
-        deadline,
-        cancellation,
+        Invocation {
+            program,
+            args,
+            cwd,
+            deadline,
+            cancellation,
+        },
         environment,
         None,
         true,
@@ -174,17 +180,28 @@ pub(crate) fn run_with_environment(
     )
 }
 
-fn run_inner(
-    program: &Path,
-    args: &[String],
-    cwd: &Path,
+struct Invocation<'a> {
+    program: &'a Path,
+    args: &'a [String],
+    cwd: &'a Path,
     deadline: Instant,
-    cancellation: &Cancellation,
+    cancellation: &'a Cancellation,
+}
+
+fn run_inner(
+    invocation: Invocation<'_>,
     environment: &[(String, String)],
     mut cleanup: Option<(&mut bool, &mut crate::state::finish_gate::Gate)>,
     fail_on_marker: bool,
     contain_tree: bool,
 ) -> ProcessResult {
+    let Invocation {
+        program,
+        args,
+        cwd,
+        deadline,
+        cancellation,
+    } = invocation;
     let check_tree = cleanup.is_some() || contain_tree;
     if cancellation.is_cancelled() {
         if let Some((confirmed, _)) = cleanup.as_mut() {

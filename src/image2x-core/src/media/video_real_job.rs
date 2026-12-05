@@ -71,14 +71,16 @@ pub(crate) fn interpolate(
         match std::fs::create_dir(&reserved) {
             Ok(()) => {
                 return crate::engines::frame_workflow::run(
-                    application,
-                    settings,
-                    input,
-                    &reserved,
-                    deadline,
-                    cancel,
-                    progress,
-                    state,
+                    crate::engines::frame_workflow::RunRequest {
+                        application,
+                        settings,
+                        input,
+                        workspace: &reserved,
+                        deadline,
+                        cancel,
+                        progress,
+                        reduced_threads: state,
+                    },
                 )
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,

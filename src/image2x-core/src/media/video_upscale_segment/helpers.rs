@@ -87,16 +87,16 @@ impl Adapter<'_> {
             .as_ref()
             .ok_or("interpolation settings unavailable")?;
         let workspace = reserve_dir(self.work, "segment-interpolation")?;
-        crate::engines::frame_workflow::run(
-            self.application,
+        crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
+            application: self.application,
             settings,
             input,
-            &workspace,
-            self.deadline,
-            self.cancel,
-            self.progress,
-            self.interpolation_state,
-        )
+            workspace: &workspace,
+            deadline: self.deadline,
+            cancel: self.cancel,
+            progress: self.progress,
+            reduced_threads: self.interpolation_state,
+        })
         .map_err(|error| match error {
             crate::engines::frame_workflow::Error::Engine(message)
             | crate::engines::frame_workflow::Error::Fatal(message) => message,

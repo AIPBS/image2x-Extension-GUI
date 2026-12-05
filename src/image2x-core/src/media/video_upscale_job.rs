@@ -457,16 +457,16 @@ pub(crate) fn run(
         if let Some(settings) = job.interpolation.as_ref().filter(|s| !s.after_scale) {
             fs::create_dir(work.path.join("interpolation-before"))
                 .map_err(|e| format!("reserve interpolation workspace: {e}"))?;
-            match crate::engines::frame_workflow::run(
+            match crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
                 application,
                 settings,
-                &frames,
-                &work.path.join("interpolation-before"),
+                input: &frames,
+                workspace: &work.path.join("interpolation-before"),
                 deadline,
-                &cancel,
-                &progress,
-                &interpolation_state,
-            ) {
+                cancel: &cancel,
+                progress: &progress,
+                reduced_threads: &interpolation_state,
+            }) {
                 Ok(output) => {
                     frames = output.frames;
                     frame_count = output.frame_count as usize;
@@ -550,16 +550,16 @@ pub(crate) fn run(
         if let Some(settings) = job.interpolation.as_ref().filter(|s| s.after_scale) {
             fs::create_dir(work.path.join("interpolation-after"))
                 .map_err(|e| format!("reserve interpolation workspace: {e}"))?;
-            match crate::engines::frame_workflow::run(
+            match crate::engines::frame_workflow::run(crate::engines::frame_workflow::RunRequest {
                 application,
                 settings,
-                &output_frames,
-                &work.path.join("interpolation-after"),
+                input: &output_frames,
+                workspace: &work.path.join("interpolation-after"),
                 deadline,
-                &cancel,
-                &progress,
-                &interpolation_state,
-            ) {
+                cancel: &cancel,
+                progress: &progress,
+                reduced_threads: &interpolation_state,
+            }) {
                 Ok(output) => {
                     output_frames = output.frames;
                     output_digits = output.digits;

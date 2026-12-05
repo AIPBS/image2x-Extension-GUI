@@ -52,6 +52,11 @@ pub enum DriverRequest {
         #[serde(default)]
         stop: bool,
     },
+    /// Resolve a finished queue against a stop that raced the last poll.
+    Settle {
+        #[serde(default)]
+        stop: bool,
+    },
     Watch {
         confirmed: bool,
         running: i64,
@@ -98,6 +103,8 @@ struct Driver {
     pending: Option<usize>,
     lease: Option<(usize, usize)>,
     stopped: bool,
+    // Whether the finished queue completed without a stop.
+    completed: bool,
     events: Vec<Value>,
     preparation: Preparation,
     application: PathBuf,
@@ -255,6 +262,8 @@ fn start(
         "scheduled": scheduled,
         "phases": phases,
         "progress_max": statuses.len(),
+        // Force retry is available until the queue leaves the image phase.
+        "force_retry": true,
         "statuses": queue::waiting_statuses(statuses, reprocess_finished),
     }))
 }
@@ -301,9 +310,8 @@ fn poll(stop: bool) -> Result<Value, String> {
                         .get("completed")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    driver
-                        .events
-                        .push(json!({"kind": "finish", "completed": completed}));
+                    driver.completed = completed;
+                    driver.events.push(json!({"kind": "finish"}));
                     driver.mode = Mode::Finished;
                     break;
                 }
@@ -321,9 +329,12 @@ fn poll(stop: bool) -> Result<Value, String> {
                             break;
                         }
                         driver.phase += 1;
-                        driver
-                            .events
-                            .push(json!({"kind": "phase", "phase": driver.phase}));
+                        // Force retry only applies while the image phase runs.
+                        driver.events.push(json!({
+                            "kind": "phase",
+                            "phase": driver.phase,
+                            "force_retry": driver.phase == 0,
+                        }));
                         continue;
                     }
                     let row = next
@@ -393,7 +404,7 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
             push_preflight(&mut driver.events, PreflightOutcome::Cancelled, phase, row)?;
             driver.pending = None;
             driver.mode = Mode::Stopping;
-            return Ok(json!({"ready": false, "stopped": true}));
+            return Ok(json!({"state": "stopped"}));
         }
         let prepared = driver
             .prepared
@@ -419,7 +430,7 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
                 driver.pending = None;
                 driver.mode = Mode::Advance;
                 push_preflight(&mut driver.events, PreflightOutcome::Skipped, phase, row)?;
-                Ok(json!({"ready": true, "stopped": false, "work": false}))
+                Ok(json!({"state": "idle"}))
             }
             Decision::Fail(notices) => {
                 driver.prepared = None;
@@ -427,19 +438,19 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
                 driver.mode = Mode::Advance;
                 push_notices(&mut driver.events, notices)?;
                 push_preflight(&mut driver.events, PreflightOutcome::Failed, phase, row)?;
-                Ok(json!({"ready": true, "stopped": false, "work": false}))
+                Ok(json!({"state": "idle"}))
             }
             Decision::Fatal(notices) => {
                 driver.prepared = None;
                 driver.pending = None;
                 driver.mode = Mode::Aborting;
                 push_notices(&mut driver.events, notices)?;
-                Ok(json!({"ready": true, "stopped": false, "work": false}))
+                Ok(json!({"state": "idle"}))
             }
             Decision::Work(work) => {
                 if work.exclusive {
                     if !drained()? {
-                        return Ok(json!({"ready": false, "stopped": false}));
+                        return Ok(json!({"state": "wait"}));
                     }
                     slots(SlotRequest::BeginExclusive { phase, row })?;
                     driver.lease = Some((phase, row));
@@ -449,7 +460,7 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     if !acquired {
-                        return Ok(json!({"ready": false, "stopped": false}));
+                        return Ok(json!({"state": "wait"}));
                     }
                 }
                 driver.pending = None;
@@ -457,11 +468,12 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
                 driver.temporary = work.temporary.clone();
                 driver.mode = Mode::Advance;
                 Ok(json!({
-                    "ready": true,
-                    "stopped": false,
-                    "work": true,
+                    "state": "run",
                     "worker": work.worker,
                     "engine": work.engine,
+                    // Only a shared row runs on its own counted thread; the
+                    // exclusive worker holds the queue while it runs.
+                    "parallel": !work.exclusive,
                 }))
             }
         }
@@ -549,6 +561,20 @@ fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<V
     })
 }
 
+fn settle(stop: bool) -> Result<Value, String> {
+    with_driver(|driver| {
+        if driver.mode != Mode::Finished {
+            return Err("file queue has not finished".into());
+        }
+        driver.stopped = driver.stopped || stop;
+        Ok(json!({
+            "finished": driver.completed && !driver.stopped,
+            // A finished queue can be force-retried again.
+            "force_retry": true,
+        }))
+    })
+}
+
 fn reset() -> Result<Value, String> {
     slots(SlotRequest::Reset)?;
     with_driver(|driver| {
@@ -589,6 +615,7 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
             outcome,
             stop,
         } => report(phase, row, outcome, stop),
+        DriverRequest::Settle { stop } => settle(stop),
         DriverRequest::Watch { confirmed, running } => {
             Ok(json!({"stopped": confirmed || running == 0}))
         }
@@ -675,6 +702,10 @@ mod tests {
         .expect("queue result");
     }
 
+    fn settle(stop: bool) -> Value {
+        execute(DriverRequest::Settle { stop }, &work_directory()).expect("queue settle")
+    }
+
     fn dispatch_of(events: &[Value]) -> Option<(usize, usize)> {
         events.iter().find_map(|event| {
             (event.get("kind").and_then(Value::as_str) == Some("dispatch")).then(|| {
@@ -741,8 +772,7 @@ mod tests {
             let (events, _) = poll(false);
             if let Some((phase, row)) = dispatch_of(&events) {
                 let claimed = run(phase, row, false);
-                assert!(claimed["ready"].as_bool().unwrap_or(false));
-                assert!(claimed["work"].as_bool().unwrap_or(false));
+                assert_eq!(claimed["state"], json!("run"));
                 report(phase, row, RowOutcome::Finished, false);
                 order.push((phase, row));
             }
@@ -774,12 +804,15 @@ mod tests {
             ],
         );
         let mut workers = Vec::new();
+        let mut parallel = Vec::new();
         for _ in 0..8 {
             let (events, _) = poll(false);
             if let Some((phase, row)) = dispatch_of(&events) {
                 let claimed = run(phase, row, false);
-                assert!(claimed["work"].as_bool().unwrap_or(false));
+                assert_eq!(claimed["state"], json!("run"));
                 workers.push(claimed["worker"].as_str().unwrap_or_default().to_owned());
+                // Only the shared image row holds a counted thread slot.
+                parallel.push(claimed["parallel"].as_bool().unwrap_or(false));
                 report(phase, row, RowOutcome::Finished, false);
             }
         }
@@ -791,6 +824,7 @@ mod tests {
                 "video-waifu-srmd-whole"
             ]
         );
+        assert_eq!(parallel, vec![true, false, false]);
     }
 
     #[test]
@@ -812,8 +846,7 @@ mod tests {
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
         let claimed = run(0, 0, false);
-        assert!(claimed["ready"].as_bool().unwrap_or(false));
-        assert_eq!(claimed["work"], json!(false));
+        assert_eq!(claimed["state"], json!("idle"));
         let (events, _) = poll(false);
         assert_eq!(kinds(&events), vec!["notice", "status", "dispatch"]);
         assert_eq!(events[0]["code"], json!("apng_inspect"));
@@ -839,7 +872,7 @@ mod tests {
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((1, 0)));
         let claimed = run(1, 0, false);
-        assert_eq!(claimed["work"], json!(false));
+        assert_eq!(claimed["state"], json!("idle"));
         let (events, _) = poll(false);
         assert_eq!(events[0]["kind"], json!("notice"));
         assert_eq!(events[0]["code"], json!("apng_unavailable"));
@@ -877,7 +910,7 @@ mod tests {
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
         // The scheduler reports skipped rows as progress-only rows.
-        assert_eq!(run(0, 0, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
         report(0, 0, RowOutcome::Finished, false);
         let (events, _) = poll(false);
         // Rows 1 and 2 are finished/deleted: progress only, then row 3.
@@ -907,7 +940,7 @@ mod tests {
         );
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
-        assert_eq!(run(0, 0, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
         report(0, 0, RowOutcome::Finished, false);
         let (events, _) = poll(true);
         // The pending row is cancelled, then the queue stops before rows 2 and 3.
@@ -941,20 +974,20 @@ mod tests {
         );
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
-        assert_eq!(run(0, 0, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 1)));
         // The only slot is held by row 0.
-        assert_eq!(run(0, 1, false)["ready"], json!(false));
+        assert_eq!(run(0, 1, false)["state"], json!("wait"));
         report(0, 0, RowOutcome::Finished, false);
-        assert_eq!(run(0, 1, false)["ready"], json!(true));
+        assert_eq!(run(0, 1, false)["state"], json!("run"));
         report(0, 1, RowOutcome::Finished, false);
         let (events, _) = poll(false);
         assert_eq!(
             events.last().and_then(|event| event.get("kind")),
             Some(&json!("finish"))
         );
-        assert_eq!(events.last().unwrap()["completed"], json!(true));
+        assert_eq!(settle(false)["finished"], json!(true));
         assert_eq!(
             slots::execute(slots::SlotRequest::Drain).expect("drain")["drained"],
             json!(true)
@@ -989,10 +1022,10 @@ mod tests {
         );
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 0)));
-        assert_eq!(run(0, 0, false)["ready"], json!(true));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
         let (events, _) = poll(false);
         assert_eq!(dispatch_of(&events), Some((0, 1)));
-        assert_eq!(run(0, 1, true), json!({"ready": false, "stopped": true}));
+        assert_eq!(run(0, 1, true), json!({"state": "stopped"}));
         // The cancelled row is reported at once; the stop waits for the worker.
         let (events, wait) = poll(true);
         assert_eq!(kinds(&events), vec!["status"]);
@@ -1004,5 +1037,61 @@ mod tests {
         assert_eq!(kinds(&events), vec!["stop"]);
         // Row 2 is never dispatched.
         assert_eq!(dispatch_of(&events), None);
+    }
+
+    #[test]
+    fn a_stop_that_races_the_finish_ends_the_queue_stopped() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let directory = work_directory();
+        start(
+            1,
+            &["Waiting"],
+            [1, 0, 0],
+            vec![vec![source(&directory, "one.png")], Vec::new(), Vec::new()],
+        );
+        let (events, _) = poll(false);
+        assert_eq!(dispatch_of(&events), Some((0, 0)));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
+        report(0, 0, RowOutcome::Finished, false);
+        let (events, _) = poll(false);
+        assert_eq!(
+            events.last().and_then(|event| event.get("kind")),
+            Some(&json!("finish"))
+        );
+        // The user stopped after the last poll had already been sent.
+        let settled = settle(true);
+        assert_eq!(settled["finished"], json!(false));
+        assert_eq!(settled["force_retry"], json!(true));
+        reset();
+    }
+
+    #[test]
+    fn force_retry_ends_with_the_image_phase() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        reset();
+        let directory = work_directory();
+        start(
+            1,
+            &["Waiting", "Waiting"],
+            [1, 1, 0],
+            vec![
+                vec![source(&directory, "one.png")],
+                vec![source(&directory, "two.gif")],
+                Vec::new(),
+            ],
+        );
+        let (events, _) = poll(false);
+        assert_eq!(dispatch_of(&events), Some((0, 0)));
+        assert_eq!(run(0, 0, false)["state"], json!("run"));
+        report(0, 0, RowOutcome::Finished, false);
+        let (events, _) = poll(false);
+        let phase = events
+            .iter()
+            .find(|event| event["kind"] == json!("phase"))
+            .expect("phase event");
+        assert_eq!(phase["phase"], json!(1));
+        assert_eq!(phase["force_retry"], json!(false));
+        reset();
     }
 }

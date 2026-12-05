@@ -21,6 +21,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QUuid>
+#include <QHash>
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
 #include <functional>
@@ -302,7 +303,6 @@ void MainWindow::on_pushButton_Start_clicked()
     //============== 数值初始化 ==================
     waifu2x_STOP = false;
     backendClient->setImageJobsStopped(false);
-    waifu2x_STOP_confirm = false;
     ThreadNumRunning = 0;
     Progressbar_MaxVal = 0;
 
@@ -312,7 +312,7 @@ void MainWindow::on_pushButton_Start_clicked()
 
     isForceRetryClicked=false;
     ForceRetryCount=1;
-    isForceRetryEnabled=true;
+    isForceRetryEnabled = plan.value(QStringLiteral("force_retry")).toBool();
     isSuccessiveFailuresDetected_VFI=false;
     //============== 界面初始化 ======================
     ui->checkBox_EnableVFI_Home->setEnabled(0);
@@ -380,36 +380,25 @@ int MainWindow::Waifu2xMainThread()
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
     QList<QFuture<void>> imageFutures;
     const auto driverFailure = std::make_shared<std::atomic_bool>(false);
-    // Single-row workers keep their signatures; the queue names the one to run.
-    struct ImageWorkerEntry
-    {
-        const char *worker;
-        int (MainWindow::*run)(int, bool);
-    };
-    struct ExclusiveWorkerEntry
-    {
-        const char *worker;
-        std::function<void(int, int)> run;
-    };
-    static const ImageWorkerEntry imageWorkerTable[] = {
-        {"waifu2x-ncnn-vulkan-image", &MainWindow::Waifu2x_NCNN_Vulkan_Image},
-        {"waifu2x-converter-image", &MainWindow::Waifu2x_Converter_Image},
-        {"srmd-ncnn-vulkan-image", &MainWindow::SRMD_NCNN_Vulkan_Image},
-        {"anime4k-image", &MainWindow::Anime4k_Image},
-        {"waifu2x-caffe-image", &MainWindow::Waifu2x_Caffe_Image},
-        {"realsr-ncnn-vulkan-image", &MainWindow::Realsr_NCNN_Vulkan_Image},
-        {"srmd-cuda-image", &MainWindow::SRMD_CUDA_Image},
-        {"realesrgan-ncnn-vulkan-image", &MainWindow::RealESRGAN_NCNN_Vulkan_Image},
-        {"realcugan-ncnn-vulkan-image", &MainWindow::RealCUGAN_NCNN_Vulkan_Image},
-    };
-    const ExclusiveWorkerEntry exclusiveWorkerTable[] = {
-        {"apng-image", [this](int row, int) { APNG_Main(row, true); }},
-        {"apng-animation", [this](int row, int) { APNG_Main(row, false); }},
-        {"realcugan-ncnn-vulkan-gif", [this](int row, int) { RealCUGAN_NCNN_Vulkan_GIF(row); }},
-        {"video-interpolation", [this](int row, int) { Video_Interpolation(row); }},
-        {"video-waifu-srmd-segmented", [this](int row, int engine) { Video_WaifuSrmd_Segmented(row, engine); }},
-        {"video-waifu-srmd-whole", [this](int row, int engine) { Video_WaifuSrmd_Whole(row, engine); }},
-        {"video-real-ncnn", [this](int row, int) { Video_RealNCNN(row); }},
+    // Single-row workers the queue can name. The queue decides which one a row
+    // runs and whether it holds a counted thread slot.
+    const QHash<QString, std::function<void(int, int)>> workerHandlers{
+        {QStringLiteral("waifu2x-ncnn-vulkan-image"), [this](int row, int) { Waifu2x_NCNN_Vulkan_Image(row, false); }},
+        {QStringLiteral("waifu2x-converter-image"), [this](int row, int) { Waifu2x_Converter_Image(row, false); }},
+        {QStringLiteral("srmd-ncnn-vulkan-image"), [this](int row, int) { SRMD_NCNN_Vulkan_Image(row, false); }},
+        {QStringLiteral("anime4k-image"), [this](int row, int) { Anime4k_Image(row, false); }},
+        {QStringLiteral("waifu2x-caffe-image"), [this](int row, int) { Waifu2x_Caffe_Image(row, false); }},
+        {QStringLiteral("realsr-ncnn-vulkan-image"), [this](int row, int) { Realsr_NCNN_Vulkan_Image(row, false); }},
+        {QStringLiteral("srmd-cuda-image"), [this](int row, int) { SRMD_CUDA_Image(row, false); }},
+        {QStringLiteral("realesrgan-ncnn-vulkan-image"), [this](int row, int) { RealESRGAN_NCNN_Vulkan_Image(row, false); }},
+        {QStringLiteral("realcugan-ncnn-vulkan-image"), [this](int row, int) { RealCUGAN_NCNN_Vulkan_Image(row, false); }},
+        {QStringLiteral("apng-image"), [this](int row, int) { APNG_Main(row, true); }},
+        {QStringLiteral("apng-animation"), [this](int row, int) { APNG_Main(row, false); }},
+        {QStringLiteral("realcugan-ncnn-vulkan-gif"), [this](int row, int) { RealCUGAN_NCNN_Vulkan_GIF(row); }},
+        {QStringLiteral("video-interpolation"), [this](int row, int) { Video_Interpolation(row); }},
+        {QStringLiteral("video-waifu-srmd-segmented"), [this](int row, int engine) { Video_WaifuSrmd_Segmented(row, engine); }},
+        {QStringLiteral("video-waifu-srmd-whole"), [this](int row, int engine) { Video_WaifuSrmd_Whole(row, engine); }},
+        {QStringLiteral("video-real-ncnn"), [this](int row, int) { Video_RealNCNN(row); }},
     };
     auto reportRow = [this, driverFailure](int phase, int row, const QString &outcome) {
         const QJsonObject response = queueDriverRequest(backendClient, {
@@ -478,7 +467,7 @@ int MainWindow::Waifu2xMainThread()
         return false;
     };
     auto claimRow = [&](int phase, int row, QJsonObject *claimed) {
-        // 1 = run this worker, 0 = nothing to run, -1 = driver failure
+        // 1 = run this worker, 0 = move on to the next event
         while (true)
         {
             const QJsonObject response = queueDriverRequest(backendClient, {
@@ -492,43 +481,42 @@ int MainWindow::Waifu2xMainThread()
             {
                 emit Send_TextBrowser_NewMessage(tr("File queue failed: ")
                     + data.value(QStringLiteral("message")).toString());
-                return -1;
+                // The loop head then aborts the queue.
+                driverFailure->store(true);
+                return 0;
             }
-            if (data.value(QStringLiteral("ready")).toBool())
+            // The queue decides whether the row is runnable, already handled by
+            // its own preparation, or still waiting for a free worker slot.
+            const QString state = data.value(QStringLiteral("state")).toString();
+            if (state == QStringLiteral("run"))
             {
-                if (!data.value(QStringLiteral("work")).toBool()) return 0;
                 *claimed = data;
                 return 1;
             }
-            if (data.value(QStringLiteral("stopped")).toBool()) return 0;
+            if (state != QStringLiteral("wait")) return 0;
             Delay_msec_sleep(250);
         }
     };
     auto dispatchRow = [&](int phase, int row, const QJsonObject &claimed) {
-        const QString worker = claimed.value(QStringLiteral("worker")).toString();
-        for (const ImageWorkerEntry &entry : imageWorkerTable)
+        const auto handler =
+            workerHandlers.value(claimed.value(QStringLiteral("worker")).toString());
+        if (!handler) return false;
+        if (claimed.value(QStringLiteral("parallel")).toBool())
         {
-            if (worker != QLatin1String(entry.worker)) continue;
-            // The engine finishes this job and releases its slot.
+            // The engine finishes this job and releases its counted slot.
             mutex_ThreadNumRunning.lock();
             ++ThreadNumRunning;
             mutex_ThreadNumRunning.unlock();
-            const auto step = entry.run;
-            imageFutures.append(QtConcurrent::run([this, step, row, reportRow] {
-                (this->*step)(row, false);
-                reportRow(0, row, QStringLiteral("finished"));
+            imageFutures.append(QtConcurrent::run([this, handler, phase, row, reportRow] {
+                handler(row, 0);
+                reportRow(phase, row, QStringLiteral("finished"));
             }));
             return true;
         }
-        const int engine = claimed.value(QStringLiteral("engine")).toInt(-1);
-        for (const ExclusiveWorkerEntry &entry : exclusiveWorkerTable)
-        {
-            if (worker != QLatin1String(entry.worker)) continue;
-            entry.run(row, engine);
-            reportRow(phase, row, QStringLiteral("finished"));
-            return true;
-        }
-        return false;
+        // The exclusive worker holds the queue until it returns.
+        handler(row, claimed.value(QStringLiteral("engine")).toInt(-1));
+        reportRow(phase, row, QStringLiteral("finished"));
+        return true;
     };
     while (true)
     {
@@ -564,7 +552,8 @@ int MainWindow::Waifu2xMainThread()
             }
             else if (kind == QStringLiteral("phase"))
             {
-                if (event.value(QStringLiteral("phase")).toInt() >= 1) isForceRetryEnabled = false;
+                // The queue owns the force-retry window.
+                isForceRetryEnabled = event.value(QStringLiteral("force_retry")).toBool();
             }
             else if (kind == QStringLiteral("notice"))
             {
@@ -580,13 +569,7 @@ int MainWindow::Waifu2xMainThread()
                 const int phase = event.value(QStringLiteral("phase")).toInt();
                 const int row = event.value(QStringLiteral("row")).toInt();
                 QJsonObject claimed;
-                const int claim = claimRow(phase, row, &claimed);
-                if (claim < 0)
-                {
-                    driverFailure->store(true);
-                    continue;
-                }
-                if (claim == 0) continue;
+                if (claimRow(phase, row, &claimed) == 0) continue;
                 if (!dispatchRow(phase, row, claimed))
                 {
                     emit Send_TextBrowser_NewMessage(tr("File queue returned an invalid response."));
@@ -596,7 +579,6 @@ int MainWindow::Waifu2xMainThread()
             }
             else if (kind == QStringLiteral("stop"))
             {
-                waifu2x_STOP_confirm = true;
                 return 0;
             }
             else if (kind == QStringLiteral("abort"))
@@ -606,15 +588,23 @@ int MainWindow::Waifu2xMainThread()
             }
             else if (kind == QStringLiteral("finish"))
             {
-                isForceRetryEnabled = true;
-                // A stop that arrived after the last poll still ends the queue as stopped.
-                if (event.value(QStringLiteral("completed")).toBool() && !waifu2x_STOP.load())
+                // The queue settles the finish against a stop that raced the poll.
+                const QJsonObject settled = queueDriverRequest(backendClient, {
+                    {QStringLiteral("action"), QStringLiteral("settle")},
+                    {QStringLiteral("stop"), waifu2x_STOP.load()}
+                });
+                const QJsonObject settledData = settled.value(QStringLiteral("data")).toObject();
+                if (!settled.value(QStringLiteral("ok")).toBool())
+                {
+                    emit Send_TextBrowser_NewMessage(tr("File queue failed: ")
+                        + settledData.value(QStringLiteral("message")).toString());
+                    abortQueue();
+                    return 0;
+                }
+                isForceRetryEnabled = settledData.value(QStringLiteral("force_retry")).toBool();
+                if (settledData.value(QStringLiteral("finished")).toBool())
                 {
                     QMetaObject::invokeMethod(this, [this] { Waifu2x_Finished(); }, Qt::QueuedConnection);
-                }
-                else
-                {
-                    waifu2x_STOP_confirm = true;
                 }
                 return 0;
             }

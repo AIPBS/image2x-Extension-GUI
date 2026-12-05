@@ -1269,11 +1269,9 @@ int MainWindow::Waifu2x_DumpProcessorList_converter()
         const QJsonArray ids = data.value("ids").toArray();
         for (const QJsonValue &value : ids)
             if (value.isDouble()) Available_ProcessorList_converter.append(QString::number(value.toInt()));
-        Core_num = ids.size();
         emit Send_TextBrowser_NewMessage(tr("\nWaifu2x-converter processor list:\n") + data.value("listing").toString().trimmed());
         emit Send_TextBrowser_NewMessage(tr("Detection is complete!"));
     } else {
-        Core_num = 0;
         emit Send_TextBrowser_NewMessage(tr("Unable to detect Converter processors: ") + data.value("message").toString());
     }
     emit Send_Waifu2x_DumpProcessorList_converter_finished();
@@ -1316,17 +1314,6 @@ int MainWindow::Waifu2x_DumpProcessorList_converter_finished()
     return 0;
 }
 
-void MainWindow::on_comboBox_TargetProcessor_converter_currentIndexChanged(int)
-{
-    if(ui->comboBox_TargetProcessor_converter->currentText()!="auto")
-    {
-        Processor_converter_STR = " -p "+ui->comboBox_TargetProcessor_converter->currentText()+" ";
-    }
-    else
-    {
-        Processor_converter_STR="";
-    }
-}
 /*
 预读取引擎设定
 */

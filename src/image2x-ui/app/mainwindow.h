@@ -273,9 +273,7 @@ public:
     QStringList Available_GPUID;//可用GPU ID列表
 
     int Waifu2x_DumpProcessorList_converter();
-    int Core_num = 0;
     QStringList Available_ProcessorList_converter;
-    QString Processor_converter_STR="";
 
     int SRMD_DetectGPU();//检测可用gpu(for srmd)
     QStringList Available_GPUID_srmd;//可用GPU ID列表
@@ -553,7 +551,6 @@ public:
     std::atomic_bool QProcess_stop{false};//所有QProcess停止标记
     int Auto_Save_Settings_Watchdog(bool isWaitForSave);//自动保存设置的看门狗
     QFuture<int> AutoUpdate;//监视自动检查更新线程
-    QFuture<int> DownloadOnlineQRCode;//监视在线下载二维码线程
     QFuture<int> Waifu2xMain;//监视waifu2x主线程
     bool isAlreadyClosed=false;
     //================== 处理当前文件的进度 =========================
@@ -618,13 +615,10 @@ public:
     void PreLoad_Engines_Settings();
     //===
     QString Waifu2x_NCNN_Vulkan_PreLoad_Settings();
-    QString Waifu2x_NCNN_Vulkan_PreLoad_Settings_Str = "";
     //===
     QString SrmdNcnnVulkan_PreLoad_Settings();
-    QString SrmdNcnnVulkan_PreLoad_Settings_Str = "";
     //===
     QString Realsr_NCNN_Vulkan_PreLoad_Settings();
-    QString Realsr_NCNN_Vulkan_PreLoad_Settings_Str = "";
     //===
     QString Waifu2xCaffe_PreLoad_Settings();
     QString Waifu2xCaffe_PreLoad_Settings_Str = "";
@@ -633,10 +627,6 @@ public:
     QString Waifu2xConverter_PreLoad_Settings_Str = "";
     //===
     QString Anime4k_PreLoad_Settings();
-    QString Anime4k_PreLoad_Settings_Str = "";
-    QString HDNDenoiseLevel_image = "";
-    QString HDNDenoiseLevel_gif = "";
-    QString HDNDenoiseLevel_video = "";
     //================== 处理APNG =================
     void APNG_Main(int rowNum,bool isFromImageList);
     std::optional<bool> APNG_isAnimatedPNG(int rowNum);
@@ -823,8 +813,6 @@ private slots:
     void on_checkBox_AlwaysHideTextBrowser_stateChanged(int arg1);
 
     void on_pushButton_DumpProcessorList_converter_clicked();
-
-    void on_comboBox_TargetProcessor_converter_currentIndexChanged(int index);
 
     void on_Ext_image_textChanged(const QString &arg1);
 

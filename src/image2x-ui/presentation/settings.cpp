@@ -560,7 +560,6 @@ int MainWindow::Settings_Read_Apply()
     Available_ProcessorList_converter = Settings_Read_value("settings/Available_ProcessorList_converter").toStringList();
     Waifu2x_DumpProcessorList_converter_finished();
     ui->comboBox_TargetProcessor_converter->setCurrentIndex(Settings_Read_value("settings/comboBox_TargetProcessor_converter").toInt());
-    on_comboBox_TargetProcessor_converter_currentIndexChanged(0);
     //读取多显卡设定
     GPUIDs_List_MultiGPU_Waifu2xConverter = Settings_Read_value("settings/GPUIDs_List_MultiGPU_Waifu2xConverter").value<QList<QMap<QString, QString>> >();
     if (!applyGpuOption(backendClient, GPUIDs_List_MultiGPU_Waifu2xConverter,

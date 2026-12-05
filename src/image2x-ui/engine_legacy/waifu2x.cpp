@@ -876,13 +876,6 @@ int MainWindow::MinusTileSize_NCNNVulkan_Converter(int OrginalTileSize)
 void MainWindow::PreLoad_Engines_Settings()
 {
     //======================
-    //Waifu2x-NCNN-Vulkan
-    //======================
-    if(ui->comboBox_Engine_Image->currentIndex()==0)
-    {
-        Waifu2x_NCNN_Vulkan_PreLoad_Settings_Str = Waifu2x_NCNN_Vulkan_PreLoad_Settings();
-    }
-    //======================
     //Waifu2x-Converter
     //======================
     if(ui->comboBox_Engine_Image->currentIndex()==1||ui->comboBox_Engine_GIF->currentIndex()==1||ui->comboBox_Engine_Video->currentIndex()==1)
@@ -890,73 +883,11 @@ void MainWindow::PreLoad_Engines_Settings()
         Waifu2xConverter_PreLoad_Settings_Str = Waifu2xConverter_PreLoad_Settings();
     }
     //======================
-    //SRMD-NCNN-Vulkan
-    //======================
-    if(ui->comboBox_Engine_Image->currentIndex()==2)
-    {
-        SrmdNcnnVulkan_PreLoad_Settings_Str = SrmdNcnnVulkan_PreLoad_Settings();
-    }
-    //======================
-    //Anime4k
-    //======================
-    if(ui->comboBox_Engine_Image->currentIndex()==3||ui->comboBox_Engine_GIF->currentIndex()==3||ui->comboBox_Engine_Video->currentIndex()==2)
-    {
-        Anime4k_PreLoad_Settings_Str = Anime4k_PreLoad_Settings();
-        //预加载HDN等级
-        if(ui->checkBox_ACNet_Anime4K->isChecked()&&ui->checkBox_HDNMode_Anime4k->isChecked())
-        {
-            int HDNDenoiseLevel_value = 0;
-            if(ui->comboBox_Engine_Image->currentIndex()==3)//图片
-            {
-                HDNDenoiseLevel_value = ui->spinBox_DenoiseLevel_image->value();
-                if(HDNDenoiseLevel_value>=1&&HDNDenoiseLevel_value<=3)
-                {
-                    HDNDenoiseLevel_image = " -L "+QString::number(HDNDenoiseLevel_value,10)+" ";
-                }
-                else
-                {
-                    HDNDenoiseLevel_image = "";
-                }
-            }
-            if(ui->comboBox_Engine_GIF->currentIndex()==3)//GIF
-            {
-                HDNDenoiseLevel_value = ui->spinBox_DenoiseLevel_gif->value();
-                if(HDNDenoiseLevel_value>=1&&HDNDenoiseLevel_value<=3)
-                {
-                    HDNDenoiseLevel_gif = " -L "+QString::number(HDNDenoiseLevel_value,10)+" ";
-                }
-                else
-                {
-                    HDNDenoiseLevel_gif = "";
-                }
-            }
-            if(ui->comboBox_Engine_Video->currentIndex()==2)//视频
-            {
-                HDNDenoiseLevel_value = ui->spinBox_DenoiseLevel_video->value();
-                if(HDNDenoiseLevel_value>=1&&HDNDenoiseLevel_value<=3)
-                {
-                    HDNDenoiseLevel_video = " -L "+QString::number(HDNDenoiseLevel_value,10)+" ";
-                }
-                else
-                {
-                    HDNDenoiseLevel_video = "";
-                }
-            }
-        }
-    }
-    //======================
     //Waifu2x-Caffe
     //======================
     if(isWaifu2xCaffeEnabled())
     {
         Waifu2xCaffe_PreLoad_Settings_Str = Waifu2xCaffe_PreLoad_Settings();
-    }
-    //======================
-    //Realsr-NCNN-Vulkan
-    //======================
-    if(ui->comboBox_Engine_Image->currentIndex()==5)
-    {
-        Realsr_NCNN_Vulkan_PreLoad_Settings_Str = Realsr_NCNN_Vulkan_PreLoad_Settings();
     }
 }
 /*

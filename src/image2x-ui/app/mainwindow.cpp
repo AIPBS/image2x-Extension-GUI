@@ -457,7 +457,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
         emit TextBrowser_NewMessage(tr("Trying to stop, please wait..."));
     }
     AutoUpdate.cancel();
-    DownloadOnlineQRCode.cancel();
     //=====
     QtConcurrent::run(this, &MainWindow::Auto_Save_Settings_Watchdog, autoSaveSettings);
 }

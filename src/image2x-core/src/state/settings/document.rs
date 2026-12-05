@@ -8,7 +8,7 @@
 //! The settings document: key set, UI bindings, design defaults and value
 //! validation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
@@ -39,6 +39,28 @@ impl Kind {
     }
 }
 
+/// The step the UI runs around a key's value. The schema names it so the
+/// applying order stays with the keys rather than with the applier.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Phase {
+    None,
+    Before,
+    Instead,
+    After,
+}
+
+impl Phase {
+    /// The name the UI uses to pick the step it runs for a key.
+    fn name(self) -> &'static str {
+        match self {
+            Phase::None => "none",
+            Phase::Before => "before",
+            Phase::Instead => "instead",
+            Phase::After => "after",
+        }
+    }
+}
+
 /// Where the UI applies a key: a widget it looks up by object name, a member
 /// the main window owns, or a member mirrored into the widget that shows it.
 #[derive(Clone, Copy)]
@@ -46,6 +68,13 @@ pub enum Target {
     Widget(&'static str),
     WidgetAndMember(&'static str, &'static str),
     Member(&'static str),
+}
+
+fn widget_name(target: Target) -> Option<&'static str> {
+    match target {
+        Target::Widget(name) | Target::WidgetAndMember(name, _) => Some(name),
+        Target::Member(_) => None,
+    }
 }
 
 /// One owned key: name, value kind, design default as the INI stores it, and
@@ -61,6 +90,11 @@ pub struct Setting {
     pub deferred: bool,
     /// Written from the UI but never applied back: the running version string.
     pub output_only: bool,
+    /// The UI step this key runs before, instead of, or after its value.
+    pub phase: Phase,
+    /// The value indexes the widget's own option list, so a stored index that
+    /// list cannot hold keeps the design default.
+    pub bounded: bool,
 }
 
 const fn widget(
@@ -76,6 +110,8 @@ const fn widget(
         target: Target::Widget(name),
         deferred: false,
         output_only: false,
+        phase: Phase::None,
+        bounded: false,
     }
 }
 
@@ -93,6 +129,8 @@ const fn mirrored_widget(
         target: Target::WidgetAndMember(name, member),
         deferred: false,
         output_only: false,
+        phase: Phase::None,
+        bounded: false,
     }
 }
 
@@ -109,6 +147,8 @@ const fn member(
         target: Target::Member(name),
         deferred: false,
         output_only: false,
+        phase: Phase::None,
+        bounded: false,
     }
 }
 
@@ -121,6 +161,17 @@ const fn deferred_widget(
     Setting {
         deferred: true,
         ..widget(key, kind, default, name)
+    }
+}
+
+const fn hooked(setting: Setting, phase: Phase) -> Setting {
+    Setting { phase, ..setting }
+}
+
+const fn option_bounded(setting: Setting) -> Setting {
+    Setting {
+        bounded: true,
+        ..setting
     }
 }
 
@@ -143,7 +194,7 @@ pub const SETTINGS: &[Setting] = &[
     output_member("settings/VERSION", Kind::Text, "", "VERSION"),
     widget("settings/GlobalFontSize", Kind::Int, "15", "spinBox_GlobalFontSize"),
     widget("settings/CustFont", Kind::Variant, "", "fontComboBox_CustFont"),
-    widget("settings/CustFont_isEnabled", Kind::Bool, "false", "checkBox_isCustFontEnable"),
+    hooked(widget("settings/CustFont_isEnabled", Kind::Bool, "false", "checkBox_isCustFontEnable"), Phase::After),
     widget("settings/ImageScaleRatio", Kind::Double, "2", "doubleSpinBox_ScaleRatio_image"),
     widget("settings/GIFScaleRatio", Kind::Double, "2", "doubleSpinBox_ScaleRatio_gif"),
     widget("settings/VideoScaleRatio", Kind::Double, "2", "doubleSpinBox_ScaleRatio_video"),
@@ -183,21 +234,21 @@ pub const SETTINGS: &[Setting] = &[
     widget("settings/SplitSize_Waifu2xCaffe", Kind::Int, "128", "spinBox_SplitSize_Waifu2xCaffe"),
     widget("settings/checkBox_EnableMultiGPU_Waifu2xCaffe", Kind::Bool, "false", "checkBox_EnableMultiGPU_Waifu2xCaffe"),
     widget("settings/lineEdit_MultiGPUInfo_Waifu2xCaffe", Kind::Text, "0,1,128:", "lineEdit_MultiGPUInfo_Waifu2xCaffe"),
-    member("settings/Available_GPUID_Waifu2xNCNNVulkan", Kind::List, "", "Available_GPUID"),
+    hooked(member("settings/Available_GPUID_Waifu2xNCNNVulkan", Kind::List, "", "Available_GPUID"), Phase::After),
     widget("settings/CurrentGPUID_Waifu2xNCNNVulkan", Kind::Int, "0", "comboBox_GPUID"),
-    member("settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan"),
+    hooked(member("settings/GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan"), Phase::After),
     widget("settings/checkBox_MultiGPU_Waifu2xNCNNVulkan", Kind::Bool, "false", "checkBox_MultiGPU_Waifu2xNCNNVulkan"),
-    member("settings/Available_GPUID_Realsr_ncnn_vulkan", Kind::List, "", "Available_GPUID_Realsr_ncnn_vulkan"),
+    hooked(member("settings/Available_GPUID_Realsr_ncnn_vulkan", Kind::List, "", "Available_GPUID_Realsr_ncnn_vulkan"), Phase::After),
     widget("settings/comboBox_GPUID_RealsrNCNNVulkan", Kind::Int, "0", "comboBox_GPUID_RealsrNCNNVulkan"),
-    member("settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_RealsrNcnnVulkan"),
+    hooked(member("settings/GPUIDs_List_MultiGPU_RealsrNcnnVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_RealsrNcnnVulkan"), Phase::After),
     widget("settings/checkBox_MultiGPU_RealsrNcnnVulkan", Kind::Bool, "false", "checkBox_MultiGPU_RealsrNcnnVulkan"),
-    member("settings/Available_ProcessorList_converter", Kind::List, "", "Available_ProcessorList_converter"),
+    hooked(member("settings/Available_ProcessorList_converter", Kind::List, "", "Available_ProcessorList_converter"), Phase::After),
     widget("settings/comboBox_TargetProcessor_converter", Kind::Int, "0", "comboBox_TargetProcessor_converter"),
-    member("settings/GPUIDs_List_MultiGPU_Waifu2xConverter", Kind::Variant, "", "GPUIDs_List_MultiGPU_Waifu2xConverter"),
+    hooked(member("settings/GPUIDs_List_MultiGPU_Waifu2xConverter", Kind::Variant, "", "GPUIDs_List_MultiGPU_Waifu2xConverter"), Phase::After),
     widget("settings/checkBox_MultiGPU_Waifu2xConverter", Kind::Bool, "false", "checkBox_MultiGPU_Waifu2xConverter"),
-    member("settings/Available_GPUID_srmd", Kind::List, "", "Available_GPUID_srmd"),
+    hooked(member("settings/Available_GPUID_srmd", Kind::List, "", "Available_GPUID_srmd"), Phase::After),
     widget("settings/comboBox_GPUID_srmd", Kind::Int, "0", "comboBox_GPUID_srmd"),
-    member("settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_SrmdNcnnVulkan"),
+    hooked(member("settings/GPUIDs_List_MultiGPU_SrmdNcnnVulkan", Kind::Variant, "", "GPUIDs_List_MultiGPU_SrmdNcnnVulkan"), Phase::After),
     widget("settings/checkBox_MultiGPU_SrmdNCNNVulkan", Kind::Bool, "false", "checkBox_MultiGPU_SrmdNCNNVulkan"),
     widget("settings/ImageEXT", Kind::Text, "png:jpg:jpeg:tif:tiff:bmp", "Ext_image"),
     widget("settings/VideoEXT", Kind::Text, "mp4:3gp:avi:flv:mkv:mov:mpg:ogg:vob:webm:wmv", "Ext_video"),
@@ -209,7 +260,7 @@ pub const SETTINGS: &[Setting] = &[
     widget("settings/comboBox_ImageSaveFormat", Kind::Int, "0", "comboBox_ImageSaveFormat"),
     widget("settings/checkBox_KeepParentFolder", Kind::Bool, "false", "checkBox_KeepParentFolder"),
     widget("settings/checkBox_BanGitee", Kind::Bool, "false", "checkBox_BanGitee"),
-    widget("settings/comboBox_UpdateChannel", Kind::Int, "0", "comboBox_UpdateChannel"),
+    hooked(widget("settings/comboBox_UpdateChannel", Kind::Int, "0", "comboBox_UpdateChannel"), Phase::Instead),
     widget("settings/checkBox_MinimizeToTaskbar", Kind::Bool, "false", "checkBox_MinimizeToTaskbar"),
     widget("settings/checkBox_custres_isAll", Kind::Bool, "false", "checkBox_custres_isAll"),
     widget("settings/DelOriginal", Kind::Bool, "false", "checkBox_DelOriginal"),
@@ -313,12 +364,12 @@ pub const SETTINGS: &[Setting] = &[
     widget("settings/checkBox_TTA_VFI", Kind::Bool, "false", "checkBox_TTA_VFI"),
     widget("settings/checkBox_UHD_VFI", Kind::Bool, "false", "checkBox_UHD_VFI"),
     widget("settings/comboBox_Model_VFI", Kind::Int, "5", "comboBox_Model_VFI"),
-    widget("settings/comboBox_Model_IFRNet", Kind::Int, "1", "comboBox_Model_IFRNet"),
-    member("settings/Available_GPUID_FrameInterpolation", Kind::List, "", "Available_GPUID_FrameInterpolation"),
+    option_bounded(widget("settings/comboBox_Model_IFRNet", Kind::Int, "1", "comboBox_Model_IFRNet")),
+    hooked(member("settings/Available_GPUID_FrameInterpolation", Kind::List, "", "Available_GPUID_FrameInterpolation"), Phase::After),
     widget("settings/comboBox_GPUID_VFI", Kind::Int, "0", "comboBox_GPUID_VFI"),
     widget("settings/lineEdit_MultiGPU_IDs_VFI", Kind::Text, "", "lineEdit_MultiGPU_IDs_VFI"),
     widget("settings/spinBox_NumOfThreads_VFI", Kind::Int, "0", "spinBox_NumOfThreads_VFI"),
-    widget("settings/comboBox_Engine_VFI", Kind::Int, "0", "comboBox_Engine_VFI"),
+    hooked(widget("settings/comboBox_Engine_VFI", Kind::Int, "0", "comboBox_Engine_VFI"), Phase::Before),
     widget("settings/spinBox_MultipleOfFPS_VFI", Kind::Int, "0", "spinBox_MultipleOfFPS_VFI"),
     widget("settings/spinBox_TileSize_VFI", Kind::Int, "0", "spinBox_TileSize_VFI"),
     widget("settings/Language", Kind::Int, "0", "comboBox_language"),
@@ -349,12 +400,9 @@ fn binding(setting: &Setting) -> Json {
     let mut row = Map::new();
     row.insert("key".to_owned(), Json::from(setting.key));
     row.insert("kind".to_owned(), Json::from(setting.kind.name()));
-    if setting.deferred {
-        row.insert("deferred".to_owned(), Json::from(true));
-    }
-    if setting.output_only {
-        row.insert("apply".to_owned(), Json::from(false));
-    }
+    row.insert("phase".to_owned(), Json::from(setting.phase.name()));
+    row.insert("apply".to_owned(), Json::from(!setting.output_only));
+    row.insert("deferred".to_owned(), Json::from(setting.deferred));
     match setting.target {
         Target::Widget(name) => {
             row.insert("widget".to_owned(), Json::from(name));
@@ -368,6 +416,30 @@ fn binding(setting: &Setting) -> Json {
         }
     }
     Json::Object(row)
+}
+
+/// Keeps a bounded index inside the option count the UI reported for its
+/// widget: an index that list cannot hold keeps the design default.
+pub fn clamp(values: &mut Values, option_counts: &HashMap<String, u32>) {
+    for &setting in SETTINGS {
+        if !setting.bounded {
+            continue;
+        }
+        let Some(count) = widget_name(setting.target).and_then(|name| option_counts.get(name))
+        else {
+            continue;
+        };
+        let valid = match values.get(setting.key) {
+            Some(Value::Text(text)) => text
+                .trim()
+                .parse::<i64>()
+                .is_ok_and(|index| (0..i64::from(*count)).contains(&index)),
+            _ => false,
+        };
+        if !valid {
+            values.insert(setting.key.to_owned(), fallback(setting));
+        }
+    }
 }
 
 pub fn spec(key: &str) -> Option<Setting> {
@@ -652,12 +724,53 @@ mod tests {
             let row = row.as_object().unwrap();
             assert_eq!(row["key"], serde_json::json!(setting.key));
             assert_eq!(row["kind"], serde_json::json!(setting.kind.name()));
-            assert_eq!(row.contains_key("deferred"), setting.deferred);
-            assert_eq!(row.contains_key("apply"), setting.output_only);
+            assert_eq!(row["phase"], serde_json::json!(setting.phase.name()));
+            assert_eq!(row["deferred"], serde_json::json!(setting.deferred));
+            assert_eq!(row["apply"], serde_json::json!(!setting.output_only));
             assert!(row.contains_key("widget") || row.contains_key("member"));
             assert!(row
                 .values()
                 .all(|value| value.is_string() || value.is_boolean()));
         }
+    }
+
+    #[test]
+    fn bounded_indices_stay_inside_the_reported_option_list() {
+        let mut counts = HashMap::new();
+        counts.insert("comboBox_Model_IFRNet".to_owned(), 6);
+        let mut values = Values::new();
+        values.insert(
+            "settings/comboBox_Model_IFRNet".to_owned(),
+            Value::Text("4".to_owned()),
+        );
+
+        let mut inside = values.clone();
+        clamp(&mut inside, &counts);
+        assert_eq!(
+            inside["settings/comboBox_Model_IFRNet"],
+            values["settings/comboBox_Model_IFRNet"]
+        );
+
+        for stored in ["6", "-1", "9", ""] {
+            let mut outside = values.clone();
+            outside.insert(
+                "settings/comboBox_Model_IFRNet".to_owned(),
+                Value::Text(stored.to_owned()),
+            );
+            clamp(&mut outside, &counts);
+            assert_eq!(
+                outside["settings/comboBox_Model_IFRNet"],
+                Value::Text("1".to_owned()),
+                "stored {stored}"
+            );
+        }
+
+        // Without a reported count there is nothing to hold the index against.
+        let mut unreported = values.clone();
+        clamp(&mut unreported, &HashMap::new());
+        assert_eq!(
+            unreported["settings/comboBox_Model_IFRNet"],
+            values["settings/comboBox_Model_IFRNet"]
+        );
     }
 }

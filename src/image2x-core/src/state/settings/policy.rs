@@ -12,6 +12,13 @@ use crate::state::settings::document::{self, Values};
 use crate::state::settings::qt_ini::{IniMap, IniValue};
 use crate::state::settings::store::{self, StorageRequest};
 
+/// The first run mirrors the recycle-bin default into the two menu actions that
+/// track it; the update channel follows the build's beta flag.
+const RECYCLE_REPLACE_KEY: &str =
+    "settings/QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile";
+const RECYCLE_DELETE_KEY: &str = "settings/QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal";
+const UPDATE_CHANNEL_KEY: &str = "settings/comboBox_UpdateChannel";
+
 #[derive(Debug, Deserialize)]
 pub struct SettingsPolicy {
     path: String,
@@ -19,6 +26,10 @@ pub struct SettingsPolicy {
     backup_path: Option<String>,
     expected_version: String,
     beta: bool,
+    /// Option counts by widget object name, reported by the UI so a bounded
+    /// index can be held inside the list its widget offers.
+    #[serde(default)]
+    option_counts: HashMap<String, u32>,
 }
 
 pub fn load(request: SettingsPolicy) -> io::Result<Value> {
@@ -40,10 +51,11 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
     })?;
     let first_run = metadata["exists"] == false;
     let upgrade = metadata["upgrade"] == true;
-    let values = match metadata.get("values") {
+    let mut values = match metadata.get("values") {
         Some(stored) => document::decode(&serde_json::from_value::<IniMap>(stored.clone())?),
         None => document::decode(&IniMap::new()),
     };
+    document::clamp(&mut values, &request.option_counts);
     set_phase(
         &mut state,
         path,
@@ -53,15 +65,18 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
             Phase::Applying
         },
     )?;
+    let mut initial = Vec::new();
+    if first_run {
+        initial.push(json!({"key": RECYCLE_REPLACE_KEY, "value": "true"}));
+        initial.push(json!({"key": RECYCLE_DELETE_KEY, "value": "true"}));
+    }
+    if request.beta && (first_run || upgrade) {
+        initial.push(json!({"key": UPDATE_CHANNEL_KEY, "value": "1"}));
+    }
     Ok(json!({
         "initialize": first_run || upgrade,
         "defaults_complete": first_run,
-        "recycle_defaults": first_run,
-        "beta_channel_default": request.beta && (first_run || upgrade),
-        "initial_values": {
-            "recycle": if first_run { Some(true) } else { None },
-            "update_channel": if request.beta && (first_run || upgrade) { Some(1) } else { None }
-        },
+        "initial_values": initial,
         "backup_exists": metadata["backup_exists"],
         "values": values,
         "bindings": document::bindings()

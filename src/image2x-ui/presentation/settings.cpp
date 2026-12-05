@@ -37,10 +37,13 @@
 
 namespace {
 
+// The step the applier runs around a key's value; the core names it per key.
+enum class HookPhase { None, Before, Instead, After };
+
 enum class SettingKind { Bool, Int, Double, Text, List, Variant };
 
-// One settings key as the core describes it: the kind of value it holds and the
-// widget or main window member that stores it.
+// One settings key as the core describes it: the kind of value it holds, the
+// widget or main window member that stores it, and the step that runs around it.
 struct SettingBinding
 {
     QString key;    // as the document keys it: "/settings/Name"
@@ -49,6 +52,7 @@ struct SettingBinding
     QString member; // MainWindow member name, empty for widget-only keys
     bool apply = true;     // false for values the UI only writes to the file
     bool deferred = false; // applied after the UI refresh handlers
+    HookPhase phase = HookPhase::None;
 };
 
 // The core returns one row per owned key; the window keeps them for the saves
@@ -76,9 +80,18 @@ bool parseBindings(const QJsonValue &input, QVector<SettingBinding> *output)
         else if (kind == QLatin1String("list")) binding.kind = SettingKind::List;
         else if (kind == QLatin1String("variant")) binding.kind = SettingKind::Variant;
         else return false;
+        const QString phase = row.value(QStringLiteral("phase")).toString();
+        if (phase == QLatin1String("none")) binding.phase = HookPhase::None;
+        else if (phase == QLatin1String("before")) binding.phase = HookPhase::Before;
+        else if (phase == QLatin1String("instead")) binding.phase = HookPhase::Instead;
+        else if (phase == QLatin1String("after")) binding.phase = HookPhase::After;
+        else return false;
         binding.widget = row.value(QStringLiteral("widget")).toString();
         binding.member = row.value(QStringLiteral("member")).toString();
-        binding.apply = row.value(QStringLiteral("apply")).toBool(true);
+        if (!row.value(QStringLiteral("apply")).isBool()
+            || !row.value(QStringLiteral("deferred")).isBool())
+            return false;
+        binding.apply = row.value(QStringLiteral("apply")).toBool();
         binding.deferred = row.value(QStringLiteral("deferred")).toBool();
         if (binding.key.isEmpty() || (binding.widget.isEmpty() && binding.member.isEmpty()))
             return false;
@@ -235,13 +248,10 @@ bool writeSettingWidget(MainWindow *window, const SettingBinding &binding, const
 // Settings the UI refreshes around a value: GPU detection repopulates the
 // selection, the update channel needs its guarded setter, and the frame
 // interpolation engine keeps its previous index so loading does not reset the
-// detected devices.
-enum class HookPhase { Before, Instead, After };
-
+// detected devices. The core names, per key, which step runs around the value.
 struct SettingsHook
 {
     QString key;
-    HookPhase phase = HookPhase::After;
     std::function<bool(MainWindow *, const SettingBinding &, const QVariant &)> run;
 };
 
@@ -356,8 +366,11 @@ bool decodeSettingsDocument(const QJsonObject &input, QVariantMap *output)
     return true;
 }
 
-// Every binding must reach a widget that stores its kind, or a member the
-// window exposes, before any value is applied or saved.
+const SettingsHook *findSettingsHook(const QString &key);
+
+// Every binding must reach a widget that stores its kind, a member the window
+// exposes, and the step the core names for it, before any value is applied or
+// saved.
 bool bindingsMatchWindow(MainWindow *window)
 {
     for (const SettingBinding &binding : boundSettings())
@@ -377,8 +390,20 @@ bool bindingsMatchWindow(MainWindow *window)
             qWarning() << "Settings binding does not match a member:" << binding.key;
             return false;
         }
+        if ((findSettingsHook(binding.key) != nullptr) != (binding.phase != HookPhase::None))
+        {
+            qWarning() << "Settings binding does not match a hook:" << binding.key;
+            return false;
+        }
     }
     return true;
+}
+
+const SettingBinding *findBinding(const QString &key)
+{
+    for (const SettingBinding &binding : boundSettings())
+        if (binding.key == key) return &binding;
+    return nullptr;
 }
 
 bool applyGpuOption(BackendClient *backend, const QList<QMap<QString, QString>> &options,
@@ -425,40 +450,30 @@ const QVector<SettingsHook> &settingsHooks()
         QVector<SettingsHook> result;
         for (const GpuGroup &group : GPU_GROUPS)
         {
-            result.append({QString::fromLatin1(group.availableKey), HookPhase::After,
+            result.append({QString::fromLatin1(group.availableKey),
                 [group](MainWindow *window, const SettingBinding &, const QVariant &) {
                     group.detect(window);
                     return true;
                 }});
             if (group.rowsKey[0] == '\0') continue;
-            result.append({QString::fromLatin1(group.rowsKey), HookPhase::After,
+            result.append({QString::fromLatin1(group.rowsKey),
                 [group](MainWindow *window, const SettingBinding &, const QVariant &) {
                     return restoreGpuOption(window, group);
                 }});
         }
-        result.append({QStringLiteral("settings/CustFont_isEnabled"), HookPhase::After,
+        result.append({QStringLiteral("settings/CustFont_isEnabled"),
             [](MainWindow *window, const SettingBinding &, const QVariant &) {
                 window->Set_Font_fixed();
                 return true;
             }});
-        result.append({QStringLiteral("settings/comboBox_UpdateChannel"), HookPhase::Instead,
+        result.append({QStringLiteral("settings/comboBox_UpdateChannel"),
             [](MainWindow *window, const SettingBinding &, const QVariant &value) {
                 window->comboBox_UpdateChannel_setCurrentIndex_self(value.toInt());
                 return true;
             }});
-        result.append({QStringLiteral("settings/comboBox_Engine_VFI"), HookPhase::Before,
+        result.append({QStringLiteral("settings/comboBox_Engine_VFI"),
             [](MainWindow *window, const SettingBinding &, const QVariant &value) {
                 window->Old_FrameInterpolation_Engine_Index = value.toInt();
-                return true;
-            }});
-        // The IFRNet model list changed between versions: an index the current
-        // list does not have keeps the default instead of clearing the model.
-        result.append({QStringLiteral("settings/comboBox_Model_IFRNet"), HookPhase::Instead,
-            [](MainWindow *window, const SettingBinding &binding, const QVariant &value) {
-                auto *model = qobject_cast<QComboBox *>(window->findChild<QWidget *>(binding.widget));
-                if (!model) return false;
-                const int index = value.toInt();
-                if (index >= 0 && index < model->count()) model->setCurrentIndex(index);
                 return true;
             }});
         return result;
@@ -466,28 +481,26 @@ const QVector<SettingsHook> &settingsHooks()
     return hooks;
 }
 
+const SettingsHook *findSettingsHook(const QString &key)
+{
+    for (const SettingsHook &hook : settingsHooks())
+        if (hook.key == key) return &hook;
+    return nullptr;
+}
+
+// Applies one value through the step the core names for its key.
 bool applySettingBinding(MainWindow *window, const SettingBinding &binding, const QVariant &value)
 {
-    bool handled = false;
-    for (const SettingsHook &hook : settingsHooks())
-    {
-        if (hook.key != binding.key) continue;
-        if (hook.phase == HookPhase::Before && !hook.run(window, binding, value)) return false;
-        if (hook.phase == HookPhase::Instead)
-        {
-            handled = true;
-            if (!hook.run(window, binding, value)) return false;
-        }
-    }
-    if (!handled && !writeSettingWidget(window, binding, value))
+    const SettingsHook *hook = findSettingsHook(binding.key);
+    if (hook == nullptr && binding.phase != HookPhase::None) return false;
+    if (binding.phase == HookPhase::Before && !hook->run(window, binding, value)) return false;
+    if (binding.phase != HookPhase::Instead && !writeSettingWidget(window, binding, value))
     {
         qWarning() << "Unable to apply settings value:" << binding.key;
         return false;
     }
-    for (const SettingsHook &hook : settingsHooks())
-        if (hook.key == binding.key && hook.phase == HookPhase::After
-            && !hook.run(window, binding, value))
-            return false;
+    if (binding.phase == HookPhase::Instead && !hook->run(window, binding, value)) return false;
+    if (binding.phase == HookPhase::After && !hook->run(window, binding, value)) return false;
     return true;
 }
 
@@ -507,6 +520,33 @@ bool applySettings(MainWindow *window, const QVariantMap &document, bool deferre
         if (!applySettingBinding(window, binding, value)) return false;
     }
     return true;
+}
+
+// Applies the values the core presets when it creates or upgrades the file, in
+// the order it lists them.
+bool applyInitialValues(MainWindow *window, const QJsonValue &input)
+{
+    if (!input.isArray()) return false;
+    for (const QJsonValue &entry : input.toArray())
+    {
+        const QJsonObject row = entry.toObject();
+        const QString key = row.value(QStringLiteral("key")).toString();
+        const SettingBinding *binding = findBinding(key);
+        if (!binding || !row.value(QStringLiteral("value")).isString()) return false;
+        const QVariant value = convertedValue(binding->kind, row.value(QStringLiteral("value")).toString());
+        if (!applySettingBinding(window, *binding, value)) return false;
+    }
+    return true;
+}
+
+// The option counts of the window's combo boxes, so the core can hold a stored
+// index inside the list its widget offers.
+QJsonObject comboOptionCounts(MainWindow *window)
+{
+    QJsonObject counts;
+    for (QComboBox *combo : window->findChildren<QComboBox *>())
+        counts.insert(combo->objectName(), combo->count());
+    return counts;
 }
 
 bool captureSettings(MainWindow *window, SettingsDocument *document)
@@ -627,7 +667,8 @@ int MainWindow::Settings_Read_Apply()
         {QStringLiteral("path"), settings_ini},
         {QStringLiteral("legacy_path"), legacySettingsPath},
         {QStringLiteral("expected_version"), VERSION},
-        {QStringLiteral("beta"), isBetaVer}
+        {QStringLiteral("beta"), isBetaVer},
+        {QStringLiteral("option_counts"), comboOptionCounts(this)}
     }, 30000);
     const QJsonObject metadata = loadResponse.value(QStringLiteral("data")).toObject();
     if (!loadResponse.value(QStringLiteral("ok")).toBool())
@@ -645,24 +686,11 @@ int MainWindow::Settings_Read_Apply()
     if (!bindingsMatchWindow(this)) return 1;
     if (metadata.value(QStringLiteral("initialize")).toBool())
     {
-        const QJsonValue initial = metadata.value(QStringLiteral("initial_values"));
-        const QJsonObject values = initial.toObject();
-        const QJsonValue recycle = values.value(QStringLiteral("recycle"));
-        const QJsonValue channel = values.value(QStringLiteral("update_channel"));
-        if (!initial.isObject() || (!recycle.isNull() && !recycle.isBool())
-            || (!channel.isNull() && !channel.isDouble())
-            || recycle.isUndefined() || channel.isUndefined())
+        if (!applyInitialValues(this, metadata.value(QStringLiteral("initial_values"))))
         {
             qWarning() << "Invalid initial settings values";
             return 1;
         }
-        if (recycle.isBool())
-        {
-            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->setChecked(recycle.toBool());
-            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->setChecked(recycle.toBool());
-        }
-        if (channel.isDouble())
-            comboBox_UpdateChannel_setCurrentIndex_self(channel.toInt());
         if (Settings_Save(metadata.value(QStringLiteral("defaults_complete")).toBool(), QStringLiteral("defaults")) != 0)
         {
             return 1;

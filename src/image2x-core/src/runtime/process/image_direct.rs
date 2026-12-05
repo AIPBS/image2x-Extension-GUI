@@ -1,5 +1,6 @@
 //! Private staging for image commands with explicit output arguments.
 
+use super::image_job::StageAllocator;
 use super::{run_command_cancellable, ProcessResult};
 use crate::ipc::frame_cancel::Cancellation;
 use crate::ipc::protocol::ImageJobStage;
@@ -131,17 +132,30 @@ fn cleanup_staging(stages: &[Stage]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn run_staged(
-    program: &str,
-    cwd: &Path,
-    stages: &[ImageJobStage],
-    timeout_ms: u64,
-    retry_count: u32,
-    cancellation: &Cancellation,
-    complete: bool,
-    gpu_lease: Option<&crate::engines::srmd_gpu::Lease>,
-    mut allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
-) -> ProcessResult {
+pub(super) struct StagedJob<'a, 'b> {
+    pub(super) program: &'b str,
+    pub(super) cwd: &'b Path,
+    pub(super) stages: &'b [ImageJobStage],
+    pub(super) timeout_ms: u64,
+    pub(super) retry_count: u32,
+    pub(super) cancellation: &'b Cancellation,
+    pub(super) complete: bool,
+    pub(super) gpu_lease: Option<&'b crate::engines::srmd_gpu::Lease>,
+    pub(super) allocator: Option<StageAllocator<'a>>,
+}
+
+pub(super) fn run_staged(job: StagedJob<'_, '_>) -> ProcessResult {
+    let StagedJob {
+        program,
+        cwd,
+        stages,
+        timeout_ms,
+        retry_count,
+        cancellation,
+        complete,
+        gpu_lease,
+        mut allocator,
+    } = job;
     let mut last = crate::engines::frame_process::failure("image job has no stages");
     let mut devices = vec![None; stages.len()];
     for _ in 0..=retry_count {

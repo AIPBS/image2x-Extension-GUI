@@ -91,7 +91,7 @@ pub(crate) fn run(
             cancel,
         )?;
         let listed = list.started && list.exit_code == Some(0) && list.diagnostic.is_empty();
-        let mut cpu = None;
+        let cpu;
         let mut gpu = None;
         if engine == "anime4k" {
             let args = vec![

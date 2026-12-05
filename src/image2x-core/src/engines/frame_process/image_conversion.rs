@@ -13,11 +13,13 @@ pub(crate) fn run_image_conversion(
 ) -> (ProcessResult, bool) {
     // The supervised process group must be reaped before output can be removed.
     let mut result = super::run_inner(
-        program,
-        args,
-        cwd,
-        deadline,
-        cancellation,
+        super::Invocation {
+            program,
+            args,
+            cwd,
+            deadline,
+            cancellation,
+        },
         &[],
         None,
         true,
@@ -28,11 +30,13 @@ pub(crate) fn run_image_conversion(
         // An uncontained child may leave descendants writing after it exits.
         let contained_error = result.diagnostic;
         result = super::run_inner(
-            program,
-            args,
-            cwd,
-            deadline,
-            cancellation,
+            super::Invocation {
+                program,
+                args,
+                cwd,
+                deadline,
+                cancellation,
+            },
             &[],
             None,
             true,

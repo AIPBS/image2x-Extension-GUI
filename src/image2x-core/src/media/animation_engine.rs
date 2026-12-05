@@ -474,21 +474,21 @@ pub(crate) fn run_with_retry_policy(
                     } else {
                         denoise
                     };
-                    crate::engines::caffe_frames::run(
-                        &executable,
-                        &runtime,
-                        &source,
-                        &output,
-                        &names,
-                        &model_path,
-                        base,
+                    crate::engines::caffe_frames::run(crate::engines::caffe_frames::RunRequest {
+                        executable: &executable,
+                        runtime: &runtime,
+                        source: &source,
+                        output: &output,
+                        names: &names,
+                        model: &model_path,
+                        scale: base,
                         denoise,
-                        request.tta,
+                        tta: request.tta,
                         settings,
-                        request.threads.as_deref(),
+                        threads: request.threads.as_deref(),
                         deadline,
-                        &child,
-                    )?
+                        cancel: &child,
+                    })?
                 } else {
                     let model_file = model_path.join(format!(
                         "{}_x{base}.acc",

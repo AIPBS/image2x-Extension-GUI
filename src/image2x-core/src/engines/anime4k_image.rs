@@ -249,6 +249,19 @@ pub(crate) fn cuda_unavailable(args: &[String], stderr: &str) -> bool {
         && stderr.contains("CUDA is not supported")
 }
 
+fn failure(diagnostic: String) -> ProcessResult {
+    ProcessResult {
+        started: false,
+        finished: true,
+        exit_code: None,
+        timed_out: false,
+        output_valid: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        diagnostic,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::cuda_unavailable;
@@ -260,18 +273,5 @@ mod tests {
         assert!(cuda_unavailable(&cuda, "CUDA is not supported\n"));
         assert!(!cuda_unavailable(&opencl, "CUDA is not supported\n"));
         assert!(!cuda_unavailable(&cuda, "CUDA device unavailable"));
-    }
-}
-
-fn failure(diagnostic: String) -> ProcessResult {
-    ProcessResult {
-        started: false,
-        finished: true,
-        exit_code: None,
-        timed_out: false,
-        output_valid: false,
-        stdout: String::new(),
-        stderr: String::new(),
-        diagnostic,
     }
 }

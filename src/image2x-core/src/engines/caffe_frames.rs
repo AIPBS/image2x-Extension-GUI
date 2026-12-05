@@ -51,21 +51,38 @@ pub(crate) fn validate_models(model: &Path, denoise: i32) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn run(
-    executable: &Path,
-    runtime: &Path,
-    source: &Path,
-    output: &Path,
-    names: &[OsString],
-    model: &Path,
-    scale: u32,
-    denoise: i32,
-    tta: bool,
-    settings: &CaffeSettings,
-    threads: Option<&str>,
-    deadline: Instant,
-    cancel: &Cancellation,
-) -> Result<ProcessResult, String> {
+pub(crate) struct RunRequest<'a> {
+    pub executable: &'a Path,
+    pub runtime: &'a Path,
+    pub source: &'a Path,
+    pub output: &'a Path,
+    pub names: &'a [OsString],
+    pub model: &'a Path,
+    pub scale: u32,
+    pub denoise: i32,
+    pub tta: bool,
+    pub settings: &'a CaffeSettings,
+    pub threads: Option<&'a str>,
+    pub deadline: Instant,
+    pub cancel: &'a Cancellation,
+}
+
+pub(crate) fn run(request: RunRequest<'_>) -> Result<ProcessResult, String> {
+    let RunRequest {
+        executable,
+        runtime,
+        source,
+        output,
+        names,
+        model,
+        scale,
+        denoise,
+        tta,
+        settings,
+        threads,
+        deadline,
+        cancel,
+    } = request;
     if !matches!(settings.process.as_str(), "cpu" | "gpu" | "cudnn")
         || !(-1..=3).contains(&denoise)
         || (settings.process == "cpu" && !settings.devices.is_empty())

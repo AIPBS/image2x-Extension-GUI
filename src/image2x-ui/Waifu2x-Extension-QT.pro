@@ -42,20 +42,9 @@ INCLUDEPATH += \
     services \
     test_support
 
-# --- Cross-platform detection ---
-win32 {
-    DEFINES += PLATFORM_WINDOWS
-    LIBS += -luser32
-    RC_ICONS = icon/icon.ico
-}
-unix:!macx {
-    DEFINES += PLATFORM_LINUX
-    CONFIG += link_pkgconfig
-    PKGCONFIG += x11
-}
-macx {
-    DEFINES += PLATFORM_MACOS
-}
+# --- Linux build ---
+CONFIG += link_pkgconfig
+PKGCONFIG += x11
 
 # --- Source files ---
 SOURCES += \

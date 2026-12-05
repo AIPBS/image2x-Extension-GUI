@@ -73,39 +73,8 @@ inline void StartProcessCommand(QProcess *process, const QString &command)
     }
 }
 
-// Platform detection macros are defined in the .pro file:
-//   win32       -> PLATFORM_WINDOWS
-//   unix:!macx  -> PLATFORM_LINUX
-//   macx        -> PLATFORM_MACOS
-
-#ifdef PLATFORM_WINDOWS
-    #define EXE_SUFFIX ".exe"
-    #define ENGINE_SUFFIX "_waifu2xEX.exe"
-    #define PATH_SEP "\\"
-    #include <windows.h>
-#elif defined(PLATFORM_LINUX)
-    #define EXE_SUFFIX ""
-    #define ENGINE_SUFFIX ""
-    #define PATH_SEP "/"
-    // No windows.h on Linux — provide a cross-platform Sleep replacement
-    inline void Sleep(unsigned long ms) { QThread::msleep(ms); }
-#elif defined(PLATFORM_MACOS)
-    #define EXE_SUFFIX ""
-    #define ENGINE_SUFFIX ""
-    #define PATH_SEP "/"
-    inline void Sleep(unsigned long ms) { QThread::msleep(ms); }
-#else
-    // Fallback for unknown platforms — treat like Linux
-    #define EXE_SUFFIX ""
-    #define ENGINE_SUFFIX ""
-    #define PATH_SEP "/"
-    inline void Sleep(unsigned long ms) { QThread::msleep(ms); }
-#endif
-
 /*
  * Resolve the directory containing an engine runtime and its models.
- * Packaged Linux builds keep these under dependencies/distributable; the original
- * flat layout remains a fallback for Windows and older installations.
  */
 inline QString resolveEngineDirectory(const QString &baseDir,
                                       const QString &engineName)
@@ -125,12 +94,9 @@ inline QString resolveEngineDirectory(const QString &baseDir,
 /*
  * Resolve the full path to an engine executable.
  *
- * On Windows the executable is named "<exeName>_waifu2xEX.exe".
- * On Linux/macOS it is named "<exeName>" (no suffix).
- *
- *   baseDir    — application directory (Current_Path)
- *   engineName — subfolder name, e.g. "rife-ncnn-vulkan"
- *   exeName    — base executable name, e.g. "rife-ncnn-vulkan"
+ *   baseDir    - application directory (Current_Path)
+ *   engineName - subfolder name, e.g. "rife-ncnn-vulkan"
+ *   exeName    - executable name, e.g. "rife-ncnn-vulkan"
  *
  * Returns the native-separator full path.
  */
@@ -139,17 +105,7 @@ inline QString resolveEnginePath(const QString &baseDir,
                                  const QString &exeName)
 {
     const QString engineDirectory = resolveEngineDirectory(baseDir, engineName);
-    QString path = QDir(engineDirectory).filePath(exeName + QStringLiteral(ENGINE_SUFFIX));
-
-    // On non-Windows platforms, also try without ENGINE_SUFFIX
-    // (the ENGINE_SUFFIX is empty for Linux/macOS, so this is already correct)
-    if (!QFile::exists(path))
-    {
-        // Try plain exeName as a fallback
-        path = QDir(engineDirectory).filePath(exeName);
-    }
-
-    return QDir::toNativeSeparators(path);
+    return QDir::toNativeSeparators(QDir(engineDirectory).filePath(exeName));
 }
 
 /*
@@ -165,75 +121,6 @@ inline QString resolveModelPath(const QString &baseDir,
 {
     const QString engineDirectory = resolveEngineDirectory(baseDir, engineName);
     return QDir::toNativeSeparators(QDir(engineDirectory).filePath(modelDir));
-}
-
-/*
- * Return the platform-appropriate application data path.
- * On Windows this is AppData/Roaming; on Linux $HOME/.local/share.
- */
-inline QString getAppDataPath()
-{
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-}
-
-/*
- * Return the application's own directory (equivalent to qApp->applicationDirPath()).
- */
-inline QString getAppDir()
-{
-    return QCoreApplication::applicationDirPath();
-}
-
-/*
- * Check whether the current platform is Windows.
- */
-inline bool isPlatformWindows()
-{
-#ifdef PLATFORM_WINDOWS
-    return true;
-#else
-    return false;
-#endif
-}
-
-/*
- * Check whether the current platform is Linux.
- */
-inline bool isPlatformLinux()
-{
-#ifdef PLATFORM_LINUX
-    return true;
-#else
-    return false;
-#endif
-}
-
-/*
- * Check whether the current platform is macOS.
- */
-inline bool isPlatformMacOS()
-{
-#ifdef PLATFORM_MACOS
-    return true;
-#else
-    return false;
-#endif
-}
-
-/*
- * Return a human-readable platform name.
- */
-inline QString platformName()
-{
-#ifdef PLATFORM_WINDOWS
-    return QStringLiteral("Windows");
-#elif defined(PLATFORM_LINUX)
-    return QStringLiteral("Linux");
-#elif defined(PLATFORM_MACOS)
-    return QStringLiteral("macOS");
-#else
-    return QStringLiteral("Unknown");
-#endif
 }
 
 #endif // PLATFORM_COMPAT_H

@@ -205,7 +205,7 @@ pub(crate) fn run_with_retry_policy(
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
     video: bool,
 ) -> Result<EngineResult, String> {
-    let setup::Setup { engine, root, input, names, runtime, executable, model_path, actual, base } =
+    let setup::Setup { engine, root, input, names, runtime, executable, model_path, extra_model, actual, base } =
         setup::prepare(application, request, video)?;
     let retry = if matches!(engine, "srmd-ncnn-vulkan" | "srmd-cuda") {
         Retry::Srmd(if video { crate::srmd_retry::Lease::register_video(&request.id)? }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::runtime::{is_executable, runtime_root};
 use super::{frame_names, text, EngineRequest};
 
-pub(super) struct Setup {
+pub(super) struct Setup<'a> {
     pub engine: &'static str,
     pub root: PathBuf,
     pub input: PathBuf,
@@ -15,11 +15,12 @@ pub(super) struct Setup {
     pub runtime: PathBuf,
     pub executable: PathBuf,
     pub model_path: PathBuf,
+    pub extra_model: Option<&'a str>,
     pub actual: u32,
     pub base: u32,
 }
 
-pub(super) fn prepare(application: &Path, request: &EngineRequest, video: bool) -> Result<Setup, String> {
+pub(super) fn prepare<'a>(application: &Path, request: &'a EngineRequest, video: bool) -> Result<Setup<'a>, String> {
     let engine: &'static str = match request.engine.as_str() {
         "waifu2x-ncnn-vulkan" => "waifu2x-ncnn-vulkan",
         "srmd-ncnn-vulkan" => "srmd-ncnn-vulkan",
@@ -46,8 +47,8 @@ pub(super) fn prepare(application: &Path, request: &EngineRequest, video: bool) 
     let names = frame_names(&input, request.expected_frames)?;
     let runtime = fs::canonicalize(runtime_root(application).join(engine))
         .map_err(|e| format!("animation runtime: {e}"))?;
-    let executable = runtime.join(crate::runtime::definition(engine)
-        .ok_or("unknown animation runtime")?.executable);
+    let executable = crate::runtime::executable(&runtime, crate::runtime::definition(engine)
+        .ok_or("unknown animation runtime")?);
     if !executable.is_file() || !is_executable(&executable) {
         return Err("animation engine executable is unavailable".into());
     }
@@ -156,5 +157,5 @@ pub(super) fn prepare(application: &Path, request: &EngineRequest, video: bool) 
         })?;
         (plan.scale as u32, plan.initial_scale as u32)
     };
-    Ok(Setup { engine, root, input, names, runtime, executable, model_path, actual, base })
+    Ok(Setup { engine, root, input, names, runtime, executable, model_path, extra_model, actual, base })
 }

@@ -95,6 +95,8 @@ fn drain(
 }
 
 use crate::finish_unix::{cleanup_group, kill_group};
+mod windows_srmd;
+pub(crate) use windows_srmd::is_program as is_windows_srmd;
 
 pub(crate) fn run(
     program: &Path,
@@ -155,6 +157,24 @@ pub(crate) fn run_with_environment(
 }
 
 fn run_inner(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    cancellation: &Cancellation,
+    environment: &[(String, String)],
+    cleanup: Option<(&mut bool, &mut crate::finish_gate::Gate)>,
+    fail_on_marker: bool,
+    contain_tree: bool,
+) -> ProcessResult {
+    if windows_srmd::is_program(program) {
+        return windows_srmd::run(program, args, cwd, deadline, cancellation, environment,
+            cleanup, fail_on_marker, contain_tree);
+    }
+    run_raw(program, args, cwd, deadline, cancellation, environment, cleanup, fail_on_marker, contain_tree)
+}
+
+fn run_raw(
     program: &Path,
     args: &[String],
     cwd: &Path,

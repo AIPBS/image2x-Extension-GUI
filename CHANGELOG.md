@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Changed
+- Support locally supplied Windows SRMD-CUDA runtimes on WSL.
 - Add optional Linux Caffe source installation and parallel multi-GPU frame processing.
 - Add Linux Anime4K processing for images, animations, and video.
 - Add Linux Waifu2x Converter processing for images, animations, and video.

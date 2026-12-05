@@ -54,6 +54,9 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
         writeln!(io::stdout(), "IMAGE2X_PHASE distributable")?;
         progress(0)?;
         let work = Workspace::new(runtime)?;
+        if let Err(error) = super::local_srmd::install(application, runtime) {
+            writeln!(io::stdout(), "Local SRMD CUDA files were not fully installed: {error}")?;
+        }
         if let Err(error) = crate::install_public::install(runtime, &work, &progress) {
             if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted) {
                 return Err(error);

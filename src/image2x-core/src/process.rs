@@ -98,6 +98,9 @@ fn run_command_inner(
         result.output_valid = output_path
             .map(|path| std::fs::metadata(path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false))
             .unwrap_or(true);
+        if crate::frame_process::is_windows_srmd(Path::new(program)) && !result.diagnostic.is_empty() {
+            result.output_valid = false;
+        }
     }
     if result.started && result.finished && !result.timed_out && result.exit_code == Some(0)
         && !result.output_valid && result.diagnostic.is_empty()

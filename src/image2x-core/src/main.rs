@@ -86,6 +86,10 @@ fn main() -> Result<()> {
     }
     image2x_core::runtime_paths::configure_flatpak(arguments.app_data_directory.as_deref())
         .context("configure runtime directories")?;
+    #[cfg(target_os = "linux")]
+    if let Err(error) = image2x_core::component_install::install_local_srmd(&arguments.application_directory) {
+        eprintln!("Local SRMD CUDA files were not fully installed: {error}");
+    }
     let socket = arguments.socket.context("missing socket")?;
     let journal = arguments.resolution_journal.unwrap_or_else(|| {
         let mut name = socket.as_os_str().to_os_string();

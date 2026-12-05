@@ -10,8 +10,16 @@ use serde::Serialize;
 use crate::installer_support::{InstallLock, Workspace};
 
 mod phases;
+mod local_srmd;
 
 pub use phases::install;
+
+/// Copy any locally supplied SRMD CUDA runtime into the configured runtime.
+pub fn install_local_srmd(application: &Path) -> io::Result<()> {
+    let runtime = crate::runtime::runtime_root(application);
+    let _lock = InstallLock::acquire(&runtime)?;
+    local_srmd::install(application, &runtime)
+}
 
 #[derive(Serialize)]
 pub struct Inventory {

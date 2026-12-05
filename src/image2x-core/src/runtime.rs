@@ -104,6 +104,22 @@ pub(crate) fn definition(engine: &str) -> Option<&'static RuntimeDefinition> {
         .find(|definition| definition.engine == engine)
 }
 
+pub(crate) fn executable(directory: &Path, definition: &RuntimeDefinition) -> PathBuf {
+    let native = directory.join(definition.executable);
+    if definition.engine != "srmd-cuda" || (native.is_file() && is_executable(&native)) {
+        return native;
+    }
+    if std::env::var_os("WSL_INTEROP").is_some() {
+        for name in ["srmd-cuda-GTX-W2xEX.exe", "srmd-cuda-RTX-W2xEX.exe"] {
+            let candidate = directory.join("windows").join(name);
+            if candidate.is_file() && is_executable(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    native
+}
+
 pub(crate) fn model_available(directory: &Path, model: &str, allow_pair: bool) -> bool {
     directory.join(model).is_dir()
         || (allow_pair
@@ -174,7 +190,7 @@ pub(crate) fn runtime_records_from_root(runtime_root: &Path) -> Vec<RuntimeRecor
         .iter()
         .map(|definition| {
             let directory = runtime_root.join(definition.engine);
-            let executable = directory.join(definition.executable);
+            let executable = executable(&directory, definition);
             let mut missing = Vec::new();
             if !directory.is_dir() {
                 missing.push(directory.clone());

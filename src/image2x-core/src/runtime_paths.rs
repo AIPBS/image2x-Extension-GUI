@@ -111,7 +111,11 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     } else {
         "waifu2x-ncnn-vulkan_waifu2xEX.exe"
     };
-    let executable = directory.join(executable_name);
+    let executable = if cfg!(target_os = "linux") {
+        crate::runtime::executable(&directory, definition)
+    } else {
+        directory.join(executable_name)
+    };
     let mut missing = Vec::new();
     if !directory.is_dir() {
         missing.push(directory.clone());
@@ -140,8 +144,8 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
     }
     let install_instruction = match engine {
             "waifu2x-caffe" => "Install the optional Caffe runtime from the component panel. CUDA and cuDNN libraries must be available separately.".into(),
-            "srmd-cuda" => format!("Place your independently obtained Linux sr-cuda executable at {} and its model files under {}. Refresh engine availability after placement.",
-                directory.join("sr-cuda").display(), directory.join("model").display()),
+            "srmd-cuda" => format!("Place the Linux sr-cuda executable at {} or the Windows SRMD executables and DLLs under {} when using WSL. Place models under {} and refresh engine availability.",
+                directory.join("sr-cuda").display(), directory.join("windows").display(), directory.join("model").display()),
             _ if std::env::var_os("FLATPAK_ID").is_some() =>
                 "Use the component installer in the application.".into(),
             _ => {

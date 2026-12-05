@@ -320,6 +320,7 @@ fn runtime_root_override_is_used_without_mutating_test_process_environment() {
     let fixture = Fixture::new(SUCCESS);
     fixture.model("rife-v4.26");
     let socket = fixture.0.join("core.socket");
+    let gate = fixture.0.join("finish-action.gate");
     let _server = Server(
         Command::new(env!("CARGO_BIN_EXE_image2x-core"))
             .args([
@@ -327,6 +328,10 @@ fn runtime_root_override_is_used_without_mutating_test_process_environment() {
                 socket.to_str().unwrap(),
                 "--application-directory",
                 "/application/not/installed",
+                // The UI always passes its own gate path; without one the
+                // placeholder application directory would supply it.
+                "--finish-gate",
+                gate.to_str().unwrap(),
             ])
             .env(
                 "IMAGE2X_RUNTIME_DIRECTORY",

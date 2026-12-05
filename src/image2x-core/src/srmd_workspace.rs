@@ -12,9 +12,14 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn create(original: &str) -> Result<Self, String> {
-        let original = fs::canonicalize(original).map_err(|error| format!("image source: {error}"))?;
-        if !original.is_file() { return Err("image source is not a file".into()); }
-        let parent = original.parent().ok_or("image source directory is missing")?;
+        let original =
+            fs::canonicalize(original).map_err(|error| format!("image source: {error}"))?;
+        if !original.is_file() {
+            return Err("image source is not a file".into());
+        }
+        let parent = original
+            .parent()
+            .ok_or("image source directory is missing")?;
         for _ in 0..128 {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(".image2x-srmd-{}-{number}", std::process::id()));
@@ -26,8 +31,9 @@ impl Workspace {
             }
             match builder.create(&path) {
                 Ok(()) => {
-                    let metadata = fs::symlink_metadata(&path)
-                        .map_err(|error| format!("image staging retained at {}: {error}", path.display()))?;
+                    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+                        format!("image staging retained at {}: {error}", path.display())
+                    })?;
                     return Ok(Self { path, metadata });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -37,15 +43,24 @@ impl Workspace {
         Err("unable to reserve image staging directory".into())
     }
 
-    pub(crate) fn path(&self) -> &Path { &self.path }
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
 
     #[cfg(unix)]
     pub(crate) fn cleanup(&self) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt;
-        let current = fs::symlink_metadata(&self.path)
-            .map_err(|error| format!("image staging retained at {}: {error}", self.path.display()))?;
-        if !current.is_dir() || current.dev() != self.metadata.dev() || current.ino() != self.metadata.ino() {
-            return Err(format!("image staging ownership changed; retained at {}", self.path.display()));
+        let current = fs::symlink_metadata(&self.path).map_err(|error| {
+            format!("image staging retained at {}: {error}", self.path.display())
+        })?;
+        if !current.is_dir()
+            || current.dev() != self.metadata.dev()
+            || current.ino() != self.metadata.ino()
+        {
+            return Err(format!(
+                "image staging ownership changed; retained at {}",
+                self.path.display()
+            ));
         }
         fs::remove_dir_all(&self.path)
             .map_err(|error| format!("image staging retained at {}: {error}", self.path.display()))
@@ -54,6 +69,9 @@ impl Workspace {
     #[cfg(not(unix))]
     pub(crate) fn cleanup(&self) -> Result<(), String> {
         let _ = &self.metadata;
-        Err(format!("image staging ownership is unconfirmed; retained at {}", self.path.display()))
+        Err(format!(
+            "image staging ownership is unconfirmed; retained at {}",
+            self.path.display()
+        ))
     }
 }

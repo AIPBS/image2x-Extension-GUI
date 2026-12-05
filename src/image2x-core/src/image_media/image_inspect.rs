@@ -4,18 +4,35 @@ use crate::video_media::text;
 use std::path::Path;
 
 impl Context<'_> {
-    pub(super) fn command(&self, program: &str, args: &[String], writes_output: bool) -> Result<String, String> {
+    pub(super) fn command(
+        &self,
+        program: &str,
+        args: &[String],
+        writes_output: bool,
+    ) -> Result<String, String> {
         #[cfg(windows)]
-        let program = self.application_directory.join(format!("{program}_waifu2xEX.exe"));
+        let program = self
+            .application_directory
+            .join(format!("{program}_waifu2xEX.exe"));
         #[cfg(windows)]
-        let program = program.to_str().ok_or("media executable path is not UTF-8")?;
+        let program = program
+            .to_str()
+            .ok_or("media executable path is not UTF-8")?;
         let (result, cleanup_confirmed) = if writes_output {
             crate::frame_process::run_image_conversion(
-                Path::new(program), args, &self.cwd, self.deadline, self.cancel,
+                Path::new(program),
+                args,
+                &self.cwd,
+                self.deadline,
+                self.cancel,
             )
         } else {
             let result = crate::frame_process::run(
-                Path::new(program), args, &self.cwd, self.deadline, self.cancel,
+                Path::new(program),
+                args,
+                &self.cwd,
+                self.deadline,
+                self.cancel,
             );
             let confirmed = !result.started || result.finished;
             (result, confirmed)
@@ -27,10 +44,15 @@ impl Context<'_> {
                 result.diagnostic, result.stderr
             ));
         }
-        if !result.started || !result.finished || result.exit_code != Some(0)
+        if !result.started
+            || !result.finished
+            || result.exit_code != Some(0)
             || !result.diagnostic.is_empty()
         {
-            return Err(format!("{program}: {} {}", result.diagnostic, result.stderr));
+            return Err(format!(
+                "{program}: {} {}",
+                result.diagnostic, result.stderr
+            ));
         }
         if self.cancel.is_cancelled() {
             return Err("image processing cancelled".into());
@@ -47,14 +69,27 @@ impl Context<'_> {
         let output = self.command("identify", &args, false)?;
         let line = output.lines().next().ok_or("image metadata is empty")?;
         let mut fields = line.split_whitespace();
-        let width = fields.next().ok_or("missing image width")?
-            .parse::<u32>().map_err(|_| "invalid image width")?;
-        let height = fields.next().ok_or("missing image height")?
-            .parse::<u32>().map_err(|_| "invalid image height")?;
-        let channels = fields.next().ok_or("missing image channels")?.to_ascii_lowercase();
+        let width = fields
+            .next()
+            .ok_or("missing image width")?
+            .parse::<u32>()
+            .map_err(|_| "invalid image width")?;
+        let height = fields
+            .next()
+            .ok_or("missing image height")?
+            .parse::<u32>()
+            .map_err(|_| "invalid image height")?;
+        let channels = fields
+            .next()
+            .ok_or("missing image channels")?
+            .to_ascii_lowercase();
         if width == 0 || height == 0 {
             return Err("invalid image dimensions".into());
         }
-        Ok((width, height, channels.ends_with('a') || channels.contains("alpha")))
+        Ok((
+            width,
+            height,
+            channels.ends_with('a') || channels.contains("alpha"),
+        ))
     }
 }

@@ -3,8 +3,8 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::installer_support::{InstallLock, Workspace};
 use super::install_optional_caffe;
+use crate::installer_support::{InstallLock, Workspace};
 
 /// Hold the destination lock through staging, publication, and child reaping.
 pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) -> io::Result<()> {
@@ -55,15 +55,24 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
         progress(0)?;
         let work = Workspace::new(runtime)?;
         if let Err(error) = crate::install_public::install(runtime, &work, &progress) {
-            if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted) {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted
+            ) {
                 return Err(error);
             }
-            writeln!(io::stdout(), "Public archive components were not fully installed: {error}")?;
+            writeln!(
+                io::stdout(),
+                "Public archive components were not fully installed: {error}"
+            )?;
             errors.push(format!("public archive components: {error}"));
             progress(10)?;
         }
         if let Err(error) = crate::install_source::install(application, runtime, &work, &progress) {
-            writeln!(io::stdout(), "Source-built engines were not installed: {error}")?;
+            writeln!(
+                io::stdout(),
+                "Source-built engines were not installed: {error}"
+            )?;
             progress(12)?;
             errors.push(format!("source-built engines: {error}"));
         }
@@ -73,9 +82,19 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
         progress(if public { 12 } else { 0 })?;
         match crate::install_nonfree::install(models) {
             Ok(()) => progress(maximum)?,
-            Err(error) if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted) => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Err(error)
+            }
             Err(error) => {
-                writeln!(io::stdout(), "Non-free models were not fully installed: {error}")?;
+                writeln!(
+                    io::stdout(),
+                    "Non-free models were not fully installed: {error}"
+                )?;
                 errors.push(format!("non-free models: {error}"));
             }
         }
@@ -84,7 +103,11 @@ pub fn install(application: &Path, runtime: &Path, models: &Path, mode: &str) ->
         Ok(())
     } else {
         let message = errors.join("; ");
-        writeln!(io::stdout(), "IMAGE2X_INSTALL_ERROR {}", message.replace(['\r', '\n'], " "))?;
+        writeln!(
+            io::stdout(),
+            "IMAGE2X_INSTALL_ERROR {}",
+            message.replace(['\r', '\n'], " ")
+        )?;
         io::stdout().flush()?;
         Err(io::Error::other(message))
     }

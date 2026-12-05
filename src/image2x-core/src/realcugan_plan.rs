@@ -129,13 +129,26 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
             -1
         };
         let mut args = vec![
-            "-i".into(), input.clone(), "-o".into(), output.clone(),
-            "-s".into(), initial_scale.to_string(), "-n".into(), denoise.to_string(),
+            "-i".into(),
+            input.clone(),
+            "-o".into(),
+            output.clone(),
+            "-s".into(),
+            initial_scale.to_string(),
+            "-n".into(),
+            denoise.to_string(),
         ];
         if let Some(settings) = &request.settings {
-            let device = settings.devices.get(stages.len()).or_else(|| {
-                if settings.devices.len() == 1 { settings.devices.first() } else { None }
-            })
+            let device = settings
+                .devices
+                .get(stages.len())
+                .or_else(|| {
+                    if settings.devices.len() == 1 {
+                        settings.devices.first()
+                    } else {
+                        None
+                    }
+                })
                 .ok_or("missing Real-CUGAN GPU settings for a pass")?;
             if device.tile.is_empty() || device.gpu.is_empty() {
                 return Err("invalid Real-CUGAN GPU settings".into());
@@ -144,13 +157,24 @@ pub fn plan(request: &RealcuganPlanRequest) -> Result<RealcuganPlan, String> {
                 args.push("-x".into());
             }
             if settings.multi_gpu {
-                args.extend(["-j".into(), "1:1:1".into(),
-                    "-g".into(), device.gpu.clone(), "-t".into(), device.tile.clone()]);
+                args.extend([
+                    "-j".into(),
+                    "1:1:1".into(),
+                    "-g".into(),
+                    device.gpu.clone(),
+                    "-t".into(),
+                    device.tile.clone(),
+                ]);
             } else {
                 if device.gpu != "auto" {
                     args.extend(["-g".into(), device.gpu.clone()]);
                 }
-                args.extend(["-t".into(), device.tile.clone(), "-j".into(), "1:1:1".into()]);
+                args.extend([
+                    "-t".into(),
+                    device.tile.clone(),
+                    "-j".into(),
+                    "1:1:1".into(),
+                ]);
             }
             let variant = match settings.variant {
                 0 => "models-se",

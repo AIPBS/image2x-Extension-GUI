@@ -80,7 +80,9 @@ pub fn serve(action: u8, application: &Path) -> io::Result<()> {
         let cleanup = gate.confirm();
         let message = match &cleanup {
             Ok(()) => format!("unable to watch finish cancellation: {error}"),
-            Err(failure) => format!("unable to watch finish cancellation: {error}; cleanup gate: {failure}"),
+            Err(failure) => {
+                format!("unable to watch finish cancellation: {error}; cleanup gate: {failure}")
+            }
         };
         return write_response(json!({
             "ok": false,
@@ -138,7 +140,9 @@ pub fn serve(action: u8, application: &Path) -> io::Result<()> {
         }
     }
     let response = match result {
-        Ok(()) => json!({"ok":true, "cleanup_confirmed":cleanup_confirmed, "child_started":child_started}),
+        Ok(()) => {
+            json!({"ok":true, "cleanup_confirmed":cleanup_confirmed, "child_started":child_started})
+        }
         Err(message) => {
             json!({"ok":false, "message":message, "cleanup_confirmed":cleanup_confirmed, "child_started":child_started})
         }

@@ -30,14 +30,26 @@ impl Lease {
     }
 
     fn register_with_scope(id: &str, engine: &'static str, video: bool) -> Result<Self, String> {
-        let mut active = ACTIVE.get_or_init(Default::default).lock()
+        let mut active = ACTIVE
+            .get_or_init(Default::default)
+            .lock()
             .map_err(|_| "waifu retry registry is poisoned")?;
         if active.contains_key(id) {
             return Err("waifu retry request is already active".into());
         }
         let generation = Arc::new(AtomicU64::new(0));
-        active.insert(id.to_owned(), Entry { engine, generation: Arc::clone(&generation), video });
-        Ok(Self { id: id.to_owned(), generation })
+        active.insert(
+            id.to_owned(),
+            Entry {
+                engine,
+                generation: Arc::clone(&generation),
+                video,
+            },
+        );
+        Ok(Self {
+            id: id.to_owned(),
+            generation,
+        })
     }
 
     pub(crate) fn current(&self) -> u64 {
@@ -61,10 +73,15 @@ pub(crate) fn force_all() -> Result<usize, String> {
 }
 
 pub(crate) fn force_for(engine: &str) -> Result<usize, String> {
-    let active = ACTIVE.get_or_init(Default::default).lock()
+    let active = ACTIVE
+        .get_or_init(Default::default)
+        .lock()
         .map_err(|_| "waifu retry registry is poisoned")?;
     let mut count = 0;
-    for entry in active.values().filter(|entry| !entry.video && entry.engine == engine) {
+    for entry in active
+        .values()
+        .filter(|entry| !entry.video && entry.engine == engine)
+    {
         entry.generation.fetch_add(1, Ordering::AcqRel);
         count += 1;
     }
@@ -76,14 +93,28 @@ pub(crate) fn force_job(id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     Ok(crate::frame_cancel::while_active(id, || {
-        let active = ACTIVE.get_or_init(Default::default).lock()
+        let active = ACTIVE
+            .get_or_init(Default::default)
+            .lock()
             .map_err(|_| "waifu retry registry is poisoned")?;
-        if let Some(entry) = active.get(id).filter(|entry| !entry.video && matches!(entry.engine,
-            "waifu2x-ncnn-vulkan" | "waifu2x-caffe" | "waifu2x-converter" | "anime4k" | "realsr-ncnn-vulkan" | "realesrgan-ncnn-vulkan" | "realcugan-ncnn-vulkan")) {
+        if let Some(entry) = active.get(id).filter(|entry| {
+            !entry.video
+                && matches!(
+                    entry.engine,
+                    "waifu2x-ncnn-vulkan"
+                        | "waifu2x-caffe"
+                        | "waifu2x-converter"
+                        | "anime4k"
+                        | "realsr-ncnn-vulkan"
+                        | "realesrgan-ncnn-vulkan"
+                        | "realcugan-ncnn-vulkan"
+                )
+        }) {
             entry.generation.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
         }
         drop(active);
         crate::srmd_retry::force_job(id)
-    })?.unwrap_or(false))
+    })?
+    .unwrap_or(false))
 }

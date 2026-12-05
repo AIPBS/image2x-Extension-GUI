@@ -50,16 +50,25 @@ pub(crate) fn plan(
             "expand" => Resize::Expand(width, height),
             _ => return Err("invalid GIF resize settings".into()),
         };
-        let scale = width.div_ceil(metadata.width).max(height.div_ceil(metadata.height)).max(1);
+        let scale = width
+            .div_ceil(metadata.width)
+            .max(height.div_ceil(metadata.height))
+            .max(1);
         (scale, Some(resize), format!("{width}x{height}"))
     } else {
         (requested as u32, None, format!("{}x", requested as u32))
     };
     let output = if request.output_path.is_empty() {
-        let source = std::path::absolute(&request.input_path).map_err(|e| format!("GIF source: {e}"))?;
-        let filename = source.file_name().and_then(|name| name.to_str()).ok_or("invalid GIF filename")?;
+        let source =
+            std::path::absolute(&request.input_path).map_err(|e| format!("GIF source: {e}"))?;
+        let filename = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid GIF filename")?;
         let base = filename.rsplit_once('.').map_or("", |(base, _)| base);
-        source.parent().ok_or("GIF source directory is missing")?
+        source
+            .parent()
+            .ok_or("GIF source directory is missing")?
             .join(format!("{base}_waifu2x_{label}_{}n.gif", request.denoise))
     } else {
         PathBuf::from(&request.output_path)
@@ -78,16 +87,20 @@ pub(crate) fn finish(
         return Ok(json!({"output_path": output}));
     };
     let source = source.to_str().ok_or("GIF source path is not UTF-8")?;
-    crate::file_outcome::movement(Some(id), Movement::FinishImage {
-        original: source.to_owned(),
-        output: output.to_owned(),
-        delete_original: policy.delete_original,
-        replace_original: policy.replace_original,
-        trash_original: policy.trash_original,
-        trash_replaced: policy.trash_replaced,
-        output_directory: policy.output_directory.clone(),
-        keep_name: policy.keep_name,
-        keep_parent: policy.keep_parent,
-        overwrite: policy.overwrite,
-    }).map_err(|e| format!("GIF completion: {e}"))
+    crate::file_outcome::movement(
+        Some(id),
+        Movement::FinishImage {
+            original: source.to_owned(),
+            output: output.to_owned(),
+            delete_original: policy.delete_original,
+            replace_original: policy.replace_original,
+            trash_original: policy.trash_original,
+            trash_replaced: policy.trash_replaced,
+            output_directory: policy.output_directory.clone(),
+            keep_name: policy.keep_name,
+            keep_parent: policy.keep_parent,
+            overwrite: policy.overwrite,
+        },
+    )
+    .map_err(|e| format!("GIF completion: {e}"))
 }

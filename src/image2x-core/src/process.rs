@@ -43,10 +43,15 @@ pub fn run_command(
     output_path: Option<&Path>,
 ) -> ProcessResult {
     run_command_inner(
-        program, args, cwd, timeout_ms, output_path,
+        program,
+        args,
+        cwd,
+        timeout_ms,
+        output_path,
         &crate::frame_cancel::Cancellation::local(),
         false,
-    ).0
+    )
+    .0
 }
 
 pub(crate) fn run_command_cancellable(
@@ -57,7 +62,15 @@ pub(crate) fn run_command_cancellable(
     output_path: Option<&Path>,
     cancellation: &crate::frame_cancel::Cancellation,
 ) -> (ProcessResult, bool) {
-    run_command_inner(program, args, cwd, timeout_ms, output_path, cancellation, true)
+    run_command_inner(
+        program,
+        args,
+        cwd,
+        timeout_ms,
+        output_path,
+        cancellation,
+        true,
+    )
 }
 
 fn run_command_inner(
@@ -70,7 +83,10 @@ fn run_command_inner(
     contain_tree: bool,
 ) -> (ProcessResult, bool) {
     let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout_ms)) else {
-        return (crate::frame_process::failure("process deadline is out of range"), true);
+        return (
+            crate::frame_process::failure("process deadline is out of range"),
+            true,
+        );
     };
     let mut result = crate::frame_process::run_generic(
         Path::new(program),
@@ -87,27 +103,42 @@ fn run_command_inner(
         // the image owner must retain outputs on every unsuccessful path.
         let containment_error = result.diagnostic;
         result = crate::frame_process::run_generic(
-            Path::new(program), args, cwd, deadline, cancellation, false,
+            Path::new(program),
+            args,
+            cwd,
+            deadline,
+            cancellation,
+            false,
         );
         cleanup_confirmed = !result.started;
         if !result.started && !containment_error.is_empty() {
-            result.diagnostic.push_str(&format!("; contained start also failed: {containment_error}"));
+            result.diagnostic.push_str(&format!(
+                "; contained start also failed: {containment_error}"
+            ));
         }
     }
     if result.started && result.finished && !cancellation.is_cancelled() {
         result.output_valid = output_path
-            .map(|path| std::fs::metadata(path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false))
+            .map(|path| {
+                std::fs::metadata(path)
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false)
+            })
             .unwrap_or(true);
     }
-    if result.started && result.finished && !result.timed_out && result.exit_code == Some(0)
-        && !result.output_valid && result.diagnostic.is_empty()
+    if result.started
+        && result.finished
+        && !result.timed_out
+        && result.exit_code == Some(0)
+        && !result.output_valid
+        && result.diagnostic.is_empty()
     {
         result.diagnostic = "process completed without a non-empty output file".to_owned();
     }
     (result, cleanup_confirmed)
 }
-mod image_job;
 mod image_direct;
+mod image_job;
 pub(crate) use image_job::run_image_job_cancellable;
 pub(crate) use image_job::run_image_job_in_scope;
 pub(crate) use image_job::run_image_job_in_scope_with_allocator;
@@ -120,7 +151,11 @@ pub fn run_image_job(
     retry_count: u32,
 ) -> ProcessResult {
     run_image_job_cancellable(
-        program, cwd, stages, timeout_ms, retry_count,
+        program,
+        cwd,
+        stages,
+        timeout_ms,
+        retry_count,
         &crate::frame_cancel::Cancellation::local(),
         None,
     )

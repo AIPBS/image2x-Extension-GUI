@@ -55,9 +55,12 @@ pub fn plan(request: &SrmdPlanRequest) -> Result<RealcuganPlan, String> {
             stage.args.extend(["-g".into(), gpu.clone()]);
         }
         stage.args.extend([
-            "-t".into(), device.tile.to_string(),
-            "-m".into(), request.model_path.clone(),
-            "-j".into(), "1:1:1".into(),
+            "-t".into(),
+            device.tile.to_string(),
+            "-m".into(),
+            request.model_path.clone(),
+            "-j".into(),
+            "1:1:1".into(),
         ]);
     }
     Ok(plan)

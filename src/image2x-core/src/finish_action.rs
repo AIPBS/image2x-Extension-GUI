@@ -229,7 +229,11 @@ pub(crate) fn perform(
         return Err("invalid shutdown marker".into());
     }
     match std::fs::symlink_metadata(application_directory.join("AutoShutDown_W2xEX")) {
-        Ok(_) => return Err("shutdown marker already exists; previous recovery was not completed".into()),
+        Ok(_) => {
+            return Err(
+                "shutdown marker already exists; previous recovery was not completed".into(),
+            )
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("unable to inspect shutdown marker: {error}")),
     }
@@ -284,7 +288,13 @@ pub(crate) fn perform(
     let outcome = if cancellation.is_cancelled() {
         Err("finish action cancelled".into())
     } else {
-        crate::finish_guard::run(action, application_directory, cancellation, cleanup, dispatch_may_have_started)
+        crate::finish_guard::run(
+            action,
+            application_directory,
+            cancellation,
+            cleanup,
+            dispatch_may_have_started,
+        )
     };
     if let (Err(message), Some(marker)) = (outcome.as_ref(), marker) {
         if !cleanup.load(std::sync::atomic::Ordering::Acquire)

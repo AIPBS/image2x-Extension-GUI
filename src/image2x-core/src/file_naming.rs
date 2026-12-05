@@ -40,7 +40,9 @@ pub(crate) fn image_names(
     let (base, extension) = filename(input)?;
     let directory = folder(source)?;
     let name = |dimensions: &str| match denoise {
-        Some(denoise) => format!("{directory}/{base}_waifu2x_{dimensions}_{denoise}n_{extension}.png"),
+        Some(denoise) => {
+            format!("{directory}/{base}_waifu2x_{dimensions}_{denoise}n_{extension}.png")
+        }
         None => format!("{directory}/{base}_waifu2x_{dimensions}_{extension}.png"),
     };
     let output = name(&format!("{scale}x"));
@@ -73,10 +75,20 @@ pub(crate) fn video_names(path: &str) -> io::Result<Value> {
 
 pub(crate) fn video_clip_name(path: &str, token: &str, reservation: &str) -> io::Result<Value> {
     if token.is_empty() || token.len() > 32 || !token.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "invalid clip folder token"));
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid clip folder token",
+        ));
     }
-    if reservation.len() != 36 || !reservation.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-') {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "invalid clip reservation identity"));
+    if reservation.len() != 36
+        || !reservation
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid clip reservation identity",
+        ));
     }
     let directory = folder(path)?;
     let name = format!("{token}_{reservation}_VideoClipsWaifu2xEX");
@@ -86,12 +98,17 @@ pub(crate) fn video_clip_name(path: &str, token: &str, reservation: &str) -> io:
         Ok(()) => {
             use std::io::Write;
             let result = (|| -> io::Result<()> {
-                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&marker)?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&marker)?;
                 file.write_all(reservation.as_bytes())?;
                 file.sync_all()
             })();
             if let Err(error) = result {
-                return Err(io::Error::other(format!("clip reservation could not be confirmed at {candidate}: {error}")));
+                return Err(io::Error::other(format!(
+                    "clip reservation could not be confirmed at {candidate}: {error}"
+                )));
             }
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -99,7 +116,9 @@ pub(crate) fn video_clip_name(path: &str, token: &str, reservation: &str) -> io:
                 || !std::fs::symlink_metadata(&marker)?.file_type().is_file()
                 || std::fs::read(&marker)? != reservation.as_bytes()
             {
-                return Err(io::Error::other(format!("clip reservation ownership is unconfirmed at {candidate}")));
+                return Err(io::Error::other(format!(
+                    "clip reservation ownership is unconfirmed at {candidate}"
+                )));
             }
         }
         Err(error) => return Err(error),
@@ -111,19 +130,36 @@ pub(crate) fn replacement_name(original: &str, output: &str) -> io::Result<Value
     let (base, _) = filename(original)?;
     let (_, extension) = filename(output)?;
     if base.is_empty() || extension.is_empty() {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "invalid replacement file name"));
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid replacement file name",
+        ));
     }
     if std::fs::canonicalize(original)? == std::fs::canonicalize(output)? {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "replacement output aliases the original"));
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "replacement output aliases the original",
+        ));
     }
     Ok(json!({"path": format!("{}/{base}.{extension}", folder(original)?)}))
 }
 
-pub(crate) fn video_output_name(path: &str, dimensions: &str, denoise: Option<i32>) -> io::Result<Value> {
+pub(crate) fn video_output_name(
+    path: &str,
+    dimensions: &str,
+    denoise: Option<i32>,
+) -> io::Result<Value> {
     if dimensions.is_empty() || dimensions.contains(['/', '\\']) {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "invalid video dimensions"));
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid video dimensions",
+        ));
     }
     let (base, extension) = filename(path)?;
-    let noise = denoise.map(|value| format!("{value}n_")).unwrap_or_default();
-    Ok(json!({"path": format!("{}/{base}_waifu2x_{dimensions}_{noise}{extension}.mp4", folder(path)?)}))
+    let noise = denoise
+        .map(|value| format!("{value}n_"))
+        .unwrap_or_default();
+    Ok(
+        json!({"path": format!("{}/{base}_waifu2x_{dimensions}_{noise}{extension}.mp4", folder(path)?)}),
+    )
 }

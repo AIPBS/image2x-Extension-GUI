@@ -74,7 +74,15 @@ pub(crate) fn run_request(
     } else {
         None
     };
-    run(application, &mut job, request, id, deadline, &cancellation, gpu_lease.as_ref())
+    run(
+        application,
+        &mut job,
+        request,
+        id,
+        deadline,
+        &cancellation,
+        gpu_lease.as_ref(),
+    )
 }
 
 fn path_string(path: &Path) -> Result<String, String> {
@@ -102,152 +110,173 @@ pub(crate) fn run(
     }
     let mut gif = extract(&job.input, deadline, cancellation)?;
     let result = (|| -> Result<Value, String> {
-    if request.requested_scale.is_some() {
-        let (scale, resize, output) = crate::gif_policy::plan(request, &gif.metadata)?;
-        job.scale = scale;
-        job.resize = resize;
-        job.output = output;
-    }
-    let (input, scale) = crate::gif_engine::scale(
-        application, id, request, &gif.frames(), gif.metadata.delays.len(),
-        job.scale, deadline, cancellation, gpu_lease,
-    )?;
-
-    let mut args = Vec::new();
-    for (index, delay) in gif.metadata.delays.iter().enumerate() {
-        args.extend([
-            "-dispose".into(),
-            "background".into(),
-            "-delay".into(),
-            delay.to_string(),
-            path_string(&input.join(format!("{:08}.png", index + 1)))?,
-        ]);
-    }
-    if !job.disable_resize {
-        let geometry = match &job.resize {
-            Some(Resize::Exact(w, h)) => Some(format!("{w}x{h}!")),
-            Some(Resize::Fit(w, h)) => Some(format!("{w}x{h}")),
-            Some(Resize::Expand(w, h)) if w > h => Some(w.to_string()),
-            Some(Resize::Expand(_, h)) => Some(format!("x{h}")),
-            None if scale != job.scale => Some(format!(
-                "{}x{}!",
-                gif.metadata
-                    .width
-                    .checked_mul(job.scale)
-                    .ok_or("GIF width overflow")?,
-                gif.metadata
-                    .height
-                    .checked_mul(job.scale)
-                    .ok_or("GIF height overflow")?
-            )),
-            None => None,
-        };
-        if let Some(geometry) = geometry {
-            args.extend(["-resize".into(), geometry]);
+        if request.requested_scale.is_some() {
+            let (scale, resize, output) = crate::gif_policy::plan(request, &gif.metadata)?;
+            job.scale = scale;
+            job.resize = resize;
+            job.output = output;
         }
-    }
-    // The existing Qt GIF assembler always requests infinite looping.
-    args.extend(["-loop".into(), "0".into(), "assembled.gif".into()]);
-    let cwd = input.parent().ok_or("workspace has no parent")?;
-    command(Path::new("convert"), &args, cwd, deadline, cancellation)?;
-    let mut assembled = cwd.join("assembled.gif");
-    if job.optimize {
-        command(
-            Path::new("gifsicle"),
-            &[
-                "-O3".into(),
-                "-i".into(),
-                "assembled.gif".into(),
-                "-o".into(),
-                "optimized.gif".into(),
-            ],
-            cwd,
+        let (input, scale) = crate::gif_engine::scale(
+            application,
+            id,
+            request,
+            &gif.frames(),
+            gif.metadata.delays.len(),
+            job.scale,
             deadline,
             cancellation,
+            gpu_lease,
         )?;
-        let optimized = cwd.join("optimized.gif");
-        if fs::metadata(&optimized)
-            .map_err(|e| format!("optimized GIF: {e}"))?
-            .len()
-            < fs::metadata(&assembled)
-                .map_err(|e| format!("assembled GIF: {e}"))?
-                .len()
-        {
-            assembled = optimized;
+
+        let mut args = Vec::new();
+        for (index, delay) in gif.metadata.delays.iter().enumerate() {
+            args.extend([
+                "-dispose".into(),
+                "background".into(),
+                "-delay".into(),
+                delay.to_string(),
+                path_string(&input.join(format!("{:08}.png", index + 1)))?,
+            ]);
         }
-    }
-    let mut source = fs::File::open(&assembled).map_err(|e| format!("assembled GIF: {e}"))?;
-    let mut header = [0; 6];
-    source
-        .read_exact(&mut header)
-        .map_err(|e| format!("assembled GIF: {e}"))?;
-    if &header != b"GIF87a" && &header != b"GIF89a" {
-        return Err("invalid assembled GIF".into());
-    }
-    drop(source);
-    let parent = job
-        .output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let parent = fs::canonicalize(parent).map_err(|e| format!("output directory: {e}"))?;
-    let name = job.output.file_name().ok_or("output filename is missing")?;
-    let destination = parent.join(name);
-    // The temporary file is created alongside the final destination, so its
-    // hard link publishes atomically without overwriting an existing file.
-    let mut temporary = None;
-    for n in 0..128 {
-        let directory = parent.join(format!(".image2x-gif-{}-{n}.tmp", std::process::id()));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        match builder.create(&directory) {
-            Ok(()) => {
-                temporary = Some(directory);
-                break;
+        if !job.disable_resize {
+            let geometry = match &job.resize {
+                Some(Resize::Exact(w, h)) => Some(format!("{w}x{h}!")),
+                Some(Resize::Fit(w, h)) => Some(format!("{w}x{h}")),
+                Some(Resize::Expand(w, h)) if w > h => Some(w.to_string()),
+                Some(Resize::Expand(_, h)) => Some(format!("x{h}")),
+                None if scale != job.scale => Some(format!(
+                    "{}x{}!",
+                    gif.metadata
+                        .width
+                        .checked_mul(job.scale)
+                        .ok_or("GIF width overflow")?,
+                    gif.metadata
+                        .height
+                        .checked_mul(job.scale)
+                        .ok_or("GIF height overflow")?
+                )),
+                None => None,
+            };
+            if let Some(geometry) = geometry {
+                args.extend(["-resize".into(), geometry]);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("output staging: {e}")),
         }
-    }
-    let directory = temporary.ok_or("unable to reserve output staging directory")?;
-    let temp_path = directory.join("output");
-    let publish = (|| -> Result<(), String> {
-        let mut staged = OpenOptions::new().write(true).create_new(true).open(&temp_path)
-            .map_err(|e| format!("output staging: {e}"))?;
-        let mut source = fs::File::open(&assembled).map_err(|e| e.to_string())?;
-        std::io::copy(&mut source, &mut staged).map_err(|e| format!("output staging: {e}"))?;
-        staged.flush().map_err(|e| format!("output staging: {e}"))?;
-        // The registry lock covers only this no-clobber link, not disposition
-        // or any external process. A later cancellation is rejected.
-        cancellation.commit(|| {
-            fs::hard_link(&temp_path, &destination)
-                .map_err(|e| format!("output publication: {e}"))
-        })
-    })();
-    let cleanup = (|| -> Result<(), String> {
-        match fs::remove_file(&temp_path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("output staging retained at {}: {e}", directory.display())),
+        // The existing Qt GIF assembler always requests infinite looping.
+        args.extend(["-loop".into(), "0".into(), "assembled.gif".into()]);
+        let cwd = input.parent().ok_or("workspace has no parent")?;
+        command(Path::new("convert"), &args, cwd, deadline, cancellation)?;
+        let mut assembled = cwd.join("assembled.gif");
+        if job.optimize {
+            command(
+                Path::new("gifsicle"),
+                &[
+                    "-O3".into(),
+                    "-i".into(),
+                    "assembled.gif".into(),
+                    "-o".into(),
+                    "optimized.gif".into(),
+                ],
+                cwd,
+                deadline,
+                cancellation,
+            )?;
+            let optimized = cwd.join("optimized.gif");
+            if fs::metadata(&optimized)
+                .map_err(|e| format!("optimized GIF: {e}"))?
+                .len()
+                < fs::metadata(&assembled)
+                    .map_err(|e| format!("assembled GIF: {e}"))?
+                    .len()
+            {
+                assembled = optimized;
+            }
         }
-        fs::remove_dir(&directory)
-            .map_err(|e| format!("output staging retained at {}: {e}", directory.display()))
-    })();
-    match (publish, cleanup) {
-        (Err(error), Err(cleanup)) => return Err(format!("{error}; {cleanup}")),
-        (Err(error), _) => return Err(error),
-        (Ok(()), Err(error)) => return Err(format!("{error}; GIF published at {}", destination.display())),
-        (Ok(()), Ok(())) => {}
-    }
-    if request.requested_scale.is_none() && request.finish.is_none() {
-        return Ok(serde_json::json!({"output_path": request.output_path}));
-    }
-    let policy = request.finish.as_ref().or_else(|| {
-        request.requested_scale.map(|_| &request.disposition)
-    });
-    crate::gif_policy::finish(id, &job.input, &destination, policy)
-        .map_err(|error| format!("{error}; published GIF was at {}", destination.display()))
+        let mut source = fs::File::open(&assembled).map_err(|e| format!("assembled GIF: {e}"))?;
+        let mut header = [0; 6];
+        source
+            .read_exact(&mut header)
+            .map_err(|e| format!("assembled GIF: {e}"))?;
+        if &header != b"GIF87a" && &header != b"GIF89a" {
+            return Err("invalid assembled GIF".into());
+        }
+        drop(source);
+        let parent = job
+            .output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let parent = fs::canonicalize(parent).map_err(|e| format!("output directory: {e}"))?;
+        let name = job.output.file_name().ok_or("output filename is missing")?;
+        let destination = parent.join(name);
+        // The temporary file is created alongside the final destination, so its
+        // hard link publishes atomically without overwriting an existing file.
+        let mut temporary = None;
+        for n in 0..128 {
+            let directory = parent.join(format!(".image2x-gif-{}-{n}.tmp", std::process::id()));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            match builder.create(&directory) {
+                Ok(()) => {
+                    temporary = Some(directory);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("output staging: {e}")),
+            }
+        }
+        let directory = temporary.ok_or("unable to reserve output staging directory")?;
+        let temp_path = directory.join("output");
+        let publish = (|| -> Result<(), String> {
+            let mut staged = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+                .map_err(|e| format!("output staging: {e}"))?;
+            let mut source = fs::File::open(&assembled).map_err(|e| e.to_string())?;
+            std::io::copy(&mut source, &mut staged).map_err(|e| format!("output staging: {e}"))?;
+            staged.flush().map_err(|e| format!("output staging: {e}"))?;
+            // The registry lock covers only this no-clobber link, not disposition
+            // or any external process. A later cancellation is rejected.
+            cancellation.commit(|| {
+                fs::hard_link(&temp_path, &destination)
+                    .map_err(|e| format!("output publication: {e}"))
+            })
+        })();
+        let cleanup = (|| -> Result<(), String> {
+            match fs::remove_file(&temp_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "output staging retained at {}: {e}",
+                        directory.display()
+                    ))
+                }
+            }
+            fs::remove_dir(&directory)
+                .map_err(|e| format!("output staging retained at {}: {e}", directory.display()))
+        })();
+        match (publish, cleanup) {
+            (Err(error), Err(cleanup)) => return Err(format!("{error}; {cleanup}")),
+            (Err(error), _) => return Err(error),
+            (Ok(()), Err(error)) => {
+                return Err(format!(
+                    "{error}; GIF published at {}",
+                    destination.display()
+                ))
+            }
+            (Ok(()), Ok(())) => {}
+        }
+        if request.requested_scale.is_none() && request.finish.is_none() {
+            return Ok(serde_json::json!({"output_path": request.output_path}));
+        }
+        let policy = request
+            .finish
+            .as_ref()
+            .or_else(|| request.requested_scale.map(|_| &request.disposition));
+        crate::gif_policy::finish(id, &job.input, &destination, policy)
+            .map_err(|error| format!("{error}; published GIF was at {}", destination.display()))
     })();
     result.map_err(|error| gif.retain_if_unconfirmed(error))
 }

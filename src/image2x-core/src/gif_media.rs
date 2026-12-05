@@ -48,7 +48,10 @@ impl ExtractedGif {
     pub(crate) fn retain_if_unconfirmed(&mut self, error: String) -> String {
         if error.contains("process cleanup unconfirmed") {
             self.retain();
-            format!("{error}; workspace retained at {}", self.directory.display())
+            format!(
+                "{error}; workspace retained at {}",
+                self.directory.display()
+            )
         } else {
             error
         }
@@ -115,7 +118,9 @@ pub(crate) fn command(
     if result.started && !result.finished {
         return Err(format!(
             "process cleanup unconfirmed for {}: {} {}",
-            executable.display(), result.diagnostic, result.stderr
+            executable.display(),
+            result.diagnostic,
+            result.stderr
         ));
     }
     if !result.started
@@ -251,7 +256,8 @@ pub(crate) fn extract(
         &result.directory,
         deadline,
         cancellation,
-    ).map_err(|error| result.retain_if_unconfirmed(error))?;
+    )
+    .map_err(|error| result.retain_if_unconfirmed(error))?;
     let probe: Probe = serde_json::from_str(&output).map_err(|e| format!("GIF metadata: {e}"))?;
     if probe.streams.len() != 1 || probe.packets.is_empty() || probe.packets.len() > MAX_FRAMES {
         return Err("GIF must have one video stream and 1 to 4096 frames".into());
@@ -315,7 +321,8 @@ pub(crate) fn extract(
         &result.directory,
         deadline,
         cancellation,
-    ).map_err(|error| result.retain_if_unconfirmed(error))?;
+    )
+    .map_err(|error| result.retain_if_unconfirmed(error))?;
     let frames = fs::read_dir(result.frames())
         .map_err(|e| format!("frame directory: {e}"))?
         .collect::<Result<Vec<_>, _>>()

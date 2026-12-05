@@ -1,12 +1,15 @@
 //! Parallel device batches inside an owned animation workspace.
+use crate::animation_engine::{self, Device, EngineRequest, EngineResult};
+use crate::frame_cancel::Cancellation;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-use crate::animation_engine::{self, Device, EngineRequest, EngineResult};
-use crate::frame_cancel::Cancellation;
 
-pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant,
+pub(crate) fn run(
+    application: &Path,
+    request: &EngineRequest,
+    deadline: Instant,
     cancel: &Cancellation,
     progress: &mut dyn FnMut(usize, usize, u64, &Path, &Path, bool) -> Result<(), String>,
 ) -> Result<EngineResult, String> {
@@ -15,20 +18,31 @@ pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant
         "waifu2x-converter" => "waifu2x-converter",
         _ => return Err("unsupported parallel animation engine".into()),
     };
-    let root = fs::canonicalize(&request.workspace).map_err(|e| format!("animation workspace: {e}"))?;
+    let root =
+        fs::canonicalize(&request.workspace).map_err(|e| format!("animation workspace: {e}"))?;
     let input = fs::canonicalize(&request.input).map_err(|e| format!("animation frames: {e}"))?;
     if input == root || !input.starts_with(&root) {
         return Err("animation frames must be inside their workspace".into());
     }
-    let mut entries = fs::read_dir(&input).map_err(|e| format!("animation frames: {e}"))?
-        .collect::<Result<Vec<_>, _>>().map_err(|e| format!("animation frames: {e}"))?;
+    let mut entries = fs::read_dir(&input)
+        .map_err(|e| format!("animation frames: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("animation frames: {e}"))?;
     entries.sort_by_key(|entry| entry.file_name());
     if entries.is_empty() || entries.len() != request.expected_frames {
         return Err("animation frame count does not match metadata".into());
     }
     for entry in &entries {
-        if !entry.file_type().map_err(|e| format!("animation frame: {e}"))?.is_file()
-            || entry.path().extension().and_then(|s| s.to_str()).is_none_or(|s| !s.eq_ignore_ascii_case("png")) {
+        if !entry
+            .file_type()
+            .map_err(|e| format!("animation frame: {e}"))?
+            .is_file()
+            || entry
+                .path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_none_or(|s| !s.eq_ignore_ascii_case("png"))
+        {
             return Err("animation frame is not a regular PNG".into());
         }
     }
@@ -53,20 +67,37 @@ pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant
             fs::create_dir(&frames).map_err(|e| format!("reserve animation frames: {e}"))?;
             let mut names = Vec::new();
             for entry in entries.iter().skip(index).step_by(count) {
-                if cancel.is_cancelled() { return Err("animation processing cancelled".into()); }
-                let mut source = fs::File::open(entry.path()).map_err(|e| format!("animation frame: {e}"))?;
-                let mut target = OpenOptions::new().write(true).create_new(true).open(frames.join(entry.file_name()))
+                if cancel.is_cancelled() {
+                    return Err("animation processing cancelled".into());
+                }
+                let mut source =
+                    fs::File::open(entry.path()).map_err(|e| format!("animation frame: {e}"))?;
+                let mut target = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(frames.join(entry.file_name()))
                     .map_err(|e| format!("reserve animation frame: {e}"))?;
-                std::io::copy(&mut source, &mut target).map_err(|e| format!("copy animation frame: {e}"))?;
+                std::io::copy(&mut source, &mut target)
+                    .map_err(|e| format!("copy animation frame: {e}"))?;
                 names.push(entry.file_name());
             }
             let batch = EngineRequest {
-                id: format!("{}-device-{index}", request.id), engine: request.engine.clone(),
-                input: frames, workspace: dir, expected_frames: names.len(), scale: request.scale,
-                denoise: request.denoise, model: request.model.clone(), tta: request.tta,
-                always_use_2x: request.always_use_2x, threads: request.threads.clone(),
-                retry_count: request.retry_count, force_retry_count: request.force_retry_count,
-                converter: request.converter.clone(), converter_devices: Vec::new(), anime: request.anime.clone(),
+                id: format!("{}-device-{index}", request.id),
+                engine: request.engine.clone(),
+                input: frames,
+                workspace: dir,
+                expected_frames: names.len(),
+                scale: request.scale,
+                denoise: request.denoise,
+                model: request.model.clone(),
+                tta: request.tta,
+                always_use_2x: request.always_use_2x,
+                threads: request.threads.clone(),
+                retry_count: request.retry_count,
+                force_retry_count: request.force_retry_count,
+                converter: request.converter.clone(),
+                converter_devices: Vec::new(),
+                anime: request.anime.clone(),
                 caffe: None,
             };
             batches.push((batch, device.clone(), names));
@@ -78,30 +109,61 @@ pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant
             let mut results = Vec::new();
             let mut errors = Vec::new();
             for group in batches.chunks(limit) {
-                if interrupted.is_cancelled() { break; }
-                let workers: Vec<_> = group.iter().map(|(batch, device, _)| {
-                    let interrupted = &interrupted;
-                    scope.spawn(move || animation_engine::run_with_retry_policy(
-                        application, batch, deadline, interrupted,
-                        &mut |_| Ok(Device { gpu: Some(device.id.clone()), tile: Some(device.tile.to_string()) }),
-                        &mut |_, _, _, _, _, _| Ok(()), false))
-                }).collect();
+                if interrupted.is_cancelled() {
+                    break;
+                }
+                let workers: Vec<_> = group
+                    .iter()
+                    .map(|(batch, device, _)| {
+                        let interrupted = &interrupted;
+                        scope.spawn(move || {
+                            animation_engine::run_with_retry_policy(
+                                application,
+                                batch,
+                                deadline,
+                                interrupted,
+                                &mut |_| {
+                                    Ok(Device {
+                                        gpu: Some(device.id.clone()),
+                                        tile: Some(device.tile.to_string()),
+                                    })
+                                },
+                                &mut |_, _, _, _, _, _| Ok(()),
+                                false,
+                            )
+                        })
+                    })
+                    .collect();
                 for worker in workers {
                     match worker.join() {
                         Ok(Ok(result)) => results.push(result),
                         Ok(Err(error)) => errors.push(error),
-                        Err(_) => errors.push("animation worker failed; cleanup unconfirmed".into()),
+                        Err(_) => {
+                            errors.push("animation worker failed; cleanup unconfirmed".into())
+                        }
                     }
                 }
-                if !errors.is_empty() { break; }
+                if !errors.is_empty() {
+                    break;
+                }
             }
-            if cancel.is_cancelled() { errors.push("animation processing cancelled".into()); }
-            if errors.is_empty() { Ok(results) } else { Err(errors.join("; ")) }
+            if cancel.is_cancelled() {
+                errors.push("animation processing cancelled".into());
+            }
+            if errors.is_empty() {
+                Ok(results)
+            } else {
+                Err(errors.join("; "))
+            }
         });
         let next = lease.generation.load(Ordering::Acquire);
         if let Err(error) = &results {
-            if error.contains("cleanup unconfirmed") { return Err(error.clone()); }
-            if next == generation || cancel.is_cancelled() { return Err(error.clone()); }
+            if error.contains("cleanup unconfirmed") {
+                return Err(error.clone());
+            }
+            if next == generation || cancel.is_cancelled() {
+                return Err(error.clone());
+            }
         }
         if next != generation {
             fs::remove_dir_all(&work).map_err(|e| format!("animation retry cleanup: {e}"))?;
@@ -110,8 +172,12 @@ pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant
         }
         'collect: for ((_, _, names), result) in batches.into_iter().zip(results?) {
             for name in names {
-                if cancel.is_cancelled() { return Err("animation processing cancelled".into()); }
-                if lease.generation.load(Ordering::Acquire) != generation { break 'collect; }
+                if cancel.is_cancelled() {
+                    return Err("animation processing cancelled".into());
+                }
+                if lease.generation.load(Ordering::Acquire) != generation {
+                    break 'collect;
+                }
                 fs::rename(result.frames.join(&name), merged.join(name))
                     .map_err(|e| format!("collect animation frame: {e}"))?;
             }
@@ -122,7 +188,9 @@ pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant
             generation = next;
             continue;
         }
-        if cancel.is_cancelled() { return Err("animation processing cancelled".into()); }
+        if cancel.is_cancelled() {
+            return Err("animation processing cancelled".into());
+        }
         progress(0, 1, attempt, &input, &merged, true)?;
         let next = lease.generation.load(Ordering::Acquire);
         if next != generation {
@@ -130,7 +198,12 @@ pub(crate) fn run(application: &Path, request: &EngineRequest, deadline: Instant
             generation = next;
             continue;
         }
-        if cancel.is_cancelled() { return Err("animation processing cancelled".into()); }
-        return Ok(EngineResult { frames: merged, scale: request.scale });
+        if cancel.is_cancelled() {
+            return Err("animation processing cancelled".into());
+        }
+        return Ok(EngineResult {
+            frames: merged,
+            scale: request.scale,
+        });
     }
 }

@@ -213,7 +213,7 @@ fn apply(state: &mut State, request: Request) -> Result<Value, String> {
                 first_by_path.entry(&record.fullpath).or_insert(record);
             }
             return Ok(json!({"revision": state.revision, "records": state.records,
-                             "first_by_path": first_by_path}))
+                             "first_by_path": first_by_path}));
         }
         Request::Lookup { fullpath, owner } => {
             return Ok(json!({

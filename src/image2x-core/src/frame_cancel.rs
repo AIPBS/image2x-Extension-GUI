@@ -22,14 +22,22 @@ impl Cancellation {
     }
 
     pub(crate) fn shared(flag: Arc<AtomicBool>) -> Self {
-        Self { id: Mutex::new(None), flag, interrupts: Vec::new() }
+        Self {
+            id: Mutex::new(None),
+            flag,
+            interrupts: Vec::new(),
+        }
     }
 
     /// A child shares the stop flag but can also be interrupted for a retry.
     pub(crate) fn interruptible(&self, generation: Arc<AtomicU64>, current: u64) -> Self {
         let mut interrupts = self.interrupts.clone();
         interrupts.push((generation, current));
-        Self { id: Mutex::new(None), flag: Arc::clone(&self.flag), interrupts }
+        Self {
+            id: Mutex::new(None),
+            flag: Arc::clone(&self.flag),
+            interrupts,
+        }
     }
 
     pub(crate) fn register(id: &str) -> Result<Self, String> {
@@ -54,19 +62,32 @@ impl Cancellation {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
-            || self.interrupts.iter().any(|(generation, current)|
-                generation.load(Ordering::Acquire) != *current)
+            || self
+                .interrupts
+                .iter()
+                .any(|(generation, current)| generation.load(Ordering::Acquire) != *current)
     }
 
     pub(crate) fn owns_id(&self, expected: &str) -> Result<bool, String> {
-        let id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;
+        let id = self
+            .id
+            .lock()
+            .map_err(|_| "cancellation token is poisoned")?;
         Ok(id.as_deref() == Some(expected))
     }
 
-    pub(crate) fn commit<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn commit<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         // Locks cover the final filesystem operation, not copying or child execution.
-        let mut id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;
-        let mut active = ACTIVE.get_or_init(Default::default).lock()
+        let mut id = self
+            .id
+            .lock()
+            .map_err(|_| "cancellation token is poisoned")?;
+        let mut active = ACTIVE
+            .get_or_init(Default::default)
+            .lock()
             .map_err(|_| "frame cancellation registry is poisoned")?;
         if self.is_cancelled() {
             return Err("image processing cancelled".into());
@@ -77,9 +98,14 @@ impl Cancellation {
         action()
     }
 
-    pub(crate) fn run_if_active<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn run_if_active<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         // Hold the registry only across publication to serialize cancellation.
-        let _active = ACTIVE.get_or_init(Default::default).lock()
+        let _active = ACTIVE
+            .get_or_init(Default::default)
+            .lock()
             .map_err(|_| "frame cancellation registry is poisoned")?;
         if self.is_cancelled() {
             return Err("image processing cancelled".into());
@@ -91,10 +117,15 @@ impl Cancellation {
         // Completion and cancellation use the same mutex. Once success commits
         // here, cancel returns false. If cancel wins first, even a child that
         // already exited successfully must have its output rejected and cleaned.
-        let mut id = self.id.lock().map_err(|_| "cancellation token is poisoned")?;
+        let mut id = self
+            .id
+            .lock()
+            .map_err(|_| "cancellation token is poisoned")?;
         if let Some(key) = id.as_ref() {
             let registry = ACTIVE.get().ok_or("cancellation registry is unavailable")?;
-            let mut active = registry.lock().map_err(|_| "frame cancellation registry is poisoned")?;
+            let mut active = registry
+                .lock()
+                .map_err(|_| "frame cancellation registry is poisoned")?;
             active.remove(key);
             *id = None;
         }
@@ -127,9 +158,14 @@ pub(crate) fn cancel(target_id: &str) -> bool {
     true
 }
 
-pub(crate) fn while_active<T>(id: &str, action: impl FnOnce() -> Result<T, String>) -> Result<Option<T>, String> {
+pub(crate) fn while_active<T>(
+    id: &str,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
     // Serialize retry signalling with cancellation without holding the lock over process work.
-    let active = ACTIVE.get_or_init(Default::default).lock()
+    let active = ACTIVE
+        .get_or_init(Default::default)
+        .lock()
         .map_err(|_| "frame cancellation registry is poisoned")?;
     match active.get(id) {
         Some(flag) if !flag.load(Ordering::Acquire) => action().map(Some),
@@ -139,7 +175,11 @@ pub(crate) fn while_active<T>(id: &str, action: impl FnOnce() -> Result<T, Strin
 
 pub(crate) fn check_registry() -> Result<(), String> {
     if let Some(registry) = ACTIVE.get() {
-        drop(registry.lock().map_err(|_| "frame cancellation registry is poisoned")?);
+        drop(
+            registry
+                .lock()
+                .map_err(|_| "frame cancellation registry is poisoned")?,
+        );
     }
     Ok(())
 }

@@ -10,8 +10,8 @@ use crate::animation_flow::AnimationFlow;
 use crate::image_media_request::ImageMediaRequest;
 use crate::realcugan_plan::RealcuganPlanRequest;
 use crate::realesrgan_plan::RealEsrganPlanRequest;
-use crate::srmd_plan::SrmdPlanRequest;
 use crate::realsr_plan::RealsrPlanRequest;
+use crate::srmd_plan::SrmdPlanRequest;
 use crate::video_media::VideoMediaRequest;
 use crate::video_orchestration::SegmentRequest;
 use crate::video_policy::VideoPolicy;
@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::animation_engine::{CaffeDevice, CaffeSettings};
-pub use crate::anime4k_image::{GpgpuModel as Anime4kGpgpuModel, Gpu as Anime4kGpu, Settings as Anime4kSettings};
+pub use crate::anime4k_image::{
+    GpgpuModel as Anime4kGpgpuModel, Gpu as Anime4kGpu, Settings as Anime4kSettings,
+};
 pub use crate::converter_image::Settings as ConverterSettings;
 pub use crate::frame_workflow::Settings as InterpolationSettings;
 pub use crate::video_prepare_media::Conversion as VideoConversion;
@@ -123,24 +125,35 @@ pub struct GifEngineSettings {
 impl std::fmt::Debug for GifEngineSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("GifEngineSettings");
-        debug.field("model", &self.model)
+        debug
+            .field("model", &self.model)
             .field("gpu", &self.gpu)
             .field("tile", &self.tile)
             .field("threads", &self.threads)
             .field("tta", &self.tta)
             .field("gpu_on_demand", &self.gpu_on_demand)
             .field("always_use_2x", &self.always_use_2x);
-        if let Some(settings) = &self.caffe { debug.field("caffe", settings); }
-        if let Some(settings) = &self.converter { debug.field("converter", settings); }
-        if let Some(settings) = &self.anime { debug.field("anime", settings); }
-        if !self.devices.is_empty() { debug.field("devices", &self.devices); }
+        if let Some(settings) = &self.caffe {
+            debug.field("caffe", settings);
+        }
+        if let Some(settings) = &self.converter {
+            debug.field("converter", settings);
+        }
+        if let Some(settings) = &self.anime {
+            debug.field("anime", settings);
+        }
+        if !self.devices.is_empty() {
+            debug.field("devices", &self.devices);
+        }
         debug.finish()
     }
 }
 
 impl GifRequest {
     pub(crate) fn uses_gpu_exchange(&self) -> bool {
-        self.engine_settings.as_ref().map_or(self.gpu_on_demand, |settings| settings.gpu_on_demand)
+        self.engine_settings
+            .as_ref()
+            .map_or(self.gpu_on_demand, |settings| settings.gpu_on_demand)
     }
 }
 

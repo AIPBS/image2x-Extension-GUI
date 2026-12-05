@@ -54,7 +54,10 @@ struct Arguments {
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
     if arguments.install_optional_caffe {
-        let runtime = arguments.runtime_directory.as_deref().context("missing runtime directory")?;
+        let runtime = arguments
+            .runtime_directory
+            .as_deref()
+            .context("missing runtime directory")?;
         return image2x_core::component_install::install_optional_caffe(runtime)
             .context("optional Caffe installation failed");
     }

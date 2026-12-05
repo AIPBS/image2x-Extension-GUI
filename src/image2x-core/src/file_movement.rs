@@ -55,7 +55,9 @@ pub fn execute(operation: Movement) -> io::Result<Value> {
             trash,
         } => {
             let naming = crate::file_naming::replacement_name(&original, &output)?;
-            let target = naming["path"].as_str().ok_or_else(|| io::Error::other("invalid replacement name"))?;
+            let target = naming["path"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("invalid replacement name"))?;
             let recovery = crate::file_replace::replace(&original, &output, target, trash)?;
             Ok(json!({"recovery": recovery}))
         }
@@ -227,14 +229,24 @@ fn move_file(source: &Path, target: &Path, overwrite: bool) -> io::Result<()> {
             Err(error) => return Err(error),
         }
         super::file_service::persist(target, source)?;
-        return fs::remove_file(source).map_err(|error| io::Error::other(format!(
-            "output copied to {}; source retained at {}: {error}", target.display(), source.display()
-        )));
+        return fs::remove_file(source).map_err(|error| {
+            io::Error::other(format!(
+                "output copied to {}; source retained at {}: {error}",
+                target.display(),
+                source.display()
+            ))
+        });
     }
     match fs::hard_link(source, target) {
-        Ok(()) => return fs::remove_file(source).map_err(|error| io::Error::other(format!(
-            "output linked at {}; source retained at {}: {error}", target.display(), source.display()
-        ))),
+        Ok(()) => {
+            return fs::remove_file(source).map_err(|error| {
+                io::Error::other(format!(
+                    "output linked at {}; source retained at {}: {error}",
+                    target.display(),
+                    source.display()
+                ))
+            })
+        }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {}
     }
@@ -251,7 +263,11 @@ fn move_file(source: &Path, target: &Path, overwrite: bool) -> io::Result<()> {
         let _ = fs::remove_file(target);
         return Err(error);
     }
-    fs::remove_file(source).map_err(|error| io::Error::other(format!(
-        "output copied to {}; source retained at {}: {error}", target.display(), source.display()
-    )))
+    fs::remove_file(source).map_err(|error| {
+        io::Error::other(format!(
+            "output copied to {}; source retained at {}: {error}",
+            target.display(),
+            source.display()
+        ))
+    })
 }

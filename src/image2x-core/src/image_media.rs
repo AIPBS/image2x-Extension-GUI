@@ -1,6 +1,6 @@
 //! Non-model image inspection, preparation, resizing and encoding.
-mod still_policy;
 mod image_inspect;
+mod still_policy;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +22,9 @@ pub(crate) struct Context<'a> {
     application_directory: PathBuf,
 }
 impl Context<'_> {
-    pub(crate) fn is_cancelled(&self) -> bool { self.cancel.is_cancelled() }
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
     pub(crate) fn encode(
         &mut self,
         input: &Path,
@@ -83,11 +85,20 @@ impl Context<'_> {
             })
         })();
         if self.cleanup_unconfirmed.get() {
-            return Err(format!("{}; image staging retained at {}", result.err().unwrap_or_else(|| "process cleanup unconfirmed".into()), temp.display()));
+            return Err(format!(
+                "{}; image staging retained at {}",
+                result
+                    .err()
+                    .unwrap_or_else(|| "process cleanup unconfirmed".into()),
+                temp.display()
+            ));
         }
         if let Err(error) = fs::remove_file(&temp) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("image staging cleanup failed at {}: {error}", temp.display()));
+                return Err(format!(
+                    "image staging cleanup failed at {}: {error}",
+                    temp.display()
+                ));
             }
         }
         result
@@ -113,7 +124,6 @@ pub(crate) fn basename(path: &Path) -> Result<&str, String> {
 pub(crate) fn extension(path: &Path) -> &str {
     path.extension().and_then(|s| s.to_str()).unwrap_or("")
 }
-
 
 pub(crate) fn run(
     id: &str,
@@ -145,7 +155,9 @@ pub(crate) fn run_in_scope(
         application_directory: application_directory.to_path_buf(),
     };
     let value = match request {
-        ImageMediaRequest::FinishStill { request } => crate::image_still::finish(&mut ctx, request)?,
+        ImageMediaRequest::FinishStill { request } => {
+            crate::image_still::finish(&mut ctx, request)?
+        }
         ImageMediaRequest::Inspect { input_path } => {
             let input = canonical_file(&input_path)?;
             let (width, height, alpha) = ctx.inspect(&input)?;
@@ -179,7 +191,13 @@ pub(crate) fn run_in_scope(
             width,
             height,
         } => still_policy::resize_plan(
-            &ctx, &input_path, requested_scale, actual_scale, custom, width, height,
+            &ctx,
+            &input_path,
+            requested_scale,
+            actual_scale,
+            custom,
+            width,
+            height,
         )?,
         ImageMediaRequest::Preprocess {
             input_path,
@@ -246,8 +264,9 @@ pub(crate) fn run_in_scope(
                     NEXT_FILE.fetch_add(1, Ordering::Relaxed)
                 ));
                 ctx.encode(&input, &tmp, "png", 100, Some(size.clone()))?;
-                ctx.cancel.run_if_active(|| fs::rename(&tmp, &input)
-                    .map_err(|e| format!("frame replacement: {e}")))?;
+                ctx.cancel.run_if_active(|| {
+                    fs::rename(&tmp, &input).map_err(|e| format!("frame replacement: {e}"))
+                })?;
             }
             json!({})
         }

@@ -81,8 +81,12 @@ fn animated_png(path: &Path) -> Result<bool, String> {
     }
 }
 pub(crate) fn apng_timing(path: &Path) -> Result<Vec<(u16, u16)>, String> {
-    Ok(crate::apng_metadata::read(path, || Ok(()))?.delays.into_iter()
-        .map(|(numerator, denominator)| (numerator, if denominator == 0 { 100 } else { denominator }))
+    Ok(crate::apng_metadata::read(path, || Ok(()))?
+        .delays
+        .into_iter()
+        .map(|(numerator, denominator)| {
+            (numerator, if denominator == 0 { 100 } else { denominator })
+        })
         .collect())
 }
 fn gif_delays(

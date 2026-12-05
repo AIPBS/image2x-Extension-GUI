@@ -1,8 +1,8 @@
 //! Startup decisions for settings creation and version migration.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,9 @@ pub struct SettingsPolicy {
 
 pub fn load(request: SettingsPolicy) -> io::Result<Value> {
     let path = std::path::absolute(&request.path)?;
-    let mut state = SETTINGS_WRITE.get_or_init(Default::default).lock()
+    let mut state = SETTINGS_WRITE
+        .get_or_init(Default::default)
+        .lock()
         .map_err(|_| io::Error::other("settings lock poisoned"))?;
     set_phase(&mut state, path.clone(), Phase::Loading)?;
     let backup_path = match request.backup_path {
@@ -37,11 +39,15 @@ pub fn load(request: SettingsPolicy) -> io::Result<Value> {
     })?;
     let first_run = metadata["exists"] == false;
     let upgrade = metadata["upgrade"] == true;
-    set_phase(&mut state, path, if first_run || upgrade {
-        Phase::Defaults(first_run)
-    } else {
-        Phase::Applying
-    })?;
+    set_phase(
+        &mut state,
+        path,
+        if first_run || upgrade {
+            Phase::Defaults(first_run)
+        } else {
+            Phase::Applying
+        },
+    )?;
     Ok(json!({
         "initialize": first_run || upgrade,
         "defaults_complete": first_run,
@@ -87,11 +93,19 @@ struct SessionState {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-enum Phase { Loading, Defaults(bool), Applying, Ready }
+enum Phase {
+    Loading,
+    Defaults(bool),
+    Applying,
+    Ready,
+}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum StoredState { Session(SessionState), Legacy(HashSet<PathBuf>) }
+enum StoredState {
+    Session(SessionState),
+    Legacy(HashSet<PathBuf>),
+}
 
 static SETTINGS_WRITE: OnceLock<Mutex<SessionState>> = OnceLock::new();
 static SETTINGS_JOURNAL: OnceLock<PathBuf> = OnceLock::new();
@@ -99,18 +113,28 @@ static SETTINGS_JOURNAL: OnceLock<PathBuf> = OnceLock::new();
 /// Load reset prohibitions for the lifetime of the owning UI session.
 pub fn configure(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty settings session path"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty settings session path",
+        ));
     }
     let state = match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<StoredState>(&bytes)? {
             StoredState::Session(state) => state,
-            StoredState::Legacy(reset_paths) => SessionState { reset_paths, phases: HashMap::new() },
+            StoredState::Legacy(reset_paths) => SessionState {
+                reset_paths,
+                phases: HashMap::new(),
+            },
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => SessionState::default(),
         Err(error) => return Err(error),
     };
-    SETTINGS_WRITE.set(Mutex::new(state)).map_err(|_| io::Error::other("settings state already configured"))?;
-    SETTINGS_JOURNAL.set(path.to_path_buf()).map_err(|_| io::Error::other("settings journal already configured"))?;
+    SETTINGS_WRITE
+        .set(Mutex::new(state))
+        .map_err(|_| io::Error::other("settings state already configured"))?;
+    SETTINGS_JOURNAL
+        .set(path.to_path_buf())
+        .map_err(|_| io::Error::other("settings journal already configured"))?;
     Ok(())
 }
 
@@ -132,9 +156,14 @@ fn set_phase(state: &mut SessionState, path: PathBuf, phase: Phase) -> io::Resul
 
 pub fn auto_save_allowed(path: &str) -> io::Result<Value> {
     if path.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty settings path"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty settings path",
+        ));
     }
-    let state = SETTINGS_WRITE.get_or_init(Default::default).lock()
+    let state = SETTINGS_WRITE
+        .get_or_init(Default::default)
+        .lock()
         .map_err(|_| io::Error::other("settings lock poisoned"))?;
     let path = std::path::absolute(path)?;
     if state.reset_paths.contains(&path) {
@@ -158,7 +187,9 @@ pub fn save(
         .map_err(|_| io::Error::other("settings lock poisoned"))?;
     let absolute_path = std::path::absolute(&path)?;
     if state.reset_paths.contains(&absolute_path) {
-        return Err(io::Error::other("settings were reset; restart before saving"));
+        return Err(io::Error::other(
+            "settings were reset; restart before saving",
+        ));
     }
     match (state.phases.get(&absolute_path), intent) {
         (Some(Phase::Ready), "normal") | (Some(Phase::Applying), "apply") => {}
@@ -220,7 +251,9 @@ pub fn reset(path: String) -> io::Result<Value> {
         Ok(value) => Ok(value),
         Err(error) => {
             if let Err(rollback) = persist_state(&previous) {
-                return Err(io::Error::other(format!("{error}; reset prohibition retained: {rollback}")));
+                return Err(io::Error::other(format!(
+                    "{error}; reset prohibition retained: {rollback}"
+                )));
             }
             *state = previous;
             Err(error)

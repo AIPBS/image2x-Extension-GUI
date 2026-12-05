@@ -18,8 +18,12 @@ pub enum WatchRequest {
         #[serde(default)]
         total: Option<i32>,
     },
-    Next { generation: u64 },
-    Cancel { generation: u64 },
+    Next {
+        generation: u64,
+    },
+    Cancel {
+        generation: u64,
+    },
 }
 
 #[derive(Default)]
@@ -47,7 +51,11 @@ fn active(generation: u64) -> Result<bool, String> {
 
 pub fn execute(request: WatchRequest) -> Result<Value, String> {
     match request {
-        WatchRequest::Start { generation, path, total } => {
+        WatchRequest::Start {
+            generation,
+            path,
+            total,
+        } => {
             if generation == 0 || path.is_empty() {
                 return Err("invalid progress watch".into());
             }

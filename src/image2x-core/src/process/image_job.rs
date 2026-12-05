@@ -13,7 +13,17 @@ pub(crate) fn run_image_job_cancellable(
     cancellation: &Cancellation,
     gpu_lease: Option<&crate::srmd_gpu::Lease>,
 ) -> ProcessResult {
-    run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, true, gpu_lease, None)
+    run_image_job(
+        program,
+        cwd,
+        stages,
+        timeout_ms,
+        retry_count,
+        cancellation,
+        true,
+        gpu_lease,
+        None,
+    )
 }
 
 /// Runs stages under a caller-owned reservation, leaving completion to the caller.
@@ -26,7 +36,13 @@ pub(crate) fn run_image_job_in_scope(
     cancellation: &Cancellation,
 ) -> ProcessResult {
     run_image_job_in_scope_with_allocator(
-        program, cwd, stages, timeout_ms, retry_count, cancellation, None,
+        program,
+        cwd,
+        stages,
+        timeout_ms,
+        retry_count,
+        cancellation,
+        None,
     )
 }
 
@@ -40,7 +56,17 @@ pub(crate) fn run_image_job_in_scope_with_allocator(
     cancellation: &Cancellation,
     allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
 ) -> ProcessResult {
-    run_image_job(program, cwd, stages, timeout_ms, retry_count, cancellation, false, None, allocator)
+    run_image_job(
+        program,
+        cwd,
+        stages,
+        timeout_ms,
+        retry_count,
+        cancellation,
+        false,
+        None,
+        allocator,
+    )
 }
 
 fn run_image_job(
@@ -54,14 +80,29 @@ fn run_image_job(
     gpu_lease: Option<&crate::srmd_gpu::Lease>,
     mut allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
 ) -> ProcessResult {
-    if !stages.is_empty() && !stages.iter().any(|stage| {
-        !stage.args.iter().any(|arg| arg == &stage.output_path)
-            || stage.args.iter().any(|arg| stages.iter().any(|other| {
-                !other.output_path.is_empty() && arg != &other.output_path
-                    && arg.contains(&other.output_path)
-            }))
-    }) {
-        return super::image_direct::run_staged(program, cwd, stages, timeout_ms, retry_count, cancellation, complete, gpu_lease, allocator);
+    if !stages.is_empty()
+        && !stages.iter().any(|stage| {
+            !stage.args.iter().any(|arg| arg == &stage.output_path)
+                || stage.args.iter().any(|arg| {
+                    stages.iter().any(|other| {
+                        !other.output_path.is_empty()
+                            && arg != &other.output_path
+                            && arg.contains(&other.output_path)
+                    })
+                })
+        })
+    {
+        return super::image_direct::run_staged(
+            program,
+            cwd,
+            stages,
+            timeout_ms,
+            retry_count,
+            cancellation,
+            complete,
+            gpu_lease,
+            allocator,
+        );
     }
     // Opaque arguments retain their original semantics and exclusive reservations.
     let mut devices = vec![None; stages.len()];
@@ -202,9 +243,9 @@ fn run_image_job(
                 if !last_result.diagnostic.is_empty() {
                     last_result.diagnostic.push_str("; ");
                 }
-                last_result.diagnostic.push_str(
-                    "process tree cleanup was not confirmed; outputs retained"
-                );
+                last_result
+                    .diagnostic
+                    .push_str("process tree cleanup was not confirmed; outputs retained");
                 return last_result;
             }
             if cancellation.is_cancelled() {

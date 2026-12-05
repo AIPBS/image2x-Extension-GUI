@@ -70,12 +70,26 @@ impl std::fmt::Debug for Request {
             .field("gpu_devices", &self.gpu_devices)
             .field("gpu_threads", &self.gpu_threads);
         if let Some(settings) = &self.interpolation {
-            debug.field("interpolation", &format_args!(
-                "{:?}:{:?}:{}:{}:{}:{}:{:?}:{:?}:{}:{}:{}:{}:{}:{}",
-                settings.engine, settings.model, settings.fps_multiple, settings.after_scale,
-                settings.tta, settings.uhd, settings.gpu, settings.gpu_ids, settings.threads,
-                settings.auto_adjust_threads, settings.tile, settings.attempts,
-                settings.multi_gpu, settings.multi_thread));
+            debug.field(
+                "interpolation",
+                &format_args!(
+                    "{:?}:{:?}:{}:{}:{}:{}:{:?}:{:?}:{}:{}:{}:{}:{}:{}",
+                    settings.engine,
+                    settings.model,
+                    settings.fps_multiple,
+                    settings.after_scale,
+                    settings.tta,
+                    settings.uhd,
+                    settings.gpu,
+                    settings.gpu_ids,
+                    settings.threads,
+                    settings.auto_adjust_threads,
+                    settings.tile,
+                    settings.attempts,
+                    settings.multi_gpu,
+                    settings.multi_thread
+                ),
+            );
         }
         debug.finish()
     }
@@ -106,7 +120,9 @@ impl Request {
         } else {
             options.push("yuv420p".into());
         }
-        if settings.enabled { options.extend(settings.extra_options.iter().cloned()); }
+        if settings.enabled {
+            options.extend(settings.extra_options.iter().cloned());
+        }
         options.extend(self.options.iter().cloned());
         options
     }

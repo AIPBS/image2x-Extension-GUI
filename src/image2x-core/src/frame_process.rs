@@ -115,7 +115,17 @@ pub(crate) fn run_confirming_tree(
     gate: &mut crate::finish_gate::Gate,
 ) -> (ProcessResult, bool) {
     let mut confirmed = false;
-    let result = run_inner(program, args, cwd, deadline, cancellation, &[], Some((&mut confirmed, gate)), true, true);
+    let result = run_inner(
+        program,
+        args,
+        cwd,
+        deadline,
+        cancellation,
+        &[],
+        Some((&mut confirmed, gate)),
+        true,
+        true,
+    );
     (result, confirmed)
 }
 
@@ -127,7 +137,17 @@ pub(crate) fn run_generic(
     cancellation: &Cancellation,
     contain_tree: bool,
 ) -> ProcessResult {
-    run_inner(program, args, cwd, deadline, cancellation, &[], None, false, contain_tree)
+    run_inner(
+        program,
+        args,
+        cwd,
+        deadline,
+        cancellation,
+        &[],
+        None,
+        false,
+        contain_tree,
+    )
 }
 
 mod image_conversion;
@@ -263,9 +283,11 @@ fn run_inner(
                 signal_error = Some(error);
             }
             let _ = child.kill();
-            break crate::finish_unix::reap_child(&mut child, check_tree).map_err(|error| {
-                diagnostic.push_str(&format!("; child cleanup failed: {error}"));
-            }).ok();
+            break crate::finish_unix::reap_child(&mut child, check_tree)
+                .map_err(|error| {
+                    diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                })
+                .ok();
         }
         if check_tree {
             match crate::finish_unix::exited_without_reaping(child.id()) {
@@ -273,9 +295,12 @@ fn run_inner(
                     if let Err(error) = kill_group(child.id()) {
                         signal_error = Some(error);
                     }
-                    break child.wait().map_err(|error| {
-                        diagnostic.push_str(&format!("; child cleanup failed: {error}"));
-                    }).ok();
+                    break child
+                        .wait()
+                        .map_err(|error| {
+                            diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                        })
+                        .ok();
                 }
                 Ok(false) if Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(20));
@@ -293,18 +318,22 @@ fn run_inner(
                         signal_error = Some(error);
                     }
                     let _ = child.kill();
-                    break crate::finish_unix::reap_child(&mut child, check_tree).map_err(|error| {
-                        diagnostic.push_str(&format!("; child cleanup failed: {error}"));
-                    }).ok();
+                    break crate::finish_unix::reap_child(&mut child, check_tree)
+                        .map_err(|error| {
+                            diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                        })
+                        .ok();
                 }
             }
             if let Err(error) = kill_group(child.id()) {
                 signal_error = Some(error);
             }
             let _ = child.kill();
-            break crate::finish_unix::reap_child(&mut child, check_tree).map_err(|error| {
-                diagnostic.push_str(&format!("; child cleanup failed: {error}"));
-            }).ok();
+            break crate::finish_unix::reap_child(&mut child, check_tree)
+                .map_err(|error| {
+                    diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                })
+                .ok();
         }
         // Observe without reaping so the leader pins its group ID until the
         // group has been signalled. Reaping first risks signalling a reused ID.
@@ -313,9 +342,12 @@ fn run_inner(
                 if let Err(error) = kill_group(child.id()) {
                     signal_error = Some(error);
                 }
-                break child.wait().map_err(|error| {
-                    diagnostic.push_str(&format!("; child cleanup failed: {error}"));
-                }).ok();
+                break child
+                    .wait()
+                    .map_err(|error| {
+                        diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                    })
+                    .ok();
             }
             Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -334,9 +366,12 @@ fn run_inner(
                     signal_error = Some(error);
                 }
                 let _ = child.kill();
-                break child.wait().map_err(|error| {
-                    diagnostic.push_str(&format!("; child cleanup failed: {error}"));
-                }).ok();
+                break child
+                    .wait()
+                    .map_err(|error| {
+                        diagnostic.push_str(&format!("; child cleanup failed: {error}"));
+                    })
+                    .ok();
             }
         }
     };
@@ -345,7 +380,12 @@ fn run_inner(
         cleanup_group(child.id(), signal_error, true)
     } else {
         signal_error.map_or_else(
-            || crate::finish_unix::wait_group_empty(child.id(), Instant::now() + Duration::from_secs(3)),
+            || {
+                crate::finish_unix::wait_group_empty(
+                    child.id(),
+                    Instant::now() + Duration::from_secs(3),
+                )
+            },
             Err,
         )
     };
@@ -376,7 +416,9 @@ fn run_inner(
     let (stdout, stdout_failed) = join_reader(stdout);
     let (stderr, stderr_failed) = join_reader(stderr);
     let exit_code = status.and_then(|status| status.code());
-    if diagnostic.is_empty() && (exit_code != Some(0) || (fail_on_marker && (stdout_failed || stderr_failed))) {
+    if diagnostic.is_empty()
+        && (exit_code != Some(0) || (fail_on_marker && (stdout_failed || stderr_failed)))
+    {
         diagnostic = format!("process failed (exit code {exit_code:?})");
     }
     ProcessResult {

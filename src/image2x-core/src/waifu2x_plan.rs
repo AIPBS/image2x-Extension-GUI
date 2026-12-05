@@ -59,29 +59,39 @@ pub fn executable_stages(
         return Err("waifu2x device count does not match stages".into());
     }
     let model_path = runtime.join(model);
-    let model_path = model_path.to_str().ok_or("waifu2x model path is not UTF-8")?;
-    plan.stages.iter().zip(&options.devices).map(|(stage, device)| {
-        let mut args = stage.args.clone();
-        args.extend(["-g".into(), "0".into()]);
-        if options.tta {
-            args.push("-x".into());
-        }
-        if let Some(gpu) = &device.gpu {
-            if gpu.is_empty() || !gpu.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err("invalid waifu2x GPU ID".into());
+    let model_path = model_path
+        .to_str()
+        .ok_or("waifu2x model path is not UTF-8")?;
+    plan.stages
+        .iter()
+        .zip(&options.devices)
+        .map(|(stage, device)| {
+            let mut args = stage.args.clone();
+            args.extend(["-g".into(), "0".into()]);
+            if options.tta {
+                args.push("-x".into());
             }
-            args.extend(["-g".into(), gpu.clone()]);
-        }
-        args.extend([
-            "-t".into(), device.tile.to_string(), "-m".into(), model_path.into(),
-            "-j".into(), "1:1:1".into(),
-        ]);
-        Ok(crate::protocol::ImageJobStage {
-            input_path: stage.input_path.clone(),
-            output_path: stage.output_path.clone(),
-            args,
+            if let Some(gpu) = &device.gpu {
+                if gpu.is_empty() || !gpu.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("invalid waifu2x GPU ID".into());
+                }
+                args.extend(["-g".into(), gpu.clone()]);
+            }
+            args.extend([
+                "-t".into(),
+                device.tile.to_string(),
+                "-m".into(),
+                model_path.into(),
+                "-j".into(),
+                "1:1:1".into(),
+            ]);
+            Ok(crate::protocol::ImageJobStage {
+                input_path: stage.input_path.clone(),
+                output_path: stage.output_path.clone(),
+                args,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 /// Plan the passes without touching files or starting processes.

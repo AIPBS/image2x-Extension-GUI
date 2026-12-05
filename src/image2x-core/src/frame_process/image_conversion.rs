@@ -12,15 +12,37 @@ pub(crate) fn run_image_conversion(
     cancellation: &Cancellation,
 ) -> (ProcessResult, bool) {
     // The supervised process group must be reaped before output can be removed.
-    let mut result = super::run_inner(program, args, cwd, deadline, cancellation, &[], None, true, true);
+    let mut result = super::run_inner(
+        program,
+        args,
+        cwd,
+        deadline,
+        cancellation,
+        &[],
+        None,
+        true,
+        true,
+    );
     let mut confirmed = !result.started || result.finished;
     if !result.started && !cancellation.is_cancelled() {
         // An uncontained child may leave descendants writing after it exits.
         let contained_error = result.diagnostic;
-        result = super::run_inner(program, args, cwd, deadline, cancellation, &[], None, true, false);
+        result = super::run_inner(
+            program,
+            args,
+            cwd,
+            deadline,
+            cancellation,
+            &[],
+            None,
+            true,
+            false,
+        );
         confirmed = !result.started;
         if !result.started && !contained_error.is_empty() {
-            result.diagnostic.push_str(&format!("; contained start also failed: {contained_error}"));
+            result
+                .diagnostic
+                .push_str(&format!("; contained start also failed: {contained_error}"));
         }
     }
     (result, confirmed)

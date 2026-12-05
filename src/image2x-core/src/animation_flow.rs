@@ -320,7 +320,10 @@ pub(crate) fn run(
                     overwrite,
                 })
                 .map_err(|e| match &recovery {
-                    Some(path) => format!("move animation output: {e}; recovery retained at {}", path.display()),
+                    Some(path) => format!(
+                        "move animation output: {e}; recovery retained at {}",
+                        path.display()
+                    ),
                     None => format!("move animation output: {e}"),
                 })?["path"]
                     .as_str()

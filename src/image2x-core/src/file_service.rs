@@ -74,8 +74,14 @@ pub enum FileOperation {
     Trash {
         path: String,
     },
-    TrashOriginal { path: String, output: String },
-    RemoveFile { path: String, output: String },
+    TrashOriginal {
+        path: String,
+        output: String,
+    },
+    RemoveFile {
+        path: String,
+        output: String,
+    },
     Persist {
         path: String,
         source: String,
@@ -157,10 +163,18 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
         FileOperation::VideoNames { path } => {
             return crate::file_naming::video_names(path);
         }
-        FileOperation::VideoClipName { path, token, reservation } => {
+        FileOperation::VideoClipName {
+            path,
+            token,
+            reservation,
+        } => {
             return crate::file_naming::video_clip_name(path, token, reservation);
         }
-        FileOperation::VideoOutputName { path, dimensions, denoise } => {
+        FileOperation::VideoOutputName {
+            path,
+            dimensions,
+            denoise,
+        } => {
             return crate::file_naming::video_output_name(path, dimensions, *denoise);
         }
         FileOperation::DirectoryEmpty { path } => {

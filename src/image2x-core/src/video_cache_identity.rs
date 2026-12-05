@@ -1,9 +1,9 @@
 //! Selection and attestation of content-identified video caches.
+use crate::frame_cancel::Cancellation;
+use crate::video_upscale_job::path;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use crate::frame_cancel::Cancellation;
-use crate::video_upscale_job::path;
 
 pub(crate) fn cache_path(source: &str, settings: &str, reuse: bool) -> Result<PathBuf, String> {
     let source = fs::canonicalize(source).map_err(|e| format!("video source: {e}"))?;
@@ -20,7 +20,8 @@ pub(crate) fn cache_path(source: &str, settings: &str, reuse: bool) -> Result<Pa
             Ok(metadata) if reuse && metadata.file_type().is_dir() => {
                 let proof = candidate.join(".image2x-source-sha256");
                 if fs::symlink_metadata(&proof).is_ok_and(|value| value.file_type().is_file())
-                    && fs::read(&proof).is_ok_and(|value| value.as_slice() == settings.as_bytes()) {
+                    && fs::read(&proof).is_ok_and(|value| value.as_slice() == settings.as_bytes())
+                {
                     return Ok(candidate);
                 }
             }
@@ -33,32 +34,54 @@ pub(crate) fn cache_path(source: &str, settings: &str, reuse: bool) -> Result<Pa
 pub(crate) fn attest(cache: &Path, identity: &str, cancel: &Cancellation) -> Result<(), String> {
     let marker = cache.join(".image2x-source-sha256");
     if fs::symlink_metadata(&marker).is_ok() {
-        if fs::symlink_metadata(&marker).map_err(|e| format!("video source identity: {e}"))?.file_type().is_file()
-            && fs::read(&marker).map_err(|e| format!("video source identity: {e}"))?.as_slice() == identity.as_bytes() {
+        if fs::symlink_metadata(&marker)
+            .map_err(|e| format!("video source identity: {e}"))?
+            .file_type()
+            .is_file()
+            && fs::read(&marker)
+                .map_err(|e| format!("video source identity: {e}"))?
+                .as_slice()
+                == identity.as_bytes()
+        {
             return Ok(());
         }
         return Err("video source identity does not match the cache".into());
     }
     for number in 0..128u32 {
-        let temporary = cache.join(format!(".image2x-source-proof-{}-{number}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&temporary) {
+        let temporary = cache.join(format!(
+            ".image2x-source-proof-{}-{number}.tmp",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
             Ok(mut file) => {
                 let result = (|| {
-                    file.write_all(identity.as_bytes()).and_then(|()| file.sync_all())
+                    file.write_all(identity.as_bytes())
+                        .and_then(|()| file.sync_all())
                         .map_err(|e| format!("video source identity: {e}"))?;
                     cancel.run_if_active(|| {
                         fs::hard_link(&temporary, &marker)
                             .map_err(|e| format!("publish video source identity: {e}"))?;
-                        fs::File::open(cache).and_then(|directory| directory.sync_all())
+                        fs::File::open(cache)
+                            .and_then(|directory| directory.sync_all())
                             .map_err(|e| format!("sync video source identity: {e}"))
                     })
                 })();
                 drop(file);
                 let cleanup = fs::remove_file(&temporary);
                 return match (result, cleanup) {
-                    (Err(error), Err(cleanup)) => Err(format!("{error}; source identity staging retained at {}: {cleanup}", temporary.display())),
+                    (Err(error), Err(cleanup)) => Err(format!(
+                        "{error}; source identity staging retained at {}: {cleanup}",
+                        temporary.display()
+                    )),
                     (Err(error), Ok(())) => Err(error),
-                    (Ok(()), Err(error)) => Err(format!("source identity staging retained at {}: {error}", temporary.display())),
+                    (Ok(()), Err(error)) => Err(format!(
+                        "source identity staging retained at {}: {error}",
+                        temporary.display()
+                    )),
                     (Ok(()), Ok(())) => Ok(()),
                 };
             }

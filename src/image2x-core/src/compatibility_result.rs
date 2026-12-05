@@ -184,13 +184,19 @@ pub(crate) fn snapshot(
                     .ok_or("missing unsupported options")?;
                 for option in options {
                     let key = string(option, "key")?;
-                    if !UNSUPPORTED.contains(&key) || (flag(option, "passed")?
-                        && !matches!(key, "caffe_cpu" | "caffe_gpu" | "caffe_cudnn" | "srmd_cuda")) {
+                    if !UNSUPPORTED.contains(&key)
+                        || (flag(option, "passed")?
+                            && !matches!(
+                                key,
+                                "caffe_cpu" | "caffe_gpu" | "caffe_cudnn" | "srmd_cuda"
+                            ))
+                    {
                         return Err(format!("invalid unsupported option: {key}"));
                     }
                     if matches!(key, "caffe_cpu" | "caffe_gpu" | "caffe_cudnn" | "srmd_cuda")
                         && (!option["tested"].is_boolean()
-                            || (option["passed"] == true && option["tested"] != true)) {
+                            || (option["passed"] == true && option["tested"] != true))
+                    {
                         return Err(format!("invalid compatibility test state: {key}"));
                     }
                     string(option, "name")?;
@@ -210,7 +216,8 @@ pub(crate) fn snapshot(
                 if !["waifu2x-converter", "anime4k"].contains(&key)
                     || !["pass", "fail", "not_tested"].contains(&string(event, "cpu_state")?)
                     || !["pass", "fail", "not_tested"].contains(&string(event, "gpu_state")?)
-                    || !event["diagnostic"].is_string() {
+                    || !event["diagnostic"].is_string()
+                {
                     return Err(format!("invalid classic compatibility result: {key}"));
                 }
                 insert_unique(&mut classic, key, event.clone())?;

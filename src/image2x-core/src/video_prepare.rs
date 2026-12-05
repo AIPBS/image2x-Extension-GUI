@@ -55,8 +55,9 @@ fn matches_config(map: &IniMap, settings: &Settings, segmented: bool) -> bool {
         && integer("VideoConfiguration/DenoiseLevel") == Some(settings.denoise)
         && boolean("VideoConfiguration/CustRes_isEnabled") == Some(custom)
         && boolean("VideoConfiguration/isProcessBySegment") == Some(segmented)
-        && (!custom || (integer("VideoConfiguration/CustRes_width") == settings.custom_width
-            && integer("VideoConfiguration/CustRes_height") == settings.custom_height))
+        && (!custom
+            || (integer("VideoConfiguration/CustRes_width") == settings.custom_width
+                && integer("VideoConfiguration/CustRes_height") == settings.custom_height))
 }
 
 /// Probe and plan within the coordinator's cancellation and deadline scope.
@@ -81,16 +82,23 @@ fn run_inner(
         return Err("video preparation cancelled or timed out".into());
     }
     if let Some(settings) = &request.settings {
-        if settings.engine.is_empty() || settings.scale <= 0
-            || !matches!((settings.custom_width, settings.custom_height),
-                (None, None) | (Some(1..), Some(1..)))
+        if settings.engine.is_empty()
+            || settings.scale <= 0
+            || !matches!(
+                (settings.custom_width, settings.custom_height),
+                (None, None) | (Some(1..), Some(1..))
+            )
         {
             return Err("invalid video preparation settings".into());
         }
     }
-    if let Some(progress) = progress { progress.stage("inspecting")?; }
+    if let Some(progress) = progress {
+        progress.stage("inspecting")?;
+    }
     let metadata = crate::video_media::probe(&request.input_path, deadline, cancel)?;
-    let duration = metadata["duration"].as_str().and_then(|v| v.parse::<f64>().ok())
+    let duration = metadata["duration"]
+        .as_str()
+        .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0 && *v <= f64::from(i32::MAX));
     if request.segment_enabled && duration.is_none() {
         return Err("video duration is unavailable for segment planning".into());
@@ -103,7 +111,9 @@ fn run_inner(
         enabled: request.segment_enabled,
         duration,
         segment_duration: request.segment_duration,
-    })?["enabled"].as_bool().ok_or("video segment decision is unavailable")?;
+    })?["enabled"]
+        .as_bool()
+        .ok_or("video segment decision is unavailable")?;
     if segment {
         if let (Some(progress), Some(media)) = (progress, request.media.as_ref()) {
             if let (Some(start), Some(length)) = (media.start_seconds, media.duration_seconds) {
@@ -124,47 +134,80 @@ fn run_inner(
     };
     let names = crate::file_naming::video_names(naming_source)
         .map_err(|error| format!("video paths: {error}"))?;
-    let config = names["config"].as_str().ok_or("video configuration path is missing")?;
-    let mut cache = if reuse_cache { "not_inspected" } else { "reuse_disabled" };
+    let config = names["config"]
+        .as_str()
+        .ok_or("video configuration path is missing")?;
+    let mut cache = if reuse_cache {
+        "not_inspected"
+    } else {
+        "reuse_disabled"
+    };
     let mut checkpoint = Value::Null;
     if let Some(settings) = request.settings.as_ref().filter(|_| reuse_cache) {
         match fs::read(Path::new(config)) {
-            Ok(bytes) => {
-                match qt_ini::parse(&bytes, true) {
-                    Ok(map) if matches_config(&map, settings, segment) => {
-                        cache = "matching_legacy_configuration";
-                        if segment {
-                            match crate::video_orchestration::next(&SegmentRequest {
-                                path: config.into(), duration, segment_duration: request.segment_duration,
-                            }) {
-                                Ok(value) => checkpoint = value,
-                                Err(error) if error.starts_with("video checkpoint read:") => return Err(error),
-                                Err(_) => cache = "configuration_changed",
+            Ok(bytes) => match qt_ini::parse(&bytes, true) {
+                Ok(map) if matches_config(&map, settings, segment) => {
+                    cache = "matching_legacy_configuration";
+                    if segment {
+                        match crate::video_orchestration::next(&SegmentRequest {
+                            path: config.into(),
+                            duration,
+                            segment_duration: request.segment_duration,
+                        }) {
+                            Ok(value) => checkpoint = value,
+                            Err(error) if error.starts_with("video checkpoint read:") => {
+                                return Err(error)
                             }
+                            Err(_) => cache = "configuration_changed",
                         }
                     }
-                    _ => cache = "configuration_changed",
                 }
-            }
+                _ => cache = "configuration_changed",
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => cache = "missing",
             Err(error) => return Err(format!("video configuration: {error}")),
         }
     }
     let prepared = if let Some(media) = &request.media {
-        let legacy = if reuse_cache && cache == "matching_legacy_configuration" && !segment && !variable_frame_rate {
+        let legacy = if reuse_cache
+            && cache == "matching_legacy_configuration"
+            && !segment
+            && !variable_frame_rate
+        {
             names["split"].as_str().map(Path::new)
         } else {
             None
         };
-        crate::video_prepare_media::run(request, media, &metadata, variable_frame_rate, legacy, Path::new(config), original_source, reuse_cache, deadline, cancel, progress, allow_empty, protect_split, prepared_input)?
+        crate::video_prepare_media::run(
+            request,
+            media,
+            &metadata,
+            variable_frame_rate,
+            legacy,
+            Path::new(config),
+            original_source,
+            reuse_cache,
+            deadline,
+            cancel,
+            progress,
+            allow_empty,
+            protect_split,
+            prepared_input,
+        )?
     } else {
         Value::Null
     };
-    if cancel.is_cancelled() { return Err("video preparation cancelled".into()); }
-    if let Some(progress) = progress { progress.stage("prepared")?; }
-    Ok(json!({"metadata": metadata, "names": names, "segmented": segment,
+    if cancel.is_cancelled() {
+        return Err("video preparation cancelled".into());
+    }
+    if let Some(progress) = progress {
+        progress.stage("prepared")?;
+    }
+    Ok(
+        json!({"metadata": metadata, "names": names, "segmented": segment,
         "duration_seconds": duration, "variable_frame_rate": variable_frame_rate,
-        "cache": cache, "cache_reuse": reuse_cache, "checkpoint": checkpoint, "prepared": prepared}))
+        "cache": cache, "cache_reuse": reuse_cache, "checkpoint": checkpoint, "prepared": prepared}),
+    )
 }
 
 /// Prepare without progress in an existing coordinator cancellation scope.
@@ -173,7 +216,9 @@ pub(crate) fn run_scoped(
     deadline: Instant,
     cancel: &Cancellation,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, None, None, true, false, false, None)
+    run_inner(
+        request, deadline, cancel, None, None, true, false, false, None,
+    )
 }
 
 /// Prepare while updating the coordinator's job-scoped progress lease.
@@ -183,7 +228,17 @@ pub(crate) fn run_scoped_with_progress(
     cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, Some(progress), None, true, false, false, None)
+    run_inner(
+        request,
+        deadline,
+        cancel,
+        Some(progress),
+        None,
+        true,
+        false,
+        false,
+        None,
+    )
 }
 
 /// Prepare a private source snapshot with original-path naming.
@@ -201,7 +256,17 @@ pub(crate) fn run_scoped_with_source(
     cancel: &Cancellation,
     progress: &crate::video_job_progress::Lease,
 ) -> Result<Value, String> {
-    run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, false, false, None)
+    run_inner(
+        request,
+        deadline,
+        cancel,
+        Some(progress),
+        Some(original_source),
+        reuse_cache,
+        false,
+        false,
+        None,
+    )
 }
 
 /// Segment extraction distinguishes a successful empty range from an error.
@@ -213,18 +278,39 @@ pub(crate) enum SegmentPreparation {
 
 impl SegmentPreparation {
     pub(crate) fn value(&self) -> &Value {
-        match self { Self::Frames(value) | Self::Empty(value) => value }
+        match self {
+            Self::Frames(value) | Self::Empty(value) => value,
+        }
     }
 }
 
 pub(crate) fn run_scoped_segment(
-    request: &Request, original_source: &Path, reuse_cache: bool, deadline: Instant,
-    cancel: &Cancellation, progress: &crate::video_job_progress::Lease, protect_split: bool,
+    request: &Request,
+    original_source: &Path,
+    reuse_cache: bool,
+    deadline: Instant,
+    cancel: &Cancellation,
+    progress: &crate::video_job_progress::Lease,
+    protect_split: bool,
     prepared_input: Option<(&Path, &str)>,
 ) -> Result<SegmentPreparation, String> {
-    let result = run_inner(request, deadline, cancel, Some(progress), Some(original_source), reuse_cache, true, protect_split, prepared_input)?;
-    if cancel.is_cancelled() { return Err("video preparation cancelled".into()); }
-    if Instant::now() >= deadline { return Err("video preparation timed out".into()); }
+    let result = run_inner(
+        request,
+        deadline,
+        cancel,
+        Some(progress),
+        Some(original_source),
+        reuse_cache,
+        true,
+        protect_split,
+        prepared_input,
+    )?;
+    if cancel.is_cancelled() {
+        return Err("video preparation cancelled".into());
+    }
+    if Instant::now() >= deadline {
+        return Err("video preparation timed out".into());
+    }
     match result["prepared"]["frame_count"].as_u64() {
         Some(0) => Ok(SegmentPreparation::Empty(result)),
         Some(_) => Ok(SegmentPreparation::Frames(result)),
@@ -237,14 +323,21 @@ pub(crate) fn run(id: &str, request: &Request) -> Result<Value, String> {
     if request.timeout_ms == 0 {
         return Err("invalid video preparation timeout".into());
     }
-    let deadline = Instant::now().checked_add(Duration::from_millis(request.timeout_ms))
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(request.timeout_ms))
         .ok_or("video preparation timeout is too large")?;
     let mut cancel = Cancellation::register(id)?;
-    let progress = if request.progress { Some(crate::video_job_progress::Lease::register(id)?) } else { None };
+    let progress = if request.progress {
+        Some(crate::video_job_progress::Lease::register(id)?)
+    } else {
+        None
+    };
     let result = match &progress {
         Some(progress) => run_scoped_with_progress(request, deadline, &cancel, progress)?,
         None => run_scoped(request, deadline, &cancel)?,
     };
-    if cancel.complete() { return Err("video preparation cancelled".into()); }
+    if cancel.complete() {
+        return Err("video preparation cancelled".into());
+    }
     Ok(result)
 }

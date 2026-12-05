@@ -1,26 +1,40 @@
 //! Typed Anime4K still-image invocation.
-use std::path::Path;
-use std::time::{Duration, Instant};
-use serde::{Deserialize, Serialize};
 use crate::frame_cancel::Cancellation;
 use crate::process::{run_image_job_in_scope, ProcessResult};
 use crate::protocol::ImageJobStage;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum GpgpuModel { Opencl, Cuda }
+pub enum GpgpuModel {
+    Opencl,
+    Cuda,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Gpu { pub platform_id: u32, pub device_id: u32 }
+pub struct Gpu {
+    pub platform_id: u32,
+    pub device_id: u32,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settings {
-    pub fast_mode: bool, pub gpu_mode: bool,
+    pub fast_mode: bool,
+    pub gpu_mode: bool,
     #[serde(deserialize_with = "gpgpu_model")]
     pub gpgpu_model: GpgpuModel,
-    pub opencl_parallel_io: bool, pub opencl_command_queues: u32,
-    pub acnet: bool, pub hdn_mode: bool, pub preserve_alpha: bool,
-    pub passes: u32, pub push_color_count: u32, pub push_color_strength: f64,
-    pub push_gradient_strength: f64, pub pre_processing_filters: Option<u8>,
-    pub post_processing_filters: Option<u8>, pub gpu: Option<Gpu>,
+    pub opencl_parallel_io: bool,
+    pub opencl_command_queues: u32,
+    pub acnet: bool,
+    pub hdn_mode: bool,
+    pub preserve_alpha: bool,
+    pub passes: u32,
+    pub push_color_count: u32,
+    pub push_color_strength: f64,
+    pub push_gradient_strength: f64,
+    pub pre_processing_filters: Option<u8>,
+    pub post_processing_filters: Option<u8>,
+    pub gpu: Option<Gpu>,
 }
 
 fn gpgpu_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<GpgpuModel, D::Error> {
@@ -33,8 +47,12 @@ fn gpgpu_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Gpgp
 }
 #[derive(Debug, Deserialize)]
 pub struct ImageRequest {
-    pub input_path: String, pub output_path: String, pub scale: u32, pub denoise: i32,
-    pub settings: Settings, pub timeout_ms: u64,
+    pub input_path: String,
+    pub output_path: String,
+    pub scale: u32,
+    pub denoise: i32,
+    pub settings: Settings,
+    pub timeout_ms: u64,
     #[serde(default)]
     pub retry_count: u32,
 }
@@ -44,60 +62,124 @@ pub(crate) fn plan(job: &ImageRequest) -> Result<ImageJobStage, String> {
     if job.input_path.is_empty() || job.output_path.is_empty() || job.scale == 0 {
         return Err("invalid Anime4K image paths or scale".into());
     }
-    if !s.push_color_strength.is_finite() || !s.push_gradient_strength.is_finite()
+    if !s.push_color_strength.is_finite()
+        || !s.push_gradient_strength.is_finite()
         || s.pre_processing_filters.is_some_and(|mask| mask > 127)
-        || s.post_processing_filters.is_some_and(|mask| mask > 127) {
+        || s.post_processing_filters.is_some_and(|mask| mask > 127)
+    {
         return Err("invalid Anime4K image settings".into());
     }
-    let mut args = vec!["-i".into(), job.input_path.clone(), "-o".into(), job.output_path.clone(), "-z".into(), job.scale.to_string()];
+    let mut args = vec![
+        "-i".into(),
+        job.input_path.clone(),
+        "-o".into(),
+        job.output_path.clone(),
+        "-z".into(),
+        job.scale.to_string(),
+    ];
     if s.acnet && s.hdn_mode && (1..=3).contains(&job.denoise) {
         args.extend(["-L".into(), job.denoise.to_string()]);
     }
-    if s.fast_mode { args.push("-f".into()); }
+    if s.fast_mode {
+        args.push("-f".into());
+    }
     if s.gpu_mode {
         args.push("-q".into());
-        args.extend(["-M".into(), match s.gpgpu_model { GpgpuModel::Opencl => "opencl", GpgpuModel::Cuda => "cuda" }.into()]);
+        args.extend([
+            "-M".into(),
+            match s.gpgpu_model {
+                GpgpuModel::Opencl => "opencl",
+                GpgpuModel::Cuda => "cuda",
+            }
+            .into(),
+        ]);
         if matches!(s.gpgpu_model, GpgpuModel::Opencl) {
-            if s.opencl_parallel_io { args.push("-P".into()); }
+            if s.opencl_parallel_io {
+                args.push("-P".into());
+            }
             args.extend(["-Q".into(), s.opencl_command_queues.to_string()]);
         }
     }
     if s.acnet {
         args.push("-w".into());
-        if s.hdn_mode { args.push("-H".into()); }
+        if s.hdn_mode {
+            args.push("-H".into());
+        }
     } else {
-        args.extend(["-p".into(), s.passes.to_string(), "-n".into(), s.push_color_count.to_string(),
-            "-c".into(), format!("{:.2}", s.push_color_strength), "-g".into(), format!("{:.2}", s.push_gradient_strength)]);
+        args.extend([
+            "-p".into(),
+            s.passes.to_string(),
+            "-n".into(),
+            s.push_color_count.to_string(),
+            "-c".into(),
+            format!("{:.2}", s.push_color_strength),
+            "-g".into(),
+            format!("{:.2}", s.push_gradient_strength),
+        ]);
         if let Some(mask) = s.pre_processing_filters {
-            args.extend(["-b".into(), "-r".into(), if mask == 0 { 4 } else { mask }.to_string()]);
+            args.extend([
+                "-b".into(),
+                "-r".into(),
+                if mask == 0 { 4 } else { mask }.to_string(),
+            ]);
         }
         if let Some(mask) = s.post_processing_filters {
-            args.extend(["-a".into(), "-e".into(), if mask == 0 { 4 } else { mask }.to_string()]);
+            args.extend([
+                "-a".into(),
+                "-e".into(),
+                if mask == 0 { 4 } else { mask }.to_string(),
+            ]);
         }
     }
-    if s.preserve_alpha { args.push("-A".into()); }
+    if s.preserve_alpha {
+        args.push("-A".into());
+    }
     if s.gpu_mode {
         if let Some(gpu) = &s.gpu {
-            args.extend(["-h".into(), gpu.platform_id.to_string(), "-d".into(), gpu.device_id.to_string()]);
+            args.extend([
+                "-h".into(),
+                gpu.platform_id.to_string(),
+                "-d".into(),
+                gpu.device_id.to_string(),
+            ]);
         }
     }
-    Ok(ImageJobStage { input_path: job.input_path.clone(), output_path: job.output_path.clone(), args })
+    Ok(ImageJobStage {
+        input_path: job.input_path.clone(),
+        output_path: job.output_path.clone(),
+        args,
+    })
 }
 
-pub(crate) fn run(application: &Path, id: &str, job: &ImageRequest) -> Result<(ProcessResult, u32), String> {
+pub(crate) fn run(
+    application: &Path,
+    id: &str,
+    job: &ImageRequest,
+) -> Result<(ProcessResult, u32), String> {
     let cancellation = Cancellation::register(id)?;
     let (mut result, attempts) = match plan(job) {
         Err(message) => (failure(message), 0),
-        Ok(stage) => match crate::runtime::runtime_records(application).into_iter()
-            .find(|record| record.engine == "anime4k" && record.available) {
+        Ok(stage) => match crate::runtime::runtime_records(application)
+            .into_iter()
+            .find(|record| record.engine == "anime4k" && record.available)
+        {
             None => (failure("Anime4K runtime is unavailable".into()), 0),
             Some(runtime) => match runtime.executable.to_str() {
-                Some(program) => run_attempts(program, &runtime.directory, stage, job.timeout_ms, job.retry_count, &cancellation),
+                Some(program) => run_attempts(
+                    program,
+                    &runtime.directory,
+                    stage,
+                    job.timeout_ms,
+                    job.retry_count,
+                    &cancellation,
+                ),
                 None => (failure("Anime4K executable path is not UTF-8".into()), 0),
-            }
+            },
         },
     };
-    if result.diagnostic.contains("cleanup was not confirmed") || result.diagnostic.contains("cleanup unconfirmed") {
+    if result.diagnostic.contains("cleanup was not confirmed")
+        || result.diagnostic.contains("cleanup unconfirmed")
+    {
         result.finished = false;
     } else if !result.started {
         result.finished = true;
@@ -111,19 +193,40 @@ pub(crate) fn run(application: &Path, id: &str, job: &ImageRequest) -> Result<(P
     Ok((result, attempts))
 }
 
-pub(crate) fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, timeout_ms: u64, retry_count: u32, cancellation: &Cancellation) -> (ProcessResult, u32) {
+pub(crate) fn run_attempts(
+    program: &str,
+    cwd: &Path,
+    stage: ImageJobStage,
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &Cancellation,
+) -> (ProcessResult, u32) {
     for attempt in 0..=retry_count {
-        let mut result = run_image_job_in_scope(program, cwd, std::slice::from_ref(&stage), timeout_ms, 0, cancellation);
+        let mut result = run_image_job_in_scope(
+            program,
+            cwd,
+            std::slice::from_ref(&stage),
+            timeout_ms,
+            0,
+            cancellation,
+        );
         if cuda_unavailable(&stage.args, &result.stderr) {
             result.output_valid = false;
-            if !result.diagnostic.is_empty() { result.diagnostic.push_str("; "); }
-            result.diagnostic.push_str("Anime4K CUDA is unavailable: this engine was built without CUDA support");
+            if !result.diagnostic.is_empty() {
+                result.diagnostic.push_str("; ");
+            }
+            result.diagnostic.push_str(
+                "Anime4K CUDA is unavailable: this engine was built without CUDA support",
+            );
             return (result, attempt.saturating_add(1));
         }
-        if result.succeeded() || attempt == retry_count || cancellation.is_cancelled()
+        if result.succeeded()
+            || attempt == retry_count
+            || cancellation.is_cancelled()
             || result.diagnostic.contains("cleanup was not confirmed")
             || result.diagnostic.contains("cleanup unconfirmed")
-            || (result.started && !result.finished) {
+            || (result.started && !result.finished)
+        {
             return (result, attempt.saturating_add(1));
         }
         // No registry lock is held while awaiting the next attempt.
@@ -141,7 +244,8 @@ pub(crate) fn run_attempts(program: &str, cwd: &Path, stage: ImageJobStage, time
 }
 
 pub(crate) fn cuda_unavailable(args: &[String], stderr: &str) -> bool {
-    args.windows(2).any(|pair| pair[0] == "-M" && pair[1] == "cuda")
+    args.windows(2)
+        .any(|pair| pair[0] == "-M" && pair[1] == "cuda")
         && stderr.contains("CUDA is not supported")
 }
 
@@ -160,6 +264,14 @@ mod tests {
 }
 
 fn failure(diagnostic: String) -> ProcessResult {
-    ProcessResult { started: false, finished: true, exit_code: None, timed_out: false,
-        output_valid: false, stdout: String::new(), stderr: String::new(), diagnostic }
+    ProcessResult {
+        started: false,
+        finished: true,
+        exit_code: None,
+        timed_out: false,
+        output_valid: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        diagnostic,
+    }
 }

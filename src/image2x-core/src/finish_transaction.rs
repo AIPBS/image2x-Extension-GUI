@@ -232,7 +232,12 @@ pub(crate) fn complete(
                 && expected == token =>
             {
                 *phase = Phase::Executing;
-                (*action, Arc::clone(flag), Arc::clone(cleanup_confirmed), Arc::clone(dispatch_may_have_started))
+                (
+                    *action,
+                    Arc::clone(flag),
+                    Arc::clone(cleanup_confirmed),
+                    Arc::clone(dispatch_may_have_started),
+                )
             }
             _ => return Err("finish transaction is unavailable or cancelled".into()),
         }
@@ -309,7 +314,9 @@ pub(crate) fn cancel(id: &str) -> Result<Value, String> {
             }
         }
     } else if matches!(entries.get(id), Some(Entry::Dispatched)) {
-        return Err("the power request may already have been accepted; cancellation is unconfirmed".into());
+        return Err(
+            "the power request may already have been accepted; cancellation is unconfirmed".into(),
+        );
     } else if matches!(entries.get(id), Some(Entry::Unconfirmed(_)))
         || (!entries.contains_key(id) && crate::finish_guard::cleanup_is_unconfirmed())
     {

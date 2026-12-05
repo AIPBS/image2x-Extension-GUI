@@ -130,7 +130,10 @@ pub(crate) fn execute(
     let executable = PathBuf::from(program);
     let result = frame_process::run(&executable, args, cwd, deadline, cancel);
     if result.started && !result.finished {
-        return Err(format!("{program}: process cleanup unconfirmed: {} {}", result.diagnostic, result.stderr));
+        return Err(format!(
+            "{program}: process cleanup unconfirmed: {} {}",
+            result.diagnostic, result.stderr
+        ));
     }
     if !result.started
         || !result.finished
@@ -148,7 +151,11 @@ pub(crate) fn execute(
     Ok(result.stdout)
 }
 
-pub(crate) fn probe(input: &str, deadline: Instant, cancel: &Cancellation) -> Result<Value, String> {
+pub(crate) fn probe(
+    input: &str,
+    deadline: Instant,
+    cancel: &Cancellation,
+) -> Result<Value, String> {
     let input = canonical_file(input)?;
     let cwd = input.parent().ok_or("input directory is missing")?;
     let args = vec![

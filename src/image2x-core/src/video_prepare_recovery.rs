@@ -17,9 +17,13 @@ pub(crate) fn preserve(root: &Path, paths: &[&Path]) -> Result<Option<PathBuf>, 
         if path.parent() != Some(root) {
             return Err("video recovery path is outside its workspace".into());
         }
-        if present(path)? { retained.push(*path); }
+        if present(path)? {
+            retained.push(*path);
+        }
     }
-    if retained.is_empty() { return Ok(None); }
+    if retained.is_empty() {
+        return Ok(None);
+    }
     for number in 0..128 {
         let directory = root.join(format!(".image2x-recovery-{number}"));
         match fs::create_dir(&directory) {
@@ -27,7 +31,10 @@ pub(crate) fn preserve(root: &Path, paths: &[&Path]) -> Result<Option<PathBuf>, 
                 for path in retained {
                     let name = path.file_name().ok_or("invalid video recovery path")?;
                     fs::rename(path, directory.join(name)).map_err(|error| {
-                        format!("video recovery retained at {}: {error}", directory.display())
+                        format!(
+                            "video recovery retained at {}: {error}",
+                            directory.display()
+                        )
                     })?;
                 }
                 return Ok(Some(directory));

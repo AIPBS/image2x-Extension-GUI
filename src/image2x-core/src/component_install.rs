@@ -301,8 +301,12 @@ pub fn inventory(runtime: &Path, models: &Path) -> Inventory {
         .filter(|record| {
             !matches!(
                 record.engine,
-                "rife-ncnn-vulkan" | "ifrnet-ncnn-vulkan" | "cain-ncnn-vulkan" | "dain-ncnn-vulkan"
-                    | "waifu2x-caffe" | "srmd-cuda"
+                "rife-ncnn-vulkan"
+                    | "ifrnet-ncnn-vulkan"
+                    | "cain-ncnn-vulkan"
+                    | "dain-ncnn-vulkan"
+                    | "waifu2x-caffe"
+                    | "srmd-cuda"
             )
         })
         .any(|record| !record.available);

@@ -72,7 +72,12 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
             "empty application directory",
         ));
     }
-    if !UI_ENGINES.contains(&engine) && !matches!(engine, "waifu2x-caffe" | "srmd-cuda" | "anime4k" | "waifu2x-converter") {
+    if !UI_ENGINES.contains(&engine)
+        && !matches!(
+            engine,
+            "waifu2x-caffe" | "srmd-cuda" | "anime4k" | "waifu2x-converter"
+        )
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unknown runtime engine",
@@ -126,7 +131,9 @@ pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Resu
         _ => None,
     } {
         let library = directory.join(library);
-        if !library.is_file() { missing.push(library); }
+        if !library.is_file() {
+            missing.push(library);
+        }
     }
     let selected = model
         .filter(|value| !value.is_empty())

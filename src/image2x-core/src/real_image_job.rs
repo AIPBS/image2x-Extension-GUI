@@ -1,11 +1,11 @@
 //! Real-CUGAN and RealSR still-image jobs with one cancellation lifetime.
-use std::path::Path;
-use std::collections::HashSet;
-use serde::Deserialize;
-use serde_json::{json, Value};
 use crate::frame_cancel::Cancellation;
 use crate::protocol::ImageJobStage;
 use crate::waifu2x_image::{run_real_in_scope, Request};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::Path;
 
 #[derive(Debug, Deserialize)]
 pub struct Job {
@@ -39,7 +39,10 @@ pub struct Job {
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    value.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing image {key}"))
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing image {key}"))
 }
 
 pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, String> {
@@ -57,8 +60,10 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 for value in raw.split(',') {
                     let id = match value.trim().parse::<u32>() {
                         Ok(id) if seen.insert(id) => id,
-                        _ => return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
-                            "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."})),
+                        _ => {
+                            return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
+                            "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."}))
+                        }
                     };
                     devices.push(id.to_string());
                 }
@@ -66,11 +71,17 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
             }
             None => None,
         }
-    } else { None };
-    let runtime = crate::runtime::runtime_records(application).into_iter()
+    } else {
+        None
+    };
+    let runtime = crate::runtime::runtime_records(application)
+        .into_iter()
         .find(|record| record.engine == job.engine && record.available)
         .ok_or("image runtime is unavailable")?;
-    let executable = runtime.executable.to_str().ok_or("invalid image executable path")?;
+    let executable = runtime
+        .executable
+        .to_str()
+        .ok_or("invalid image executable path")?;
     let scale_label = match (&job.custom_label, &job.scale_text, &job.scale_label) {
         (Some([width, height]), _, _) => format!("{width}x{height}"),
         (None, Some(scale), _) => format!("{scale}x"),
@@ -79,62 +90,136 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
     };
     let lease = if job.multi_gpu {
         Some(crate::srmd_gpu::Lease::register_with_devices(id, devices)?)
-    } else { None };
+    } else {
+        None
+    };
     let retry = crate::waifu2x_retry::Lease::register_for(
-        id, if is_cugan { "realcugan-ncnn-vulkan" } else { "realsr-ncnn-vulkan" },
+        id,
+        if is_cugan {
+            "realcugan-ncnn-vulkan"
+        } else {
+            "realsr-ncnn-vulkan"
+        },
     )?;
     let mut retry_generation = retry.current();
     for attempt in 0..2 {
-        if cancel.is_cancelled() { return Err("image job cancelled".into()); }
-        let directory = if attempt == 0 { job.directory.clone() } else {
+        if cancel.is_cancelled() {
+            return Err("image job cancelled".into());
+        }
+        let directory = if attempt == 0 {
+            job.directory.clone()
+        } else {
             let path = Path::new(&job.directory).join("alpha-retry");
             std::fs::create_dir(&path).map_err(|e| format!("alpha retry staging: {e}"))?;
-            path.to_str().ok_or("invalid alpha retry staging path")?.to_owned()
+            path.to_str()
+                .ok_or("invalid alpha retry staging path")?
+                .to_owned()
         };
-        let prepared = run_real_in_scope(Request::Prepare {
-            original: job.original.clone(), directory: directory.clone(),
-            preprocess: job.preprocess, alpha: job.alpha || attempt == 1,
-            scale: job.scale, custom: job.custom, denoise: job.denoise,
-        }, application, &cancel, !is_cugan)?;
+        let prepared = run_real_in_scope(
+            Request::Prepare {
+                original: job.original.clone(),
+                directory: directory.clone(),
+                preprocess: job.preprocess,
+                alpha: job.alpha || attempt == 1,
+                scale: job.scale,
+                custom: job.custom,
+                denoise: job.denoise,
+            },
+            application,
+            &cancel,
+            !is_cugan,
+        )?;
         let source = field(&prepared, "source")?.to_owned();
-        let scale = prepared["scale"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("invalid image scale")?;
-        let custom = if prepared["custom"].as_bool().ok_or("invalid custom resolution")? {
+        let scale = prepared["scale"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or("invalid image scale")?;
+        let custom = if prepared["custom"]
+            .as_bool()
+            .ok_or("invalid custom resolution")?
+        {
             Some([
-                prepared["width"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("invalid width")?,
-                prepared["height"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("invalid height")?,
+                prepared["width"]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or("invalid width")?,
+                prepared["height"]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or("invalid height")?,
             ])
-        } else { None };
+        } else {
+            None
+        };
         let names = &prepared["names"];
         let base = field(names, "base_name")?.to_owned();
         let extension = field(names, "extension")?.to_owned();
         let (engine_scale, model, plan) = if is_cugan {
             let plan = crate::realcugan_plan::plan(&crate::realcugan_plan::RealcuganPlanRequest {
-                input_path: source.clone(), directory: directory.clone(), base_name: base,
-                extension, scale, denoise: job.denoise, always_use_2x: job.always_use_2x,
+                input_path: source.clone(),
+                directory: directory.clone(),
+                base_name: base,
+                extension,
+                scale,
+                denoise: job.denoise,
+                always_use_2x: job.always_use_2x,
                 settings: Some(crate::realcugan_plan::RealcuganSettings {
-                    variant: job.variant, multi_gpu: job.multi_gpu, tta: Some(job.tta),
-                    devices: vec![crate::realcugan_plan::RealcuganDevice { gpu: job.gpu.clone(), tile: job.tile.clone() }],
+                    variant: job.variant,
+                    multi_gpu: job.multi_gpu,
+                    tta: Some(job.tta),
+                    devices: vec![crate::realcugan_plan::RealcuganDevice {
+                        gpu: job.gpu.clone(),
+                        tile: job.tile.clone(),
+                    }],
                 }),
             })?;
-            (plan.scale, plan.model.ok_or("missing Real-CUGAN model")?, plan.stages)
+            (
+                plan.scale,
+                plan.model.ok_or("missing Real-CUGAN model")?,
+                plan.stages,
+            )
         } else {
             let plan = crate::realsr_plan::plan(&crate::realsr_plan::RealsrPlanRequest {
-                input_path: source.clone(), directory: directory.clone(), base_name: base,
-                extension, scale, settings: Some(crate::realsr_plan::RealsrSettings {
-                    variant: job.variant, engine_directory: runtime.directory.to_str().ok_or("invalid runtime path")?.to_owned(),
-                    tta: job.tta, multi_gpu: job.multi_gpu,
-                    devices: vec![crate::realsr_plan::RealsrDevice { gpu: job.gpu.clone(), tile: job.tile.clone() }],
+                input_path: source.clone(),
+                directory: directory.clone(),
+                base_name: base,
+                extension,
+                scale,
+                settings: Some(crate::realsr_plan::RealsrSettings {
+                    variant: job.variant,
+                    engine_directory: runtime
+                        .directory
+                        .to_str()
+                        .ok_or("invalid runtime path")?
+                        .to_owned(),
+                    tta: job.tta,
+                    multi_gpu: job.multi_gpu,
+                    devices: vec![crate::realsr_plan::RealsrDevice {
+                        gpu: job.gpu.clone(),
+                        tile: job.tile.clone(),
+                    }],
                 }),
             })?;
-            (plan.scale, plan.model.ok_or("missing RealSR model")?, plan.stages)
+            (
+                plan.scale,
+                plan.model.ok_or("missing RealSR model")?,
+                plan.stages,
+            )
         };
-        if !crate::manifest::model_records(application).into_iter()
-            .any(|record| record.name == model && record.engine == job.engine && record.available) {
+        if !crate::manifest::model_records(application)
+            .into_iter()
+            .any(|record| record.name == model && record.engine == job.engine && record.available)
+        {
             return Err(format!("model is unavailable: {model}"));
         }
-        let stages: Vec<ImageJobStage> = plan.into_iter().map(|stage| ImageJobStage {
-            input_path: stage.input_path, output_path: stage.output_path, args: stage.args,
-        }).collect();
+        let stages: Vec<ImageJobStage> = plan
+            .into_iter()
+            .map(|stage| ImageJobStage {
+                input_path: stage.input_path,
+                output_path: stage.output_path,
+                args: stage.args,
+            })
+            .collect();
         // Keep assignments for the lifetime of this scale plan, including forced retries.
         let mut devices: Vec<Option<(String, String)>> = vec![None; stages.len()];
         let mut attempts_left = u64::from(job.retry_count) + 1;
@@ -142,9 +227,13 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
             let child = cancel.interruptible(retry.generation.clone(), retry_generation);
             let mut attempted = 0u64;
             let result = {
-                let mut allocate = |index: usize, stage: &ImageJobStage| -> Result<Vec<String>, String> {
+                let mut allocate = |index: usize,
+                                    stage: &ImageJobStage|
+                 -> Result<Vec<String>, String> {
                     let Some(lease) = lease.as_ref() else {
-                        if index == 0 { attempted += 1; }
+                        if index == 0 {
+                            attempted += 1;
+                        }
                         return Ok(stage.args.clone());
                     };
                     if devices[index].is_none() {
@@ -162,17 +251,25 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                         }
                     }
                     args.extend(["-g".into(), gpu.clone(), "-t".into(), tile.clone()]);
-                    if index == 0 { attempted += 1; }
+                    if index == 0 {
+                        attempted += 1;
+                    }
                     Ok(args)
                 };
                 crate::process::run_image_job_in_scope_with_allocator(
-                    executable, &runtime.directory, &stages, job.timeout_ms,
+                    executable,
+                    &runtime.directory,
+                    &stages,
+                    job.timeout_ms,
                     attempts_left.saturating_sub(1).min(u64::from(u32::MAX)) as u32,
-                    &child, Some(&mut allocate),
+                    &child,
+                    Some(&mut allocate),
                 )
             };
             let next = retry.current();
-            if result.succeeded() || cancel.is_cancelled() || next == retry_generation
+            if result.succeeded()
+                || cancel.is_cancelled()
+                || next == retry_generation
                 || result.diagnostic.contains("cleanup unconfirmed")
                 || result.diagnostic.contains("cleanup was not confirmed")
                 || (result.started && !result.finished)
@@ -180,25 +277,62 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 retry_generation = next;
                 break result;
             }
-            attempts_left = attempts_left.saturating_sub(attempted)
-                .saturating_add(next.saturating_sub(retry_generation)).max(1);
+            attempts_left = attempts_left
+                .saturating_sub(attempted)
+                .saturating_add(next.saturating_sub(retry_generation))
+                .max(1);
             retry_generation = next;
         };
         if !result.succeeded() {
             let cleanup_confirmed = !result.diagnostic.contains("cleanup was not confirmed")
                 && (!result.started || result.finished);
-            return Ok(json!({"succeeded": false, "cleanup_confirmed": cleanup_confirmed, "diagnostic": result.diagnostic}));
+            return Ok(
+                json!({"succeeded": false, "cleanup_confirmed": cleanup_confirmed, "diagnostic": result.diagnostic}),
+            );
         }
-        let input = stages.last().ok_or("image plan has no stages")?.output_path.clone();
-        let output = field(names, if custom.is_some() { "custom_output" } else { "output" })?.to_owned();
-        let finished = run_real_in_scope(Request::Finish {
-            original: job.original.clone(), input, source, directory, scale, engine_scale,
-            custom, aspect: job.aspect.clone(), output, format: job.format.clone(),
-            quality: job.quality, auto_alpha: job.auto_alpha,
-            check_alpha: job.check_alpha && attempt == 0, scale_label: scale_label.clone(),
-            denoise: job.denoise, source_has_alpha: job.source_has_alpha,
-        }, application, &cancel, !is_cugan)?;
-        if finished["retry_alpha"].as_bool().ok_or("invalid alpha retry decision")? { continue; }
+        let input = stages
+            .last()
+            .ok_or("image plan has no stages")?
+            .output_path
+            .clone();
+        let output = field(
+            names,
+            if custom.is_some() {
+                "custom_output"
+            } else {
+                "output"
+            },
+        )?
+        .to_owned();
+        let finished = run_real_in_scope(
+            Request::Finish {
+                original: job.original.clone(),
+                input,
+                source,
+                directory,
+                scale,
+                engine_scale,
+                custom,
+                aspect: job.aspect.clone(),
+                output,
+                format: job.format.clone(),
+                quality: job.quality,
+                auto_alpha: job.auto_alpha,
+                check_alpha: job.check_alpha && attempt == 0,
+                scale_label: scale_label.clone(),
+                denoise: job.denoise,
+                source_has_alpha: job.source_has_alpha,
+            },
+            application,
+            &cancel,
+            !is_cugan,
+        )?;
+        if finished["retry_alpha"]
+            .as_bool()
+            .ok_or("invalid alpha retry decision")?
+        {
+            continue;
+        }
         return Ok(json!({"succeeded": true, "cleanup_confirmed": true,
             "output_path": field(&finished, "output_path")?, "alpha_reprocessed": attempt == 1}));
     }

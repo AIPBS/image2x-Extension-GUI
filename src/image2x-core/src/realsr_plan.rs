@@ -52,11 +52,14 @@ pub fn plan(request: &RealsrPlanRequest) -> Result<RealsrPlan, String> {
     let mut current = 4;
     let mut stages = Vec::new();
     let model = match &request.settings {
-        Some(settings) => Some(match settings.variant {
-            0 => "realsr-df2k-jpeg",
-            1 => "realsr-df2k",
-            _ => return Err("invalid RealSR model variant".into()),
-        }.to_owned()),
+        Some(settings) => Some(
+            match settings.variant {
+                0 => "realsr-df2k-jpeg",
+                1 => "realsr-df2k",
+                _ => return Err("invalid RealSR model variant".into()),
+            }
+            .to_owned(),
+        ),
         None => None,
     };
     loop {
@@ -68,15 +71,29 @@ pub fn plan(request: &RealsrPlanRequest) -> Result<RealsrPlan, String> {
             return Err("RealSR output would overwrite the input".into());
         }
         let mut args = vec![
-            "-i".into(), input.clone(), "-o".into(), output.clone(),
-            "-s".into(), "4".into(),
+            "-i".into(),
+            input.clone(),
+            "-o".into(),
+            output.clone(),
+            "-s".into(),
+            "4".into(),
         ];
         if let Some(settings) = &request.settings {
-            let device = settings.devices.get(stages.len()).or_else(|| {
-                if settings.devices.len() == 1 { settings.devices.first() } else { None }
-            })
+            let device = settings
+                .devices
+                .get(stages.len())
+                .or_else(|| {
+                    if settings.devices.len() == 1 {
+                        settings.devices.first()
+                    } else {
+                        None
+                    }
+                })
                 .ok_or("missing RealSR GPU settings for a pass")?;
-            if device.gpu.is_empty() || device.tile.is_empty() || settings.engine_directory.is_empty() {
+            if device.gpu.is_empty()
+                || device.tile.is_empty()
+                || settings.engine_directory.is_empty()
+            {
                 return Err("invalid RealSR engine settings".into());
             }
             if !settings.multi_gpu {
@@ -93,10 +110,19 @@ pub fn plan(request: &RealsrPlanRequest) -> Result<RealsrPlan, String> {
                 1 => "models-DF2K",
                 _ => return Err("invalid RealSR model variant".into()),
             };
-            args.extend(["-m".into(), format!("{}/{directory}", settings.engine_directory),
-                "-j".into(), "1:1:1".into()]);
+            args.extend([
+                "-m".into(),
+                format!("{}/{directory}", settings.engine_directory),
+                "-j".into(),
+                "1:1:1".into(),
+            ]);
             if settings.multi_gpu {
-                args.extend(["-g".into(), device.gpu.clone(), "-t".into(), device.tile.clone()]);
+                args.extend([
+                    "-g".into(),
+                    device.gpu.clone(),
+                    "-t".into(),
+                    device.tile.clone(),
+                ]);
             }
         }
         stages.push(Waifu2xStage {
@@ -110,5 +136,9 @@ pub fn plan(request: &RealsrPlanRequest) -> Result<RealsrPlan, String> {
         }
         current = current.checked_mul(4).ok_or("RealSR scale is too large")?;
     }
-    Ok(RealsrPlan { scale, stages, model })
+    Ok(RealsrPlan {
+        scale,
+        stages,
+        model,
+    })
 }

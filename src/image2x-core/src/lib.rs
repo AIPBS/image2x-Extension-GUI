@@ -7,30 +7,31 @@
 
 mod animation;
 mod animation_engine;
-mod apng_job;
-mod apng_codec;
-mod apng_metadata;
-mod apng_progress;
 mod animation_flow;
+mod animation_parallel;
 mod anime4k_image;
 mod anime4k_still_job;
-mod animation_parallel;
-mod converter_image;
+mod apng_codec;
+mod apng_job;
+mod apng_metadata;
+mod apng_progress;
 mod boot_identity;
+mod caffe_frames;
+mod compatibility_classic;
 mod compatibility_image;
 mod compatibility_localized;
-mod compatibility_classic;
 mod compatibility_plan;
 mod compatibility_policy;
 mod compatibility_result;
 mod compatibility_suite;
 mod compatibility_windows;
 pub mod component_install;
+mod converter_image;
 mod current_progress;
 mod directory_swap;
 mod discovery_cancel;
-mod engine_probe;
 mod engine_gpu_detection;
+mod engine_probe;
 mod file_delete;
 mod file_discovery;
 mod file_movement;
@@ -43,20 +44,20 @@ pub mod finish_gate;
 pub mod finish_guard;
 mod finish_legacy;
 mod finish_recovery;
+mod finish_seccomp;
 mod finish_transaction;
 mod finish_unix;
-mod finish_seccomp;
 mod frame_cancel;
-mod frame_progress;
 pub mod frame_job;
 pub mod frame_plan;
-mod frame_workflow;
 mod frame_process;
+mod frame_progress;
 mod frame_transfer;
+mod frame_workflow;
+mod gif_engine;
 mod gif_job;
 mod gif_media;
 mod gif_policy;
-mod gif_engine;
 mod gif_progress;
 mod gpu_support;
 mod image_media;
@@ -64,11 +65,11 @@ mod image_media_request;
 mod image_publish;
 mod image_rename;
 mod image_still;
+mod install_caffe;
 mod install_nonfree;
 mod install_public;
-mod install_caffe;
-mod installer_manifest;
 mod install_source;
+mod installer_manifest;
 mod installer_support;
 pub mod manifest;
 mod network_service;
@@ -79,10 +80,10 @@ mod qt_ini;
 mod queue;
 pub mod queue_progress;
 pub mod queue_slots;
+mod real_image_job;
 mod realcugan_plan;
 mod realesrgan_plan;
 mod realesrgan_still_job;
-mod real_image_job;
 mod realsr_plan;
 mod resolution;
 pub mod resolution_state;
@@ -90,52 +91,51 @@ pub mod runtime;
 pub mod runtime_paths;
 pub mod settings_policy;
 mod settings_store;
-mod srmd_plan;
-mod caffe_frames;
 mod srmd_gpu;
 mod srmd_job;
+mod srmd_plan;
 mod srmd_retry;
 mod srmd_workspace;
 mod ui_progress;
 mod utility_probe;
 mod video_alternate_cache;
+mod video_assembly;
+mod video_audio;
 mod video_cache_cleanup;
 mod video_cache_identity;
-mod video_audio;
-mod video_assembly;
 mod video_clips;
-mod video_media;
+mod video_interpolation_job;
 mod video_job_progress;
-mod video_prepare;
-mod video_prepare_media;
-mod video_prepare_recovery;
-mod video_prepare_legacy;
+mod video_media;
 mod video_orchestration;
 mod video_policy;
+mod video_prepare;
+mod video_prepare_legacy;
+mod video_prepare_media;
+mod video_prepare_recovery;
 mod video_progress;
-mod video_real_job;
-mod video_interpolation_job;
-mod video_real_identity;
-mod video_real_clip;
 mod video_real_cleanup;
+mod video_real_clip;
 mod video_real_copy;
 mod video_real_evidence;
+mod video_real_identity;
+mod video_real_job;
 mod video_real_legacy;
 mod video_real_reserve;
 mod video_real_segment;
+mod video_recovery;
+mod video_scale;
+mod video_segment_config;
 mod video_segment_evidence;
+mod video_segment_scale;
 mod video_source_digest;
 mod video_upscale_job;
 mod video_upscale_segment;
-mod video_recovery;
-mod video_scale;
-mod video_segment_scale;
-mod video_segment_config;
 mod video_workflow;
-mod waifu2x_plan;
-mod waifu2x_image;
 mod waifu2x_gpu;
+mod waifu2x_image;
 mod waifu2x_job;
+mod waifu2x_plan;
 mod waifu2x_retry;
 #[cfg(windows)]
 mod windows_job;
@@ -182,7 +182,10 @@ pub fn handle_line(line: &str, application_directory: &Path) -> Result<String, C
 fn video_response(
     id: String,
     event: &str,
-    run: impl FnOnce(&str, std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<serde_json::Value, String>,
+    run: impl FnOnce(
+        &str,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<serde_json::Value, String>,
 ) -> Response {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -347,10 +350,7 @@ pub fn handle_line_with_disconnect(
             );
             Response::ok(id, "component_inventory", serde_json::to_value(data)?)
         }
-        Request::Hello { id } => Response::ok(
-            id,
-            "hello",
-            {
+        Request::Hello { id } => Response::ok(id, "hello", {
             let mut hello = serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
             "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "waifu_force_retry", "srmd_gpu_poll", "srmd_gpu_supply", "srmd_force_retry", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "realesrgan_gpu_selection", "realesrgan_force_retry", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "real_image_force_retry", "process_gif", "gif_progress", "process_apng", "apng_progress", "animation_force_retry", "video_media", "video_assembly", "video_prepare", "process_video_real", "video_upscale", "video_job_progress", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
@@ -361,8 +361,7 @@ pub fn handle_line_with_disconnect(
                 capabilities.push(serde_json::json!("detect_engine_gpus"));
             }
             hello
-            },
-        ),
+        }),
         Request::ImageMedia { id, operation } => {
             match image_media::run(&id, operation, application_directory) {
                 Ok(data) => Response::ok(id, "image_media_result", data),
@@ -466,10 +465,12 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "settings_save", data),
             Err(error) => Response::error(id, error.to_string()),
         },
-        Request::SettingsAutoSaveAllowed { id, path } => match settings_policy::auto_save_allowed(&path) {
-            Ok(data) => Response::ok(id, "settings_auto_save_allowed", data),
-            Err(error) => Response::error(id, error.to_string()),
-        },
+        Request::SettingsAutoSaveAllowed { id, path } => {
+            match settings_policy::auto_save_allowed(&path) {
+                Ok(data) => Response::ok(id, "settings_auto_save_allowed", data),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
         Request::SettingsReset { id, path } => match settings_policy::reset(path) {
             Ok(data) => Response::ok(id, "settings_reset", data),
             Err(error) => Response::error(id, error.to_string()),
@@ -608,8 +609,11 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "video_media_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::VideoUpscale { id, job } => video_response(id, "video_upscale_result", |id, notice|
-            video_upscale_job::run(application_directory, id, &job, notice)),
+        Request::VideoUpscale { id, job } => {
+            video_response(id, "video_upscale_result", |id, notice| {
+                video_upscale_job::run(application_directory, id, &job, notice)
+            })
+        }
         Request::VideoAssembly { id, job } => match video_assembly::run(&id, &job) {
             Ok(data) => Response::ok(id, "video_assembly_result", data),
             Err(message) => Response::error(id, message),
@@ -618,10 +622,16 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "video_prepare_result", data),
             Err(message) => Response::error(id, message),
         },
-        Request::ProcessVideoReal { id, job } => video_response(id, "video_real_result", |id, notice|
-            video_real_job::run(application_directory, id, &job, notice)),
-        Request::ProcessVideoInterpolation { id, job } => video_response(id, "video_interpolation_result", |id, notice|
-            video_interpolation_job::run(application_directory, id, &job.into(), notice)),
+        Request::ProcessVideoReal { id, job } => {
+            video_response(id, "video_real_result", |id, notice| {
+                video_real_job::run(application_directory, id, &job, notice)
+            })
+        }
+        Request::ProcessVideoInterpolation { id, job } => {
+            video_response(id, "video_interpolation_result", |id, notice| {
+                video_interpolation_job::run(application_directory, id, &job.into(), notice)
+            })
+        }
         Request::VideoJobProgress { id, target_id } => match video_job_progress::poll(&target_id) {
             Ok(data) => Response::ok(id, "video_job_progress", data),
             Err(message) => Response::error(id, message),
@@ -656,10 +666,12 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::ProcessApng { id, job } => match apng_job::run_request(application_directory, &id, &job) {
-            Ok(data) => Response::ok(id, "apng_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::ProcessApng { id, job } => {
+            match apng_job::run_request(application_directory, &id, &job) {
+                Ok(data) => Response::ok(id, "apng_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::ApngProgress { id, target_id } => match apng_progress::poll(&target_id) {
             Ok(data) => Response::ok(id, "apng_progress", data),
             Err(message) => Response::error(id, message),
@@ -730,12 +742,18 @@ pub fn handle_line_with_disconnect(
             Ok(plan) => Response::ok(id, "waifu2x_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::Waifu2xImage { id, operation } => match waifu2x_image::run(&id, operation, application_directory) {
-            Ok(data) => Response::ok(id, "waifu2x_image_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::Waifu2xImage { id, operation } => {
+            match waifu2x_image::run(&id, operation, application_directory) {
+                Ok(data) => Response::ok(id, "waifu2x_image_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::WaifuGpuPoll { id, job_id } => match waifu2x_gpu::poll(&job_id) {
-            Ok((count, generation)) => Response::ok(id, "waifu_gpu_poll", serde_json::json!({"count": count, "generation": generation})),
+            Ok((count, generation)) => Response::ok(
+                id,
+                "waifu_gpu_poll",
+                serde_json::json!({"count": count, "generation": generation}),
+            ),
             Err(message) => Response::error(id, message),
         },
         Request::WaifuForceRetry { id } => match waifu2x_retry::force_all() {
@@ -743,57 +761,108 @@ pub fn handle_line_with_disconnect(
             Err(message) => Response::error(id, message),
         },
         Request::AnimationForceRetry { id, job_id } => match waifu2x_retry::force_job(&job_id) {
-            Ok(accepted) => Response::ok(id, "animation_force_retry", serde_json::json!({"accepted": accepted})),
+            Ok(accepted) => Response::ok(
+                id,
+                "animation_force_retry",
+                serde_json::json!({"accepted": accepted}),
+            ),
             Err(message) => Response::error(id, message),
         },
-        Request::RealesrganForceRetry { id } => match waifu2x_retry::force_for("realesrgan-ncnn-vulkan") {
-            Ok(count) => Response::ok(id, "realesrgan_force_retry", serde_json::json!({"jobs": count})),
-            Err(message) => Response::error(id, message),
-        },
+        Request::RealesrganForceRetry { id } => {
+            match waifu2x_retry::force_for("realesrgan-ncnn-vulkan") {
+                Ok(count) => Response::ok(
+                    id,
+                    "realesrgan_force_retry",
+                    serde_json::json!({"jobs": count}),
+                ),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::RealImageForceRetry { id, engine } => {
             if engine != "realsr-ncnn-vulkan" && engine != "realcugan-ncnn-vulkan" {
                 Response::error(id, "unsupported Real image engine".into())
             } else {
                 match waifu2x_retry::force_for(&engine) {
-                    Ok(count) => Response::ok(id, "real_image_force_retry", serde_json::json!({"jobs": count})),
+                    Ok(count) => Response::ok(
+                        id,
+                        "real_image_force_retry",
+                        serde_json::json!({"jobs": count}),
+                    ),
                     Err(message) => Response::error(id, message),
                 }
             }
-        },
-        Request::WaifuGpuReply { id, job_id, generation, devices } => match waifu2x_gpu::reply(&job_id, generation, devices) {
+        }
+        Request::WaifuGpuReply {
+            id,
+            job_id,
+            generation,
+            devices,
+        } => match waifu2x_gpu::reply(&job_id, generation, devices) {
             Ok(()) => Response::ok(id, "waifu_gpu_reply", serde_json::json!({})),
             Err(message) => Response::error(id, message),
         },
-        Request::ProcessWaifu2xImage { id, plan, options, timeout_ms, retry_count } => {
+        Request::ProcessWaifu2xImage {
+            id,
+            plan,
+            options,
+            timeout_ms,
+            retry_count,
+        } => {
             let plan = match waifu2x_plan::plan(&plan) {
                 Ok(plan) => plan,
                 Err(message) => return Ok(Response::error(id, message).to_json_line()),
             };
-            let runtime = match runtime_records(application_directory).into_iter()
-                .find(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available) {
+            let runtime = match runtime_records(application_directory)
+                .into_iter()
+                .find(|record| record.engine == "waifu2x-ncnn-vulkan" && record.available)
+            {
                 Some(runtime) => runtime,
-                None => return Ok(Response::error(id, "waifu2x runtime is unavailable".into()).to_json_line()),
+                None => {
+                    return Ok(
+                        Response::error(id, "waifu2x runtime is unavailable".into()).to_json_line()
+                    )
+                }
             };
-            let stages = match waifu2x_plan::executable_stages(&plan, &options, &runtime.directory) {
+            let stages = match waifu2x_plan::executable_stages(&plan, &options, &runtime.directory)
+            {
                 Ok(stages) => stages,
                 Err(message) => return Ok(Response::error(id, message).to_json_line()),
             };
-            if !model_records(application_directory).into_iter()
-                .any(|record| record.name == options.model && record.available) {
-                return Ok(Response::error(id, format!("model is unavailable: {}", options.model)).to_json_line());
+            if !model_records(application_directory)
+                .into_iter()
+                .any(|record| record.name == options.model && record.available)
+            {
+                return Ok(
+                    Response::error(id, format!("model is unavailable: {}", options.model))
+                        .to_json_line(),
+                );
             }
             let program = match runtime.executable.to_str() {
                 Some(program) => program,
-                None => return Ok(Response::error(id, "waifu2x executable path is not UTF-8".into()).to_json_line()),
+                None => {
+                    return Ok(
+                        Response::error(id, "waifu2x executable path is not UTF-8".into())
+                            .to_json_line(),
+                    )
+                }
             };
             let cancellation = match frame_cancel::Cancellation::register(&id) {
                 Ok(cancellation) => cancellation,
                 Err(message) => return Ok(Response::error(id, message).to_json_line()),
             };
             let mut result = run_image_job_cancellable(
-                program, &runtime.directory, &stages, timeout_ms, retry_count, &cancellation, None,
+                program,
+                &runtime.directory,
+                &stages,
+                timeout_ms,
+                retry_count,
+                &cancellation,
+                None,
             );
-            if result.diagnostic.contains("process tree cleanup was not confirmed") {
+            if result
+                .diagnostic
+                .contains("process tree cleanup was not confirmed")
+            {
                 // The Qt owner must retain staging while descendants may still run.
                 result.finished = false;
             }
@@ -809,9 +878,13 @@ pub fn handle_line_with_disconnect(
             }
             let mut data = result.wire_value()?;
             data["scale"] = plan.scale.into();
-            data["output_path"] = plan.stages.last().map(|stage| stage.output_path.as_str()).into();
+            data["output_path"] = plan
+                .stages
+                .last()
+                .map(|stage| stage.output_path.as_str())
+                .into();
             Response::ok(id, "image_result", data)
-        },
+        }
         Request::PlanRealcuganImage { id, plan } => match realcugan_plan::plan(&plan) {
             Ok(plan) => Response::ok(id, "realcugan_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
@@ -820,22 +893,32 @@ pub fn handle_line_with_disconnect(
             Ok(plan) => Response::ok(id, "realesrgan_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::RealesrganStillJob { id, job } => match realesrgan_still_job::run(&id, application_directory, job) {
-            Ok(data) => Response::ok(id, "realesrgan_still_result", data),
-            Err(message) => Response::error(id, message),
-        },
-        Request::RealesrganFullJob { id, job } => match realesrgan_still_job::run_full(&id, application_directory, job) {
-            Ok(data) => Response::ok(id, "realesrgan_still_result", data),
-            Err(message) => Response::error(id, message),
-        },
-        Request::RealesrganGpuSelection { id, selection } => match realesrgan_plan::select_gpu(selection) {
-            Ok(data) => Response::ok(id, "realesrgan_gpu_selection", serde_json::to_value(data)?),
-            Err(message) => Response::error(id, message),
-        },
-        Request::Anime4kStill { id, job } => match anime4k_still_job::run(&id, job, application_directory) {
-            Ok(data) => Response::ok(id, "anime4k_still_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::RealesrganStillJob { id, job } => {
+            match realesrgan_still_job::run(&id, application_directory, job) {
+                Ok(data) => Response::ok(id, "realesrgan_still_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::RealesrganFullJob { id, job } => {
+            match realesrgan_still_job::run_full(&id, application_directory, job) {
+                Ok(data) => Response::ok(id, "realesrgan_still_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::RealesrganGpuSelection { id, selection } => {
+            match realesrgan_plan::select_gpu(selection) {
+                Ok(data) => {
+                    Response::ok(id, "realesrgan_gpu_selection", serde_json::to_value(data)?)
+                }
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::Anime4kStill { id, job } => {
+            match anime4k_still_job::run(&id, job, application_directory) {
+                Ok(data) => Response::ok(id, "anime4k_still_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::PlanSrmdImage { id, plan } => match srmd_plan::plan(&plan) {
             Ok(plan) => Response::ok(id, "srmd_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
@@ -848,28 +931,38 @@ pub fn handle_line_with_disconnect(
             Ok(count) => Response::ok(id, "srmd_force_retry", serde_json::json!({"jobs": count})),
             Err(message) => Response::error(id, message),
         },
-        Request::SrmdCompletionPlan { id, completion } =>
-            Response::ok(id, "srmd_completion_plan", srmd_job::completion(completion)),
+        Request::SrmdCompletionPlan { id, completion } => {
+            Response::ok(id, "srmd_completion_plan", srmd_job::completion(completion))
+        }
         Request::SrmdGpuPoll { id, target_id } => match srmd_gpu::poll(&target_id) {
             Ok(data) => Response::ok(id, "srmd_gpu_poll", data),
             Err(message) => Response::error(id, message),
         },
-        Request::SrmdGpuSupply { id, target_id, stage, generation, gpu, tile } =>
-            match srmd_gpu::supply(&target_id, stage, generation, gpu, tile) {
-                Ok(data) => Response::ok(id, "srmd_gpu_supply", data),
-                Err(message) => Response::error(id, message),
-            },
+        Request::SrmdGpuSupply {
+            id,
+            target_id,
+            stage,
+            generation,
+            gpu,
+            tile,
+        } => match srmd_gpu::supply(&target_id, stage, generation, gpu, tile) {
+            Ok(data) => Response::ok(id, "srmd_gpu_supply", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::PlanRealsrImage { id, plan } => match realsr_plan::plan(&plan) {
             Ok(plan) => Response::ok(id, "realsr_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::RealImage { id, job } => match real_image_job::run(&id, job, application_directory) {
-            Ok(data) => Response::ok(id, "real_image_result", data),
-            Err(message) => Response::error(id, message),
-        },
+        Request::RealImage { id, job } => {
+            match real_image_job::run(&id, job, application_directory) {
+                Ok(data) => Response::ok(id, "real_image_result", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::CancelFrames { id, target_id } => match frame_cancel::check_registry()
             .and_then(|()| finish_legacy::cancel(&target_id))
-            .and_then(|cancelled| frame_cancel::check_registry().map(|()| cancelled)) {
+            .and_then(|cancelled| frame_cancel::check_registry().map(|()| cancelled))
+        {
             Ok(cancelled) => Response::ok(
                 id,
                 "cancel_frames",
@@ -950,7 +1043,11 @@ pub fn handle_line_with_disconnect(
             srmd_gpu_on_demand,
         } => {
             if srmd_gpu_on_demand && engine != "srmd-ncnn-vulkan" {
-                return Ok(Response::error(id, "on-demand SRMD GPU allocation requires SRMD".into()).to_json_line());
+                return Ok(Response::error(
+                    id,
+                    "on-demand SRMD GPU allocation requires SRMD".into(),
+                )
+                .to_json_line());
             }
             let cancellation = match frame_cancel::Cancellation::register(&id) {
                 Ok(cancellation) => cancellation,
@@ -978,7 +1075,9 @@ pub fn handle_line_with_disconnect(
                     Ok(lease) => Some(lease),
                     Err(message) => return Ok(Response::error(id, message).to_json_line()),
                 }
-            } else { None };
+            } else {
+                None
+            };
             let mut result = match runtime {
                 None => ProcessResult {
                     started: false,

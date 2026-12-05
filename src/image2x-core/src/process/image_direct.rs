@@ -21,7 +21,11 @@ struct Stage {
 
 fn absolute(cwd: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
-    if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) }
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
 }
 
 fn private_directory(parent: &Path) -> Result<PathBuf, String> {
@@ -50,13 +54,23 @@ fn prepare(cwd: &Path, stages: &[ImageJobStage]) -> Result<Vec<Stage>, String> {
         let destination = absolute(cwd, &stage.output_path);
         let result = (|| {
             match fs::symlink_metadata(&destination) {
-                Ok(_) => return Err(format!("image output already exists: {}", destination.display())),
+                Ok(_) => {
+                    return Err(format!(
+                        "image output already exists: {}",
+                        destination.display()
+                    ))
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("cannot inspect image output: {error}")),
             }
-            let name = destination.file_name().ok_or("image output filename is missing")?;
-            let parent = destination.parent().ok_or("image output directory is missing")?;
-            let input = replacements.get(&stage.input_path)
+            let name = destination
+                .file_name()
+                .ok_or("image output filename is missing")?;
+            let parent = destination
+                .parent()
+                .ok_or("image output directory is missing")?;
+            let input = replacements
+                .get(&stage.input_path)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| absolute(cwd, &stage.input_path));
             let directory = private_directory(parent)?;
@@ -68,15 +82,28 @@ fn prepare(cwd: &Path, stages: &[ImageJobStage]) -> Result<Vec<Stage>, String> {
                     return Err("image staging path is not UTF-8".into());
                 }
             };
-            let args = stage.args.iter().map(|arg| {
-                if arg == &stage.output_path {
-                    output_text.clone()
-                } else {
-                    replacements.get(arg).cloned().unwrap_or_else(|| arg.clone())
-                }
-            }).collect();
+            let args = stage
+                .args
+                .iter()
+                .map(|arg| {
+                    if arg == &stage.output_path {
+                        output_text.clone()
+                    } else {
+                        replacements
+                            .get(arg)
+                            .cloned()
+                            .unwrap_or_else(|| arg.clone())
+                    }
+                })
+                .collect();
             replacements.insert(stage.output_path.clone(), output_text);
-            Ok(Stage { input, output, destination, directory, args })
+            Ok(Stage {
+                input,
+                output,
+                destination,
+                directory,
+                args,
+            })
         })();
         match result {
             Ok(stage) => prepared.push(stage),
@@ -105,15 +132,22 @@ fn cleanup_staging(stages: &[Stage]) -> Result<(), String> {
 }
 
 pub(super) fn run_staged(
-    program: &str, cwd: &Path, stages: &[ImageJobStage], timeout_ms: u64,
-    retry_count: u32, cancellation: &Cancellation, complete: bool,
+    program: &str,
+    cwd: &Path,
+    stages: &[ImageJobStage],
+    timeout_ms: u64,
+    retry_count: u32,
+    cancellation: &Cancellation,
+    complete: bool,
     gpu_lease: Option<&crate::srmd_gpu::Lease>,
     mut allocator: Option<&mut dyn FnMut(usize, &ImageJobStage) -> Result<Vec<String>, String>>,
 ) -> ProcessResult {
     let mut last = crate::frame_process::failure("image job has no stages");
     let mut devices = vec![None; stages.len()];
     for _ in 0..=retry_count {
-        if cancellation.is_cancelled() { return super::image_job::cancelled(last); }
+        if cancellation.is_cancelled() {
+            return super::image_job::cancelled(last);
+        }
         let prepared = match prepare(cwd, stages) {
             Ok(prepared) => prepared,
             Err(error) => return crate::frame_process::failure(error),
@@ -127,7 +161,10 @@ pub(super) fn run_staged(
                 break;
             }
             if !stage.input.is_file() {
-                last = crate::frame_process::failure(format!("input image is unavailable: {}", stage.input.display()));
+                last = crate::frame_process::failure(format!(
+                    "input image is unavailable: {}",
+                    stage.input.display()
+                ));
                 completed = false;
                 break;
             }
@@ -147,8 +184,12 @@ pub(super) fn run_staged(
                 let mut retained = Vec::new();
                 let mut i = 0;
                 while i < args.len() {
-                    if args[i] == "-g" || args[i] == "-t" { i += 2; }
-                    else { retained.push(args[i].clone()); i += 1; }
+                    if args[i] == "-g" || args[i] == "-t" {
+                        i += 2;
+                    } else {
+                        retained.push(args[i].clone());
+                        i += 1;
+                    }
                 }
                 if let Some((gpu, tile)) = &devices[index] {
                     retained.extend(["-g".into(), gpu.clone(), "-t".into(), tile.clone()]);
@@ -172,14 +213,22 @@ pub(super) fn run_staged(
                 }
             }
             let (result, confirmed) = run_command_cancellable(
-                program, &args, cwd, timeout_ms, Some(&stage.output), cancellation,
+                program,
+                &args,
+                cwd,
+                timeout_ms,
+                Some(&stage.output),
+                cancellation,
             );
             last = result;
             // The private outputs remain owned until the entire child tree exits.
             if !confirmed {
                 last.output_valid = false;
                 last.finished = false;
-                last.diagnostic.push_str(&format!("; process cleanup unconfirmed; image staging retained at {}", stage.directory.display()));
+                last.diagnostic.push_str(&format!(
+                    "; process cleanup unconfirmed; image staging retained at {}",
+                    stage.directory.display()
+                ));
                 return last;
             }
             if cancellation.is_cancelled() {
@@ -207,28 +256,36 @@ pub(super) fn run_staged(
                 }
                 Ok(())
             };
-            let published = if complete { cancellation.commit(publish) }
-                else { cancellation.run_if_active(publish) };
+            let published = if complete {
+                cancellation.commit(publish)
+            } else {
+                cancellation.run_if_active(publish)
+            };
             match published {
                 Ok(()) => {
                     if let Err(error) = cleanup_staging(&prepared) {
-                        last.diagnostic.push_str(&format!("; staging cleanup failed: {error}"));
+                        last.diagnostic
+                            .push_str(&format!("; staging cleanup failed: {error}"));
                     }
                     return last;
                 }
                 Err(error) => {
                     last.output_valid = false;
                     last.finished = false;
-                    last.diagnostic.push_str(&format!("; {error}; staging retained"));
+                    last.diagnostic
+                        .push_str(&format!("; {error}; staging retained"));
                     return last;
                 }
             }
         }
         if let Err(error) = cleanup_staging(&prepared) {
-            last.diagnostic.push_str(&format!("; staging cleanup failed: {error}"));
+            last.diagnostic
+                .push_str(&format!("; staging cleanup failed: {error}"));
             return last;
         }
-        if terminal || cancellation.is_cancelled() { return last; }
+        if terminal || cancellation.is_cancelled() {
+            return last;
+        }
     }
     last
 }

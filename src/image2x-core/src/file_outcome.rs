@@ -13,8 +13,13 @@ const PREFIX: &str = ".image2x-operation-";
 mod image;
 mod video;
 
-pub(crate) fn video(id: &str, operation: file_movement::Movement, snapshot: &Path,
-    workspace: &Path, deadline: std::time::Instant) -> io::Result<Value> {
+pub(crate) fn video(
+    id: &str,
+    operation: file_movement::Movement,
+    snapshot: &Path,
+    workspace: &Path,
+    deadline: std::time::Instant,
+) -> io::Result<Value> {
     video::finish(id, operation, snapshot, workspace, deadline)
 }
 
@@ -30,16 +35,27 @@ pub(crate) fn file_operation(
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid source path"))?
                 .to_path_buf();
             let recovery = parent.join(format!(".image2x-recovery-{identity}"));
-            execute(id, path, serde_json::to_value(operation)?, Some(&recovery), || {
-                crate::file_delete::validate(Path::new(path), Path::new(output))?;
-                fs::hard_link(path, &recovery)?;
-                fs::File::open(&recovery)?.sync_all()?;
-                fs::File::open(&parent)?.sync_all()?;
-                file_service::execute(&file_service::FileOperation::Trash { path: path.clone() })
-                    .map_err(|error| io::Error::other(format!(
-                        "{error}; recovery retained at {}", recovery.display()
-                    )))
-            })
+            execute(
+                id,
+                path,
+                serde_json::to_value(operation)?,
+                Some(&recovery),
+                || {
+                    crate::file_delete::validate(Path::new(path), Path::new(output))?;
+                    fs::hard_link(path, &recovery)?;
+                    fs::File::open(&recovery)?.sync_all()?;
+                    fs::File::open(&parent)?.sync_all()?;
+                    file_service::execute(&file_service::FileOperation::Trash {
+                        path: path.clone(),
+                    })
+                    .map_err(|error| {
+                        io::Error::other(format!(
+                            "{error}; recovery retained at {}",
+                            recovery.display()
+                        ))
+                    })
+                },
+            )
         }
         file_service::FileOperation::Trash { path } => {
             let identity = valid_id(id)?;
@@ -244,15 +260,34 @@ fn execute(
         ))
     })?;
     let owner = lock.join("owner");
-    let mut owner_file = OpenOptions::new().write(true).create_new(true).open(&owner)
-        .map_err(|error| io::Error::other(format!("operation lock retained at {}: {error}", lock.display())))?;
+    let mut owner_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&owner)
+        .map_err(|error| {
+            io::Error::other(format!(
+                "operation lock retained at {}: {error}",
+                lock.display()
+            ))
+        })?;
     writeln!(owner_file, "{id}\n{}", std::process::id())
         .and_then(|()| owner_file.sync_all())
-        .map_err(|error| io::Error::other(format!("operation lock retained at {}: {error}", lock.display())))?;
+        .map_err(|error| {
+            io::Error::other(format!(
+                "operation lock retained at {}: {error}",
+                lock.display()
+            ))
+        })?;
     drop(owner_file);
-    fs::File::open(&lock).and_then(|file| file.sync_all())
+    fs::File::open(&lock)
+        .and_then(|file| file.sync_all())
         .and_then(|()| fs::File::open(parent)?.sync_all())
-        .map_err(|error| io::Error::other(format!("operation lock retained at {}: {error}", lock.display())))?;
+        .map_err(|error| {
+            io::Error::other(format!(
+                "operation lock retained at {}: {error}",
+                lock.display()
+            ))
+        })?;
     let result = run_locked(&journal, &intent, recovery, action);
     if !matches!(receipt(&journal, &intent), Ok(Some(_))) {
         return Err(io::Error::other(format!(
@@ -289,19 +324,36 @@ fn recover_completed_lock(lock: &Path, id: &str) -> io::Result<()> {
     let text = match fs::read_to_string(&owner) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound && !lock.exists() => return Ok(()),
-        Err(error) => return Err(io::Error::other(format!("operation receipt exists; lock retained at {}: {error}", lock.display()))),
+        Err(error) => {
+            return Err(io::Error::other(format!(
+                "operation receipt exists; lock retained at {}: {error}",
+                lock.display()
+            )))
+        }
     };
     let mut lines = text.lines();
     if lines.next() != Some(id) {
         return Ok(());
     }
-    let pid: u32 = lines.next().ok_or_else(|| io::Error::other("invalid operation lock owner"))?
-        .parse().map_err(|_| io::Error::other("invalid operation lock owner"))?;
+    let pid: u32 = lines
+        .next()
+        .ok_or_else(|| io::Error::other("invalid operation lock owner"))?
+        .parse()
+        .map_err(|_| io::Error::other("invalid operation lock owner"))?;
     if Path::new("/proc").join(pid.to_string()).exists() {
-        return Err(io::Error::other(format!("operation completed; cleanup is still pending at {}", lock.display())));
+        return Err(io::Error::other(format!(
+            "operation completed; cleanup is still pending at {}",
+            lock.display()
+        )));
     }
-    fs::remove_file(owner).and_then(|()| fs::remove_dir(lock))
-        .map_err(|error| io::Error::other(format!("operation completed; lock retained at {}: {error}", lock.display())))
+    fs::remove_file(owner)
+        .and_then(|()| fs::remove_dir(lock))
+        .map_err(|error| {
+            io::Error::other(format!(
+                "operation completed; lock retained at {}: {error}",
+                lock.display()
+            ))
+        })
 }
 
 fn run_locked(
@@ -334,14 +386,20 @@ fn run_locked(
         )));
     }
     if let Ok(data) = &result {
-        let parent = journal.parent().ok_or_else(|| io::Error::other("missing receipt directory"))?;
+        let parent = journal
+            .parent()
+            .ok_or_else(|| io::Error::other("missing receipt directory"))?;
         if let Err(error) = finish_cleanup(parent, recovery, data) {
             let error = cleanup_error(error, data);
             let outcome = json!({"ok": false, "error": error.to_string()});
-            writeln!(file, "{outcome}").and_then(|()| file.sync_all())
-                .map_err(|write_error| io::Error::other(format!(
-                    "operation outcome is unknown; receipt retained at {}: {write_error}", journal.display()
-                )))?;
+            writeln!(file, "{outcome}")
+                .and_then(|()| file.sync_all())
+                .map_err(|write_error| {
+                    io::Error::other(format!(
+                        "operation outcome is unknown; receipt retained at {}: {write_error}",
+                        journal.display()
+                    ))
+                })?;
             return Err(error);
         }
     }
@@ -350,7 +408,9 @@ fn run_locked(
 
 fn cleanup_error(error: io::Error, data: &Value) -> io::Error {
     match data.get("output_path").and_then(Value::as_str) {
-        Some(path) if !path.is_empty() => io::Error::other(format!("{error}; completed output at {path}")),
+        Some(path) if !path.is_empty() => {
+            io::Error::other(format!("{error}; completed output at {path}"))
+        }
         _ => error,
     }
 }
@@ -360,17 +420,27 @@ fn finish_cleanup(parent: &Path, recovery: Option<&Path>, data: &Value) -> io::R
         match fs::remove_file(recovery) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io::Error::other(format!(
-                "completed deletion recovery retained at {}: {error}", recovery.display()
-            ))),
+            Err(error) => {
+                return Err(io::Error::other(format!(
+                    "completed deletion recovery retained at {}: {error}",
+                    recovery.display()
+                )))
+            }
         }
     }
     if let Some(path) = data.get("recovery").and_then(Value::as_str) {
         let path = Path::new(path);
         if path.try_exists()? {
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
-            let directory = path.parent().ok_or_else(|| io::Error::other("invalid replacement recovery"))?;
-            if !name.starts_with(".image2x-replace-") || fs::canonicalize(directory)? != fs::canonicalize(parent)? {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let directory = path
+                .parent()
+                .ok_or_else(|| io::Error::other("invalid replacement recovery"))?;
+            if !name.starts_with(".image2x-replace-")
+                || fs::canonicalize(directory)? != fs::canonicalize(parent)?
+            {
                 return Err(io::Error::other("invalid replacement recovery path"));
             }
             crate::file_replace::cleanup_copies(path)?;

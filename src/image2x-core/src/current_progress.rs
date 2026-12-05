@@ -93,7 +93,11 @@ pub fn execute(request: Request) -> Result<Value, String> {
     }
     let mut available = false;
     match request.action {
-        Action::Start { total, nested, parent } => {
+        Action::Start {
+            total,
+            nested,
+            parent,
+        } => {
             if total < 0 {
                 return Err("negative current-file total".into());
             }

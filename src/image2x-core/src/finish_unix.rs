@@ -27,7 +27,11 @@ pub(crate) fn group_absent(id: u32) -> io::Result<bool> {
         return Ok(false);
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(3) { Ok(true) } else { Err(error) }
+    if error.raw_os_error() == Some(3) {
+        Ok(true)
+    } else {
+        Err(error)
+    }
 }
 
 pub(crate) fn wait_group_empty(id: u32, deadline: Instant) -> io::Result<()> {
@@ -52,7 +56,11 @@ pub(crate) fn wait_group_empty(id: u32, deadline: Instant) -> io::Result<()> {
     }
 }
 
-pub(crate) fn cleanup_group(id: u32, signal_error: Option<io::Error>, check_tree: bool) -> io::Result<()> {
+pub(crate) fn cleanup_group(
+    id: u32,
+    signal_error: Option<io::Error>,
+    check_tree: bool,
+) -> io::Result<()> {
     if !check_tree {
         return kill_group(id);
     }

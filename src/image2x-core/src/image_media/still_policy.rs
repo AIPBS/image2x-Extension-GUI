@@ -40,7 +40,11 @@ pub(super) fn resize_plan(
         let width = i32::try_from(width).map_err(|_| "image width is too large")?;
         let height = i32::try_from(height).map_err(|_| "image height is too large")?;
         let (height, width, _) = crate::resolution::scale_resolution(
-            height, width, None, Some(f64::from(requested_scale)), false,
+            height,
+            width,
+            None,
+            Some(f64::from(requested_scale)),
+            false,
         )?;
         (width, height)
     } else {

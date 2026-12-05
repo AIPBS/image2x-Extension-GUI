@@ -88,10 +88,11 @@ pub fn execute(request: ProgressRequest) -> Result<Value, String> {
         ProgressRequest::Preflight { outcome, source } => {
             let (status, progress, proceed, diagnostic) = match outcome {
                 PreflightOutcome::CheckWritable => {
-                    let path = source.filter(|path| !path.is_empty())
+                    let path = source
+                        .filter(|path| !path.is_empty())
                         .ok_or("missing preflight source")?;
                     match crate::file_service::execute(
-                        &crate::file_service::FileOperation::SourceDirectoryWritable { path }
+                        &crate::file_service::FileOperation::SourceDirectoryWritable { path },
                     ) {
                         Ok(_) => ("", false, true, String::new()),
                         Err(error) => ("Failed", true, false, error.to_string()),
@@ -102,7 +103,9 @@ pub fn execute(request: ProgressRequest) -> Result<Value, String> {
                 PreflightOutcome::Skipped => ("Skipped", true, false, String::new()),
                 PreflightOutcome::Cancelled => ("Interrupted", false, false, String::new()),
             };
-            Ok(json!({"status":status, "progress":progress, "proceed":proceed, "diagnostic":diagnostic}))
+            Ok(
+                json!({"status":status, "progress":progress, "proceed":proceed, "diagnostic":diagnostic}),
+            )
         }
     }
 }

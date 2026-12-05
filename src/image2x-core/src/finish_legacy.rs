@@ -116,7 +116,9 @@ pub(crate) fn cancel(id: &str) -> Result<bool, String> {
         return Err("finish child cleanup was not confirmed".into());
     }
     if job.dispatch_may_have_started.load(Ordering::Acquire) {
-        return Err("the power request may already have been accepted; cancellation is unconfirmed".into());
+        return Err(
+            "the power request may already have been accepted; cancellation is unconfirmed".into(),
+        );
     }
     Ok(cancelled)
 }

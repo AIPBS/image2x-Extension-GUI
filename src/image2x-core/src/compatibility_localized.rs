@@ -30,9 +30,15 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
                 details.push(json!({"kind":"advice", "code":crate::compatibility_policy::engine_advice(key)}));
             }
         } else if kind == "classic" {
-            let name = if event["key"] == "anime4k" { "Anime4K" } else { "waifu2x-converter" };
+            let name = if event["key"] == "anime4k" {
+                "Anime4K"
+            } else {
+                "waifu2x-converter"
+            };
             let status = |key: &str| match event[key].as_str() {
-                Some("pass") => "yes", Some("fail") => "no", _ => "not_tested",
+                Some("pass") => "yes",
+                Some("fail") => "no",
+                _ => "not_tested",
             };
             let gpu = status("gpu_state");
             let cpu = status("cpu_state");
@@ -71,10 +77,18 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
                 for option in options {
                     let passed = option["passed"].as_bool().unwrap_or(false);
                     let tested = option["tested"].as_bool().unwrap_or(true);
-                    let status = if !tested { "not_tested" } else if passed { "yes" } else { "no" };
+                    let status = if !tested {
+                        "not_tested"
+                    } else if passed {
+                        "yes"
+                    } else {
+                        "no"
+                    };
                     summary.push(json!({"kind":"summary", "name":option["name"], "status":status}));
                     details.push(json!({"kind":"single", "name":option["name"], "status":status}));
-                    if !passed { details.push(json!({"kind":"advice", "code":option["advice_code"]})); }
+                    if !passed {
+                        details.push(json!({"kind":"advice", "code":option["advice_code"]}));
+                    }
                 }
             }
         }

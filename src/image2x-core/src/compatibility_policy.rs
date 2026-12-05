@@ -149,30 +149,44 @@ pub(crate) fn pair_policy(events: &[Value]) -> Value {
     let mut enabled = serde_json::Map::new();
     for key in keys {
         let not_tested = events.iter().any(|event| {
-            (event["kind"] == "unsupported" && event["options"].as_array().is_some_and(|options|
-                options.iter().any(|option| option["key"] == key && option["tested"] == false)))
-            || (event["kind"] == "classic"
-                && ((key == "anime_gpu" && event["key"] == "anime4k")
-                    || (key == "converter" && event["key"] == "waifu2x-converter"))
-                && event["gpu_state"] == "not_tested")
-            || event["kind"] == "not_tested"
-                && event["keys"]
-                    .as_array()
-                    .is_some_and(|keys| keys.iter().any(|entry| entry == key))
+            (event["kind"] == "unsupported"
+                && event["options"].as_array().is_some_and(|options| {
+                    options
+                        .iter()
+                        .any(|option| option["key"] == key && option["tested"] == false)
+                }))
+                || (event["kind"] == "classic"
+                    && ((key == "anime_gpu" && event["key"] == "anime4k")
+                        || (key == "converter" && event["key"] == "waifu2x-converter"))
+                    && event["gpu_state"] == "not_tested")
+                || event["kind"] == "not_tested"
+                    && event["keys"]
+                        .as_array()
+                        .is_some_and(|keys| keys.iter().any(|entry| entry == key))
         });
-        let gpu_passed = events.iter().any(|event| {
-            match event["kind"].as_str() {
-                Some("classic") => ((key == "anime_gpu" && event["key"] == "anime4k")
+        let gpu_passed = events.iter().any(|event| match event["kind"].as_str() {
+            Some("classic") => {
+                ((key == "anime_gpu" && event["key"] == "anime4k")
                     || (key == "converter" && event["key"] == "waifu2x-converter"))
-                    && event["gpu_state"] == "pass",
-                Some("engine") => event["key"] == key && event["result"]["gpu_passed"] == true,
-                Some("windows") => event["key"] == key && event["passed"] == true,
-                Some("unsupported") => event["options"].as_array().is_some_and(|options|
-                    options.iter().any(|option| option["key"] == key && option["passed"] == true)),
-                    _ => false,
-                }
+                    && event["gpu_state"] == "pass"
+            }
+            Some("engine") => event["key"] == key && event["result"]["gpu_passed"] == true,
+            Some("windows") => event["key"] == key && event["passed"] == true,
+            Some("unsupported") => event["options"].as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|option| option["key"] == key && option["passed"] == true)
+            }),
+            _ => false,
         });
-        enabled.insert(key.into(), if not_tested { Value::Null } else { Value::Bool(!gpu_passed) });
+        enabled.insert(
+            key.into(),
+            if not_tested {
+                Value::Null
+            } else {
+                Value::Bool(!gpu_passed)
+            },
+        );
     }
     Value::Object(enabled)
 }
@@ -218,10 +232,16 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
                 details.push(format!("  Action: Install the {name} runtime and models."));
             }
         } else if kind == "classic" {
-            let name = if event["key"] == "anime4k" { "Anime4K" } else { "waifu2x-converter" };
+            let name = if event["key"] == "anime4k" {
+                "Anime4K"
+            } else {
+                "waifu2x-converter"
+            };
             for (label, key) in [("GPU", "gpu_state"), ("CPU", "cpu_state")] {
                 let status = match event[key].as_str() {
-                    Some("pass") => "Compatible", Some("fail") => "Not compatible", _ => "Not tested",
+                    Some("pass") => "Compatible",
+                    Some("fail") => "Not compatible",
+                    _ => "Not tested",
                 };
                 summary.push(format!("{name} ({label}): {status}"));
                 details.push(format!("{name} ({label}): {status}"));
@@ -268,9 +288,29 @@ pub(crate) fn lines(events: &[Value]) -> (Vec<String>, Vec<String>) {
                     let advice = option["advice"].as_str().unwrap_or("");
                     let passed = option["passed"].as_bool().unwrap_or(false);
                     let tested = option["tested"].as_bool().unwrap_or(true);
-                    summary.push(format!("{name}: {}", if !tested { "Not tested" } else if passed { "Yes" } else { "No" }));
-                    details.push(format!("{name}: {}", if !tested { "Not tested" } else if passed { "Compatible" } else { "Not compatible" }));
-                    if !passed { details.push(format!("  Action: {advice}")); }
+                    summary.push(format!(
+                        "{name}: {}",
+                        if !tested {
+                            "Not tested"
+                        } else if passed {
+                            "Yes"
+                        } else {
+                            "No"
+                        }
+                    ));
+                    details.push(format!(
+                        "{name}: {}",
+                        if !tested {
+                            "Not tested"
+                        } else if passed {
+                            "Compatible"
+                        } else {
+                            "Not compatible"
+                        }
+                    ));
+                    if !passed {
+                        details.push(format!("  Action: {advice}"));
+                    }
                 }
             }
         }

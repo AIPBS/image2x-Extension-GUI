@@ -20,7 +20,9 @@ pub struct Selection {
     pub width: i32,
 }
 
-fn allow_all_by_default() -> bool { true }
+fn allow_all_by_default() -> bool {
+    true
+}
 
 pub(crate) fn selection(request: Selection) -> Result<Value, &'static str> {
     if request.height < 0 || request.width < 0 {
@@ -69,7 +71,9 @@ pub(crate) fn selection(request: Selection) -> Result<Value, &'static str> {
             json!({"kind": kind, "row": row, "height": height, "width": width})
         })
         .collect();
-    Ok(json!({"actions": actions, "cancel": request.cancel, "corrected": corrected, "apply_all": apply_all}))
+    Ok(
+        json!({"actions": actions, "cancel": request.cancel, "corrected": corrected, "apply_all": apply_all}),
+    )
 }
 
 pub(crate) fn video_resolution(height: i32, width: i32) -> Result<(i32, i32, bool), &'static str> {

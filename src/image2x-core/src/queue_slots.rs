@@ -45,7 +45,9 @@ static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 /// Share thread reduction only with the video currently reserved by this queue.
 pub(crate) fn interpolation_state(row: usize) -> Result<Arc<AtomicBool>, String> {
     // The lock covers ownership lookup only; the flag outlives the queue lock.
-    let slots = SLOTS.get_or_init(Default::default).lock()
+    let slots = SLOTS
+        .get_or_init(Default::default)
+        .lock()
         .map_err(|_| "queue slot lock is poisoned")?;
     if slots.limit == 0 || slots.exclusive != Some((2, row)) {
         return Err("video row does not own the queue".into());

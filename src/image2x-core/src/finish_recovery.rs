@@ -7,13 +7,14 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 fn boot_id(value: &str) -> bool {
-    value.len() == 36 && value.bytes().enumerate().all(|(index, byte)| {
-        if matches!(index, 8 | 13 | 18 | 23) {
-            byte == b'-'
-        } else {
-            byte.is_ascii_hexdigit()
-        }
-    })
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 // This file is positive evidence of a systemd shutdown record, not proof that
@@ -57,13 +58,21 @@ pub(crate) fn inspect(marker: &Path, queue: &Path) -> Result<Value, String> {
     let queue_available = match std::fs::metadata(queue) {
         Ok(metadata) if metadata.is_file() => {
             let path = queue.to_str().ok_or("queue path is not UTF-8")?;
-            let has_sections = std::fs::read(queue).ok()
+            let has_sections = std::fs::read(queue)
+                .ok()
                 .and_then(|bytes| crate::qt_ini::parse(&bytes, false).ok())
-                .is_some_and(|values| ["table_image", "table_gif", "table_video"]
-                    .iter().all(|section| values.contains_key(&format!("{section}/rowCount"))));
-            has_sections && crate::settings_store::execute(&crate::settings_store::StorageRequest::LoadQueue {
-                path: path.to_owned(),
-            }).is_ok()
+                .is_some_and(|values| {
+                    ["table_image", "table_gif", "table_video"]
+                        .iter()
+                        .all(|section| values.contains_key(&format!("{section}/rowCount")))
+                });
+            has_sections
+                && crate::settings_store::execute(
+                    &crate::settings_store::StorageRequest::LoadQueue {
+                        path: path.to_owned(),
+                    },
+                )
+                .is_ok()
         }
         Ok(_) => false,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -81,14 +90,19 @@ pub(crate) fn inspect(marker: &Path, queue: &Path) -> Result<Value, String> {
     // cleanup is unknown, the marker cannot be removed.
     let _gate = match crate::finish_gate::hold() {
         Ok(gate) => gate,
-        Err(_) => return Ok(json!({
-            "notify": false, "uncertain": true, "queue_available": queue_available,
-            "systemd_evidence": scheduled_record()
-        })),
+        Err(_) => {
+            return Ok(json!({
+                "notify": false, "uncertain": true, "queue_available": queue_available,
+                "systemd_evidence": scheduled_record()
+            }))
+        }
     };
     let mut bytes = Vec::new();
-    file.take(1025).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-    let saved = bytes.strip_prefix(b"image2x-shutdown-v1\n")
+    file.take(1025)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    let saved = bytes
+        .strip_prefix(b"image2x-shutdown-v1\n")
         .and_then(|value| std::str::from_utf8(value).ok())
         .filter(|value| boot_id(value));
     let current = crate::boot_identity::current().map_err(|error| error.to_string())?;
@@ -97,7 +111,8 @@ pub(crate) fn inspect(marker: &Path, queue: &Path) -> Result<Value, String> {
     }
     let rebooted = saved.is_some_and(|value| value != current);
     if rebooted && queue_available {
-        let current_marker = std::fs::symlink_metadata(marker).map_err(|error| error.to_string())?;
+        let current_marker =
+            std::fs::symlink_metadata(marker).map_err(|error| error.to_string())?;
         if !current_marker.is_file()
             || current_marker.dev() != opened.dev()
             || current_marker.ino() != opened.ino()

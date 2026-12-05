@@ -16,7 +16,10 @@ fn copy_bundled(source: &Path, destination: &Path, root: &Path) -> io::Result<()
         if metadata.file_type().is_symlink() {
             let resolved = fs::canonicalize(&source)?;
             if !resolved.starts_with(root) || !resolved.is_file() {
-                return Err(io::Error::other(format!("invalid bundled Caffe link: {}", source.display())));
+                return Err(io::Error::other(format!(
+                    "invalid bundled Caffe link: {}",
+                    source.display()
+                )));
             }
             fs::copy(&resolved, &target)?;
             fs::set_permissions(&target, fs::metadata(&resolved)?.permissions())?;
@@ -33,11 +36,12 @@ fn copy_bundled(source: &Path, destination: &Path, root: &Path) -> io::Result<()
 }
 
 fn has_tool(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path)
-        .any(|directory| {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| {
             let executable = directory.join(name);
             executable.is_file() && crate::runtime::is_executable(&executable)
-        }))
+        })
+    })
 }
 
 fn git(args: &[&OsStr]) -> io::Result<()> {
@@ -51,24 +55,65 @@ fn build(runtime: &Path, work: &Workspace) -> io::Result<()> {
     let build = root.join("caffe-build");
     let package = root.join("caffe-package");
     let recipe = root.join("caffe-package.cmake");
-    git(&[OsStr::new("clone"), OsStr::new("--no-checkout"),
-        OsStr::new("https://github.com/Gin-no-kami/waifu2x-caffe.git"), source.as_os_str()])?;
-    git(&[OsStr::new("-C"), source.as_os_str(), OsStr::new("checkout"), OsStr::new("--detach"),
-        OsStr::new("b0999bfbc875f56cab993fbdc90056f27555dea9")])?;
-    git(&[OsStr::new("-C"), source.as_os_str(), OsStr::new("submodule"), OsStr::new("update"),
-        OsStr::new("--init"), OsStr::new("--recursive"), OsStr::new("--"),
-        OsStr::new("rapidjson"), OsStr::new("stb"), OsStr::new("msgpack-c")])?;
-    git(&[OsStr::new("clone"), OsStr::new("--no-checkout"),
-        OsStr::new("https://github.com/Gin-no-kami/caffe.git"), caffe.as_os_str()])?;
-    git(&[OsStr::new("-C"), caffe.as_os_str(), OsStr::new("checkout"), OsStr::new("--detach"),
-        OsStr::new("94e8bd5e55ab9456b955c40320877a80c2b6b0c3")])?;
-    fs::write(&recipe, include_str!("../../../flatpak/caffe/package.cmake"))?;
-    fs::write(root.join("tclap-COPYING"), include_str!("../../../flatpak/caffe/tclap-COPYING"))?;
+    git(&[
+        OsStr::new("clone"),
+        OsStr::new("--no-checkout"),
+        OsStr::new("https://github.com/Gin-no-kami/waifu2x-caffe.git"),
+        source.as_os_str(),
+    ])?;
+    git(&[
+        OsStr::new("-C"),
+        source.as_os_str(),
+        OsStr::new("checkout"),
+        OsStr::new("--detach"),
+        OsStr::new("b0999bfbc875f56cab993fbdc90056f27555dea9"),
+    ])?;
+    git(&[
+        OsStr::new("-C"),
+        source.as_os_str(),
+        OsStr::new("submodule"),
+        OsStr::new("update"),
+        OsStr::new("--init"),
+        OsStr::new("--recursive"),
+        OsStr::new("--"),
+        OsStr::new("rapidjson"),
+        OsStr::new("stb"),
+        OsStr::new("msgpack-c"),
+    ])?;
+    git(&[
+        OsStr::new("clone"),
+        OsStr::new("--no-checkout"),
+        OsStr::new("https://github.com/Gin-no-kami/caffe.git"),
+        caffe.as_os_str(),
+    ])?;
+    git(&[
+        OsStr::new("-C"),
+        caffe.as_os_str(),
+        OsStr::new("checkout"),
+        OsStr::new("--detach"),
+        OsStr::new("94e8bd5e55ab9456b955c40320877a80c2b6b0c3"),
+    ])?;
+    fs::write(
+        &recipe,
+        include_str!("../../../flatpak/caffe/package.cmake"),
+    )?;
+    fs::write(
+        root.join("tclap-COPYING"),
+        include_str!("../../../flatpak/caffe/tclap-COPYING"),
+    )?;
     let source_arg = format!("-DSOURCE={}", source.display());
     let build_arg = format!("-DBUILD={}", build.display());
     let destination_arg = format!("-DDESTINATION={}", package.display());
-    run("cmake", &[OsStr::new(&source_arg), OsStr::new(&build_arg),
-        OsStr::new(&destination_arg), OsStr::new("-P"), recipe.as_os_str()])?;
+    run(
+        "cmake",
+        &[
+            OsStr::new(&source_arg),
+            OsStr::new(&build_arg),
+            OsStr::new(&destination_arg),
+            OsStr::new("-P"),
+            recipe.as_os_str(),
+        ],
+    )?;
     crate::image_rename::no_replace(&package, &runtime.join("waifu2x-caffe"))
 }
 
@@ -87,11 +132,16 @@ pub(crate) fn optional(runtime: &Path, work: &Workspace) -> io::Result<()> {
     let bundled = if flatpak {
         Some(PathBuf::from("/app/share/image2x/waifu2x-caffe"))
     } else {
-        std::env::current_exe().ok().and_then(|path| path.parent().map(|dir|
-            dir.join("dependencies/distributable/waifu2x-caffe")))
+        std::env::current_exe().ok().and_then(|path| {
+            path.parent()
+                .map(|dir| dir.join("dependencies/distributable/waifu2x-caffe"))
+        })
     };
-    if let Some(bundled) = bundled.filter(|path|
-        path.join("waifu2x-caffe").is_file() && path.join("models").is_dir() && path.join("LICENSE").is_file()) {
+    if let Some(bundled) = bundled.filter(|path| {
+        path.join("waifu2x-caffe").is_file()
+            && path.join("models").is_dir()
+            && path.join("LICENSE").is_file()
+    }) {
         let root = fs::canonicalize(&bundled)?;
         let staged = work.path().join("caffe-bundled");
         match copy_bundled(&bundled, &staged, &root)
@@ -105,16 +155,19 @@ pub(crate) fn optional(runtime: &Path, work: &Workspace) -> io::Result<()> {
         return Ok(());
     }
     if flatpak {
-            println!("IMAGE2X_CAFFE skipped This Flatpak release has no prebuilt Caffe runtime. A release build with the Caffe toolchain is required.");
-            return Ok(());
+        println!("IMAGE2X_CAFFE skipped This Flatpak release has no prebuilt Caffe runtime. A release build with the Caffe toolchain is required.");
+        return Ok(());
     }
-    let nvcc = has_tool("nvcc") || ["CUDA_HOME", "CUDA_PATH", "CUDAToolkit_ROOT"]
-        .into_iter().filter_map(std::env::var_os).map(PathBuf::from)
-        .chain(std::iter::once(PathBuf::from("/usr/local/cuda")))
-        .any(|path| {
-            let executable = path.join("bin/nvcc");
-            executable.is_file() && crate::runtime::is_executable(&executable)
-        });
+    let nvcc = has_tool("nvcc")
+        || ["CUDA_HOME", "CUDA_PATH", "CUDAToolkit_ROOT"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .chain(std::iter::once(PathBuf::from("/usr/local/cuda")))
+            .any(|path| {
+                let executable = path.join("bin/nvcc");
+                executable.is_file() && crate::runtime::is_executable(&executable)
+            });
     if !nvcc || !has_tool("git") || !has_tool("cmake") {
         println!("IMAGE2X_CAFFE skipped Caffe build requires git, cmake, CUDA, cuDNN and Caffe build dependencies.");
         return Ok(());

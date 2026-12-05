@@ -12,14 +12,19 @@ use crate::frame_cancel::Cancellation;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn text(path: &Path) -> Result<String, String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| "GPU probe path is not UTF-8".into())
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "GPU probe path is not UTF-8".into())
 }
 
 fn fixture() -> Result<PathBuf, String> {
     let parent = std::env::temp_dir();
     for _ in 0..128 {
-        let directory = parent.join(format!("image2x-gpu-{}-{}", std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)));
+        let directory = parent.join(format!(
+            "image2x-gpu-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         match fs::create_dir(&directory) {
             Ok(()) => return Ok(directory),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -29,13 +34,30 @@ fn fixture() -> Result<PathBuf, String> {
     Err("cannot reserve GPU probe directory".into())
 }
 
-fn arguments(engine: &str, application: &Path, directory: &Path, id: u32) -> Result<Vec<String>, String> {
+fn arguments(
+    engine: &str,
+    application: &Path,
+    directory: &Path,
+    id: u32,
+) -> Result<Vec<String>, String> {
     let pair = |model: &str, tile: bool| -> Result<Vec<String>, String> {
-        let mut args = vec!["-0".into(), text(&directory.join("Compatibility_Test.png"))?,
-            "-1".into(), text(&directory.join("Compatibility_Test_1.png"))?,
-            "-o".into(), text(&directory.join("result.png"))?, "-g".into(), id.to_string(),
-            "-j".into(), "1:1:1".into(), "-m".into(), model.into()];
-        if tile { args.extend(["-t".into(), "128".into()]); }
+        let mut args = vec![
+            "-0".into(),
+            text(&directory.join("Compatibility_Test.png"))?,
+            "-1".into(),
+            text(&directory.join("Compatibility_Test_1.png"))?,
+            "-o".into(),
+            text(&directory.join("result.png"))?,
+            "-g".into(),
+            id.to_string(),
+            "-j".into(),
+            "1:1:1".into(),
+            "-m".into(),
+            model.into(),
+        ];
+        if tile {
+            args.extend(["-t".into(), "128".into()]);
+        }
         Ok(args)
     };
     match engine {
@@ -53,12 +75,30 @@ fn arguments(engine: &str, application: &Path, directory: &Path, id: u32) -> Res
         "realcugan-ncnn-vulkan" => ("models-se", "2", Some("-1"), false),
         _ => return Err(format!("unsupported GPU detection engine: {engine}")),
     };
-    let mut args = vec!["-i".into(), text(&directory.join("Compatibility_Test.png"))?,
-        "-o".into(), text(&directory.join("result.png"))?, "-s".into(), scale.into()];
-    if let Some(denoise) = denoise { args.extend(["-n".into(), denoise.into()]); }
-    args.extend(["-t".into(), "32".into(), "-m".into(),
-        text(&crate::runtime::runtime_root(application).join(engine).join(model))?]);
-    if jobs { args.extend(["-j".into(), "1:1:1".into()]); }
+    let mut args = vec![
+        "-i".into(),
+        text(&directory.join("Compatibility_Test.png"))?,
+        "-o".into(),
+        text(&directory.join("result.png"))?,
+        "-s".into(),
+        scale.into(),
+    ];
+    if let Some(denoise) = denoise {
+        args.extend(["-n".into(), denoise.into()]);
+    }
+    args.extend([
+        "-t".into(),
+        "32".into(),
+        "-m".into(),
+        text(
+            &crate::runtime::runtime_root(application)
+                .join(engine)
+                .join(model),
+        )?,
+    ]);
+    if jobs {
+        args.extend(["-j".into(), "1:1:1".into()]);
+    }
     args.extend(["-g".into(), id.to_string()]);
     Ok(args)
 }
@@ -70,28 +110,45 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
     }
     if engine == "anime4k" {
         let cancel = Cancellation::register(request_id)?;
-        let runtime = crate::runtime::runtime_records(application).into_iter()
+        let runtime = crate::runtime::runtime_records(application)
+            .into_iter()
             .find(|record| record.engine == "anime4k" && record.available)
             .ok_or("Anime4K runtime is unavailable")?;
         let deadline = Instant::now() + Duration::from_secs(60);
-        let result = crate::frame_process::run(&runtime.executable, &["-l".into()],
-            &runtime.directory, deadline, &cancel);
+        let result = crate::frame_process::run(
+            &runtime.executable,
+            &["-l".into()],
+            &runtime.directory,
+            deadline,
+            &cancel,
+        );
         if result.started && !result.finished {
-            return Err(format!("Anime4K device listing cleanup unconfirmed: {}", result.diagnostic));
+            return Err(format!(
+                "Anime4K device listing cleanup unconfirmed: {}",
+                result.diagnostic
+            ));
         }
         if !result.started || result.exit_code != Some(0) || !result.diagnostic.is_empty() {
-            return Err(format!("Anime4K device listing failed: {} {}", result.diagnostic, result.stderr));
+            return Err(format!(
+                "Anime4K device listing failed: {} {}",
+                result.diagnostic, result.stderr
+            ));
         }
-        if cancel.is_cancelled() { return Err("Anime4K device listing cancelled".into()); }
+        if cancel.is_cancelled() {
+            return Err("Anime4K device listing cancelled".into());
+        }
         return Ok(json!({"listing": result.stdout, "diagnostic": result.stderr}));
     }
     let mut cancel = Cancellation::register(request_id)?;
     let directory = fixture()?;
     let mut retain = false;
     let outcome = (|| -> Result<Value, String> {
-        let pair = matches!(engine, "rife-ncnn-vulkan" | "cain-ncnn-vulkan"
-            | "dain-ncnn-vulkan" | "ifrnet-ncnn-vulkan");
-        crate::compatibility_plan::prepare(&directory).map_err(|e| format!("GPU probe fixture: {e}"))?;
+        let pair = matches!(
+            engine,
+            "rife-ncnn-vulkan" | "cain-ncnn-vulkan" | "dain-ncnn-vulkan" | "ifrnet-ncnn-vulkan"
+        );
+        crate::compatibility_plan::prepare(&directory)
+            .map_err(|e| format!("GPU probe fixture: {e}"))?;
         let runtime = crate::runtime::runtime_root(application).join(engine);
         let executable = runtime.join(engine);
         let program = text(&executable)?;
@@ -99,24 +156,43 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
         let mut ids = Vec::new();
         let mut id = 0u32;
         loop {
-            if cancel.is_cancelled() { return Err("GPU detection cancelled".into()); }
+            if cancel.is_cancelled() {
+                return Err("GPU detection cancelled".into());
+            }
             let args = arguments(engine, application, &directory, id)?;
             let result = crate::engine_probe::run_engine_test_cancellable(
-                &program, &args, &runtime, 60_000, &output, "hardware_gpu", &cancel);
+                &program,
+                &args,
+                &runtime,
+                60_000,
+                &output,
+                "hardware_gpu",
+                &cancel,
+            );
             if result.started && !result.finished {
                 retain = true;
-                return Err(format!("GPU probe cleanup unconfirmed; fixtures retained at {}", directory.display()));
+                return Err(format!(
+                    "GPU probe cleanup unconfirmed; fixtures retained at {}",
+                    directory.display()
+                ));
             }
-            if cancel.is_cancelled() { return Err("GPU detection cancelled".into()); }
+            if cancel.is_cancelled() {
+                return Err("GPU detection cancelled".into());
+            }
             if !result.started || result.exit_code.is_none() {
-                return Err(format!("GPU probe could not complete: {}", result.diagnostic));
+                return Err(format!(
+                    "GPU probe could not complete: {}",
+                    result.diagnostic
+                ));
             }
             if !result.passed {
                 let diagnostic = if !ids.is_empty() {
                     String::new()
                 } else if result.diagnostic.is_empty() {
                     "GPU probe did not produce a hardware result".to_owned()
-                } else { result.diagnostic };
+                } else {
+                    result.diagnostic
+                };
                 return Ok(json!({"ids": ids, "diagnostic": diagnostic}));
             }
             if pair {
@@ -128,10 +204,14 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
         }
     })();
     let cancelled = cancel.complete();
-    let cleanup = if retain { Ok(()) } else {
+    let cleanup = if retain {
+        Ok(())
+    } else {
         fs::remove_dir_all(&directory).map_err(|e| format!("GPU probe cleanup: {e}"))
     };
-    if cancelled { return Err("GPU detection cancelled".into()); }
+    if cancelled {
+        return Err("GPU detection cancelled".into());
+    }
     match (outcome, cleanup) {
         (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
         (Err(error), _) | (_, Err(error)) => Err(error),
@@ -141,49 +221,89 @@ pub(crate) fn run(application: &Path, request_id: &str, engine: &str) -> Result<
 
 fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
     let cancel = Cancellation::register(id)?;
-    let runtime = crate::runtime::runtime_records(application).into_iter()
+    let runtime = crate::runtime::runtime_records(application)
+        .into_iter()
         .find(|record| record.engine == "waifu2x-converter" && record.available)
         .ok_or("Waifu2x Converter runtime is unavailable")?;
     let directory = fixture()?;
     let mut retain = false;
     let outcome = (|| {
-        crate::compatibility_plan::prepare(&directory).map_err(|e| format!("processor fixture: {e}"))?;
+        crate::compatibility_plan::prepare(&directory)
+            .map_err(|e| format!("processor fixture: {e}"))?;
         let deadline = Instant::now() + Duration::from_secs(60);
-        let list = crate::frame_process::run(&runtime.executable, &["-l".into()],
-            &runtime.directory, deadline, &cancel);
+        let list = crate::frame_process::run(
+            &runtime.executable,
+            &["-l".into()],
+            &runtime.directory,
+            deadline,
+            &cancel,
+        );
         if list.started && !list.finished {
             retain = true;
-            return Err(format!("processor list cleanup unconfirmed: {}", list.diagnostic));
+            return Err(format!(
+                "processor list cleanup unconfirmed: {}",
+                list.diagnostic
+            ));
         }
         if !list.started || list.exit_code != Some(0) || !list.diagnostic.is_empty() {
-            return Err(format!("processor list failed: {} {}", list.diagnostic, list.stderr));
+            return Err(format!(
+                "processor list failed: {} {}",
+                list.diagnostic, list.stderr
+            ));
         }
         let mut ids = Vec::new();
         for line in list.stdout.lines() {
-            if cancel.is_cancelled() { return Err("processor detection cancelled".into()); }
-            let Some((prefix, _)) = line.split_once(':') else { continue };
-            let Ok(processor) = prefix.trim().parse::<u32>() else { continue };
+            if cancel.is_cancelled() {
+                return Err("processor detection cancelled".into());
+            }
+            let Some((prefix, _)) = line.split_once(':') else {
+                continue;
+            };
+            let Ok(processor) = prefix.trim().parse::<u32>() else {
+                continue;
+            };
             let settings = crate::converter_image::Settings {
-                processor: Some(processor), block_size: 0, disable_gpu: false,
-                force_opencl: false, tta: false,
+                processor: Some(processor),
+                block_size: 0,
+                disable_gpu: false,
+                force_opencl: false,
+                tta: false,
             };
             let input = text(&directory.join("Compatibility_Test.png"))?;
             let output = directory.join("converter-result.png");
-            let stage = crate::converter_image::plan(&input, &text(&output)?, 2, 1,
-                &runtime.directory, &settings)?;
+            let stage = crate::converter_image::plan(
+                &input,
+                &text(&output)?,
+                2,
+                1,
+                &runtime.directory,
+                &settings,
+            )?;
             let deadline = Instant::now() + Duration::from_secs(60);
-            let result = crate::frame_process::run(&runtime.executable, &stage.args,
-                &runtime.directory, deadline, &cancel);
+            let result = crate::frame_process::run(
+                &runtime.executable,
+                &stage.args,
+                &runtime.directory,
+                deadline,
+                &cancel,
+            );
             if result.started && !result.finished {
                 retain = true;
-                return Err(format!("processor test cleanup unconfirmed: {}", result.diagnostic));
+                return Err(format!(
+                    "processor test cleanup unconfirmed: {}",
+                    result.diagnostic
+                ));
             }
-            if cancel.is_cancelled() { return Err("processor detection cancelled".into()); }
+            if cancel.is_cancelled() {
+                return Err("processor detection cancelled".into());
+            }
             if !result.started || result.exit_code.is_none() {
                 return Err(format!("processor test failed: {}", result.diagnostic));
             }
-            if result.exit_code == Some(0) && result.diagnostic.is_empty()
-                && crate::engine_probe::decode_png(&output).is_ok() {
+            if result.exit_code == Some(0)
+                && result.diagnostic.is_empty()
+                && crate::engine_probe::decode_png(&output).is_ok()
+            {
                 ids.push(processor);
             }
             match fs::remove_file(&output) {
@@ -195,10 +315,16 @@ fn converter_processors(application: &Path, id: &str) -> Result<Value, String> {
         Ok(json!({"ids": ids, "listing": list.stdout}))
     })();
     if retain {
-        return Err(format!("{}; processor workspace retained at {}",
-            outcome.err().unwrap_or_else(|| "cleanup unconfirmed".into()), directory.display()));
+        return Err(format!(
+            "{}; processor workspace retained at {}",
+            outcome
+                .err()
+                .unwrap_or_else(|| "cleanup unconfirmed".into()),
+            directory.display()
+        ));
     }
-    let cleanup = fs::remove_dir_all(&directory).map_err(|e| format!("processor fixture cleanup: {e}"));
+    let cleanup =
+        fs::remove_dir_all(&directory).map_err(|e| format!("processor fixture cleanup: {e}"));
     match (outcome, cleanup) {
         (Err(a), Err(b)) => Err(format!("{a}; {b}")),
         (Err(a), _) | (_, Err(a)) => Err(a),

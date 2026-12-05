@@ -22,7 +22,6 @@
 #include <QMutex>
 #include <QProcess>
 #include <QQueue>
-#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -57,6 +56,16 @@ struct BackendImageStage
     QStringList arguments;
 };
 
+// The waiting policy the backend declares for its own request kinds. Written
+// once per handshake on the UI thread and read by worker threads.
+struct BackendBudget
+{
+    std::atomic_int overheadMs{0};
+    std::atomic_int cancelMs{0};
+    std::atomic_int gpuPollMs{0};
+    std::atomic_int destructiveAttempts{0};
+};
+
 class BackendClient final : public QObject
 {
     Q_OBJECT
@@ -76,7 +85,6 @@ public:
     QJsonObject runtimeLayout(int choice, const QString &applicationDirectory) const;
     QJsonObject componentInventory() const;
     bool runtimeSnapshotReady() const;
-    bool hasCapability(const QString &capability) const;
     QStringList capabilityList() const;
     void requestPromotion(bool firstStart);
     void queueUiProgress(QJsonObject request);
@@ -89,13 +97,8 @@ public:
     bool isConnected() const;
     QString socketName() const { return socketPath; }
     bool hasRuntimeRecords() const;
-    bool runtimeAvailable(const QString &engine) const;
     QString runtimeDirectory(const QString &engine) const;
-    QString runtimeExecutable(const QString &engine) const;
-    QStringList runtimeMissing(const QString &engine) const;
     bool hasModelRecords() const;
-    bool modelAvailable(const QString &model) const;
-    QString modelRoot(const QString &model) const;
     QJsonObject runRequestBlocking(const QJsonObject &request, int timeoutMs,
                                   const std::atomic_bool *stopRequested = nullptr) const;
     QJsonObject runDestructiveBlocking(QJsonObject request, int timeoutMs);
@@ -174,7 +177,6 @@ private:
     void recoverUiProgress();
     void sendNextCurrentProgress();
     void recoverCurrentProgress(const QJsonObject &rejected);
-    QJsonObject runtimeRecord(const QString &engine) const;
 
     QProcess backendProcess;
     bool stopping = false;
@@ -207,14 +209,14 @@ private:
     qint64 currentProgressSpoolEnd = 0;
     QJsonObject currentProgressRejected;
     mutable QMutex runtimeMutex;
-    QMap<QString, QJsonObject> runtimeRecords;
-    QJsonObject runtimeSnapshot;
-    QSet<QString> capabilities;
+    bool runtimeRecordsSeen = false;
+    bool snapshotReady = false;
+    BackendBudget budget;
     QString snapshotApplicationDirectory;
     QString runtimeSnapshotId;
     QQueue<bool> pendingPromotions;
     mutable QMutex modelMutex;
-    QMap<QString, QJsonObject> modelRecords;
+    bool modelRecordsSeen = false;
 };
 
 #endif

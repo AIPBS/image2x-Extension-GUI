@@ -372,8 +372,10 @@ private slots:
         response.insert("data", data);
         response.insert("ok", false);
         QCOMPARE(FrameRequest::result(response).diagnostic, QStringLiteral("runtime missing"));
+        // The backend reports the failure reason as the diagnostic too.
         response = QJsonObject{{"ok", false}, {"event", "error"},
-                               {"data", QJsonObject{{"message", "socket unavailable"}}}};
+                               {"data", QJsonObject{{"message", "socket unavailable"},
+                                                    {"diagnostic", "socket unavailable"}}}};
         result = FrameRequest::result(response);
         QVERIFY(!result.succeeded());
         QCOMPARE(result.diagnostic, QStringLiteral("socket unavailable"));

@@ -101,8 +101,10 @@ pub(crate) fn poll(id: &str) -> Result<Value, String> {
     let pending = map
         .get(id)
         .filter(|slot| slot.device.is_none() && slot.pending.is_some());
+    // Only this backend encodes the allocation; callers read it when ready.
     Ok(
-        json!({"stage": pending.and_then(|slot| slot.pending), "generation": pending.map(|slot| slot.generation),
+        json!({"ready": pending.is_some(), "stage": pending.and_then(|slot| slot.pending),
+        "generation": pending.map(|slot| slot.generation),
         "devices": pending.and_then(|slot| slot.configured_devices.as_ref()),
         "tile": pending.and_then(|slot| slot.configured_tile.as_ref())}),
     )

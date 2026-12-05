@@ -120,10 +120,18 @@ pub fn handle_line_with_disconnect(
         Request::RuntimeSnapshot {
             id,
             application_directory,
-        } => match runtime_paths::snapshot(Path::new(&application_directory)) {
-            Ok(snapshot) => Response::ok(id, "runtime_snapshot", serde_json::to_value(snapshot)?),
-            Err(error) => Response::error(id, error.to_string()),
-        },
+        } => {
+            // The backend owns the snapshot schema, so it validates its own reply.
+            let snapshot =
+                runtime_paths::snapshot(Path::new(&application_directory)).and_then(|snapshot| {
+                    runtime_paths::validate_snapshot(&snapshot)?;
+                    serde_json::to_value(snapshot).map_err(std::io::Error::other)
+                });
+            match snapshot {
+                Ok(data) => Response::ok(id, "runtime_snapshot", data),
+                Err(error) => Response::error(id, error.to_string()),
+            }
+        }
         Request::PromotionDecision { id, first_start } => {
             match network::promotion_decision(first_start) {
                 Ok(data) => Response::ok(id, "promotion_decision", data),
@@ -229,12 +237,12 @@ pub fn handle_line_with_disconnect(
         Request::CurrentProgress { id, operation } => {
             match state::progress::current::execute(operation) {
                 Ok(data) => Response::ok(id, "current_progress", data),
-                Err(message) => Response::error(id, message),
+                Err(rejection) => Response::refused(id, "current_progress", rejection.wire_value()),
             }
         }
         Request::UiProgress { id, operation } => match state::progress::ui::execute(operation) {
             Ok(data) => Response::ok(id, "ui_progress", data),
-            Err(message) => Response::error(id, message),
+            Err(rejection) => Response::refused(id, "ui_progress", rejection.wire_value()),
         },
         Request::Supporters { id } => match network::supporters(application_directory) {
             Ok(text) => Response::ok(id, "supporters", serde_json::json!({"text": text})),
@@ -283,31 +291,17 @@ pub fn handle_line_with_disconnect(
             Response::ok(id, "component_inventory", serde_json::to_value(data)?)
         }
         Request::Hello { id } => Response::ok(id, "hello", {
-            let mut hello = serde_json::json!({
+            serde_json::json!({
                 "protocol": protocol::PROTOCOL_VERSION,
-            "capabilities": ["hello", "ping", "image_media", "list_models", "validate_runtime", "runtime_layout", "runtime_snapshot", "promotion_decision", "run", "process_image", "process_anime4k_image", "anime4k_still", "process_waifu2x_image", "waifu2x_image", "waifu_gpu_poll", "waifu_gpu_reply", "waifu_force_retry", "srmd_gpu_poll", "srmd_gpu_supply", "srmd_force_retry", "process_frames", "plan_frames", "cancel_frames", "video_resolution", "resolution_probe_kind", "plan_waifu2x_image", "plan_realcugan_image", "plan_realesrgan_image", "realesrgan_still_job", "realesrgan_full_job", "realesrgan_gpu_selection", "animation_gpu_selection", "video_output_options", "media_retry_count", "realcugan_media_options", "apng_geometry", "realesrgan_force_retry", "plan_srmd_image", "srmd_image", "srmd_completion_plan", "plan_realsr_image", "real_image", "real_image_force_retry", "process_gif", "gif_progress", "process_apng", "apng_progress", "animation_force_retry", "video_media", "video_assembly", "video_prepare", "process_video_real", "video_upscale", "video_job_progress", "animation", "animation_flow", "discover_files", "file_operation", "file_movement", "finish_action", "progress_watch", "queue_waiting", "queue_plan", "queue_restore", "queue_summary", "queue_progress", "ui_progress", "storage", "queue_slots", "queue_driver", "queue_frame_retries", "download_file", "check_update", "check_connectivity", "component_inventory", "donation_assets", "supporters"],
-            });
-            if let Some(capabilities) = hello["capabilities"].as_array_mut() {
-                capabilities.push(serde_json::json!("process_video_interpolation"));
-                capabilities.push(serde_json::json!("interpolation_runtime"));
-                capabilities.push(serde_json::json!("detect_engine_gpus"));
-                capabilities.push(serde_json::json!("engine_identity"));
-                capabilities.push(serde_json::json!("runtime_preflight"));
-                capabilities.push(serde_json::json!("runtime_guidance"));
-                capabilities.push(serde_json::json!("image_force_retry"));
-                capabilities.push(serde_json::json!("device_control"));
-                capabilities.push(serde_json::json!("anime4k_devices"));
-                capabilities.push(serde_json::json!("gif_plan"));
-                capabilities.push(serde_json::json!("caffe_selection"));
-                capabilities.push(serde_json::json!("video_upscale_plan"));
-                capabilities.push(serde_json::json!("video_real_plan"));
-                capabilities.push(serde_json::json!("video_completion_plan"));
-                capabilities.push(serde_json::json!("video_interpolation_plan"));
-                capabilities.push(serde_json::json!("frame_config"));
-                capabilities.push(serde_json::json!("frame_rounds"));
-            }
-            hello
+                "capabilities": protocol::CAPABILITIES,
+                "budget": protocol::transport_budget(),
+            })
         }),
+        Request::Capabilities { id } => Response::ok(
+            id,
+            "capabilities",
+            serde_json::json!({"capabilities": protocol::CAPABILITIES}),
+        ),
         Request::ImageMedia { id, operation } => match image_media::run(&id, operation) {
             Ok(data) => Response::ok(id, "image_media_result", data),
             Err(message) => Response::error(id, message),

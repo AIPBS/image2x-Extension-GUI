@@ -175,16 +175,10 @@ inline BackendProcessResult result(const QJsonObject &response)
             );
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
+    // The backend fills the diagnostic on failure too.
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || response.value(QStringLiteral("event")).toString() != QStringLiteral("process_frames"))
-    {
-        result.outputValid = false;
-        const QString message = data.value(QStringLiteral("message")).toString();
-        if (!message.isEmpty()) result.diagnostic = message;
-        if (result.diagnostic.isEmpty())
-            result.diagnostic = QStringLiteral("Invalid Rust frame-processing response.");
-    }
+    result.outputValid = result.outputValid
+        && response.value(QStringLiteral("event")).toString() == QStringLiteral("process_frames");
     return result;
 }
 

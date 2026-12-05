@@ -1,6 +1,8 @@
 //! Ordered current-file progress sessions, retained until the backend exits.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use super::Rejection;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -75,7 +77,16 @@ struct Frame {
 
 static SESSIONS: OnceLock<Mutex<HashMap<String, State>>> = OnceLock::new();
 
-pub fn execute(request: Request) -> Result<Value, String> {
+pub fn execute(request: Request) -> Result<Value, Rejection> {
+    // A refused restore leaves the owner queue unusable; anything else can be replayed.
+    let abandon = matches!(&request.action, Action::Restore { .. });
+    apply(request).map_err(|mut rejection| {
+        rejection.abandon = abandon;
+        rejection
+    })
+}
+
+fn apply(request: Request) -> Result<Value, Rejection> {
     if request.session.is_empty() || request.sequence == 0 {
         return Err("invalid current-file progress session".into());
     }
@@ -89,7 +100,9 @@ pub fn execute(request: Request) -> Result<Value, String> {
         return Ok(state.last.clone());
     }
     if Some(request.sequence) != state.sequence.checked_add(1) {
-        return Err("current-file progress sequence is out of order".into());
+        return Err(Rejection::recovered(
+            "current-file progress sequence is out of order",
+        ));
     }
     let mut available = false;
     match request.action {

@@ -22,6 +22,8 @@
   custom-resolution records and worker selection, into the Rust backend.
 - Move component-install acceptance and compatibility suite success decisions,
   and drop the unreachable recommendation block, in the compatibility view.
+- Move runtime and model record mirrors, capability lists, request budgets, and
+  backend reply validation out of the socket client and into the Rust backend.
 - Move multi-GPU device rules, Anime4K device parsing, GIF engine choice and
   still-image alpha probes into the Rust backend.
 - Move queue worker choice, per-row thread counting, force-retry windows, and

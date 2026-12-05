@@ -24,7 +24,6 @@
 #include <QJsonArray>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
-#include <QSet>
 #include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
@@ -68,13 +67,12 @@ BackendClient::BackendClient(QObject *parent)
     connect(&socket, &QLocalSocket::disconnected, this, [this] {
         {
             QMutexLocker locker(&runtimeMutex);
-            runtimeSnapshot = {};
-            capabilities.clear();
-            runtimeRecords.clear();
+            runtimeRecordsSeen = false;
+            snapshotReady = false;
         }
         {
             QMutexLocker locker(&modelMutex);
-            modelRecords.clear();
+            modelRecordsSeen = false;
         }
         runtimeSnapshotId.clear();
         emit runtimeSnapshotReadyChanged();
@@ -191,51 +189,32 @@ bool BackendClient::isConnected() const
 bool BackendClient::hasRuntimeRecords() const
 {
     QMutexLocker locker(&runtimeMutex);
-    return !runtimeRecords.isEmpty();
-}
-
-bool BackendClient::runtimeAvailable(const QString &engine) const
-{
-    return runtimeRecord(engine).value(QStringLiteral("available")).toBool();
+    return runtimeRecordsSeen;
 }
 
 QString BackendClient::runtimeDirectory(const QString &engine) const
 {
-    return runtimeRecord(engine).value(QStringLiteral("directory")).toString();
-}
-
-QString BackendClient::runtimeExecutable(const QString &engine) const
-{
-    return runtimeRecord(engine).value(QStringLiteral("executable")).toString();
-}
-
-QStringList BackendClient::runtimeMissing(const QString &engine) const
-{
-    QStringList missing;
-    const QJsonArray values = runtimeRecord(engine).value(QStringLiteral("missing")).toArray();
-    for (const QJsonValue &value : values)
+    // The runtime records live in the core; ask it for this engine's layout.
+    QString applicationDirectory;
     {
-        missing.append(value.toString());
+        QMutexLocker locker(&runtimeMutex);
+        applicationDirectory = snapshotApplicationDirectory;
     }
-    return missing;
+    const QJsonObject response = runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("runtime_layout")},
+        {QStringLiteral("id"), QStringLiteral("runtime-directory")},
+        {QStringLiteral("application_directory"), applicationDirectory},
+        {QStringLiteral("engine"), engine}
+    }, 3000);
+    // A refused layout simply has no directory.
+    return response.value(QStringLiteral("data")).toObject()
+        .value(QStringLiteral("directory")).toString();
 }
 
 bool BackendClient::hasModelRecords() const
 {
     QMutexLocker locker(&modelMutex);
-    return !modelRecords.isEmpty();
-}
-
-bool BackendClient::modelAvailable(const QString &model) const
-{
-    QMutexLocker locker(&modelMutex);
-    return modelRecords.value(model).value(QStringLiteral("available")).toBool();
-}
-
-QString BackendClient::modelRoot(const QString &model) const
-{
-    QMutexLocker locker(&modelMutex);
-    return modelRecords.value(model).value(QStringLiteral("root")).toString();
+    return modelRecordsSeen;
 }
 
 QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int timeoutMs,
@@ -243,11 +222,12 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
 {
     if (socketPath.isEmpty())
     {
+        const QString failure = QStringLiteral("Rust backend socket is unavailable.");
         return QJsonObject{{QStringLiteral("ok"), false},
                            {QStringLiteral("event"), QStringLiteral("error")},
                            {QStringLiteral("data"),
-                            QJsonObject{{QStringLiteral("message"),
-                                         QStringLiteral("Rust backend socket is unavailable.")}}}};
+                            QJsonObject{{QStringLiteral("message"), failure},
+                                        {QStringLiteral("diagnostic"), failure}}}};
     }
 
     QLocalSocket requestSocket;
@@ -269,6 +249,8 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
                            {QStringLiteral("event"), QStringLiteral("error")},
                            {QStringLiteral("data"),
                             QJsonObject{{QStringLiteral("message"),
+                                         requestSocket.errorString()},
+                                        {QStringLiteral("diagnostic"),
                                          requestSocket.errorString()}}}};
     }
 
@@ -279,6 +261,8 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
                            {QStringLiteral("event"), QStringLiteral("error")},
                            {QStringLiteral("data"),
                             QJsonObject{{QStringLiteral("message"),
+                                         requestSocket.errorString()},
+                                        {QStringLiteral("diagnostic"),
                                          requestSocket.errorString()}}}};
     }
 
@@ -323,13 +307,14 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
         pendingData.remove(0, newline + 1);
     }
 
+    const QString failure = cancellationObserved
+        ? QStringLiteral("Rust frame cancellation cleanup was not confirmed; output was retained.")
+        : QStringLiteral("Rust backend request timed out.");
     return QJsonObject{{QStringLiteral("ok"), false},
                        {QStringLiteral("event"), QStringLiteral("error")},
                        {QStringLiteral("data"),
-                        QJsonObject{{QStringLiteral("message"),
-                                      cancellationObserved
-                                          ? QStringLiteral("Rust frame cancellation cleanup was not confirmed; output was retained.")
-                                          : QStringLiteral("Rust backend request timed out.")}}}};
+                        QJsonObject{{QStringLiteral("message"), failure},
+                                    {QStringLiteral("diagnostic"), failure}}}};
 }
 
 QJsonObject BackendClient::runDestructiveBlocking(QJsonObject request, int timeoutMs)
@@ -337,7 +322,7 @@ QJsonObject BackendClient::runDestructiveBlocking(QJsonObject request, int timeo
     const QString identity = QUuid::createUuid().toString(QUuid::WithoutBraces);
     request.insert("id", identity);
     request.insert("operation_id", identity);
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < budget.destructiveAttempts.load(); ++attempt) {
         const QJsonObject response = runRequestBlocking(request, timeoutMs);
         if (response.value("id").toString() == identity) return response;
         if (attempt == 0 && !restartForRecovery()) break;
@@ -369,7 +354,7 @@ BackendProcessResult BackendClient::runCommandBlocking(const QString &program,
     {
         request.insert(QStringLiteral("output_path"), outputPath);
     }
-    const QJsonObject response = runRequestBlocking(request, timeoutMs + 5000);
+    const QJsonObject response = runRequestBlocking(request, timeoutMs + budget.overheadMs.load());
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
     result.started = data.value(QStringLiteral("started")).toBool();
@@ -382,13 +367,6 @@ BackendProcessResult BackendClient::runCommandBlocking(const QString &program,
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        result.diagnostic = response.value(QStringLiteral("data"))
-                                .toObject()
-                                .value(QStringLiteral("message"))
-                                .toString();
-    }
     return result;
 }
 
@@ -418,7 +396,7 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
     bool stopObserved = false;
     bool cancelAccepted = false;
     const QJsonObject response = CancellableRequest::run(
-        this, request, timeoutMs + 5000, requestId,
+        this, request, timeoutMs + budget.overheadMs.load(), requestId,
         [this] { return imageJobsStopped.load(); }, &stopObserved, &cancelAccepted);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
@@ -432,13 +410,6 @@ BackendProcessResult BackendClient::runImageJobBlocking(const QString &engine,
     result.standardOutput = data.value(QStringLiteral("stdout")).toString().toUtf8();
     result.standardError = data.value(QStringLiteral("stderr")).toString().toUtf8();
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        result.diagnostic = response.value(QStringLiteral("data"))
-                                .toObject()
-                                .value(QStringLiteral("message"))
-                                .toString();
-    }
     if (stopObserved && cancelAccepted && result.success) {
         result.success = false;
         result.diagnostic = QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.");
@@ -462,7 +433,7 @@ QJsonObject BackendClient::runCancellableImageRequest(QJsonObject request, int t
         request.insert(QStringLiteral("retry_count"), int(qMin<qint64>(remaining - 1, std::numeric_limits<int>::max())));
         const qint64 perAttempt = qMax<qint64>(1, request.value(QStringLiteral("timeout_ms")).toInt());
         const int wait = int(qMin<qint64>(std::numeric_limits<int>::max(),
-            qMax<qint64>(timeoutMs, perAttempt * remaining + 5000 * remaining)));
+            qMax<qint64>(timeoutMs, perAttempt * remaining + qint64(budget.overheadMs.load()) * remaining)));
         bool observed = false, accepted = false;
         const QJsonObject response = CancellableRequest::run(this, request, wait, id,
             [this, generation] { return imageJobsStopped.load() || anime4kRetryGeneration.load() != generation; },
@@ -606,7 +577,8 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
     qint64 waitMs = qMax(1, timeoutMs);
     for (qint64 factor : {qMax<qint64>(1, qMax<qint64>(stages.size(), plannedStages)),
                           qint64(qMax(0, retryCount)) + 1, qint64(gpuAllocator ? 2 : 1)})
-        waitMs = waitMs > (maximum - 5000) / factor ? maximum - 5000 : waitMs * factor;
+        waitMs = waitMs > (maximum - budget.overheadMs.load()) / factor
+            ? maximum - budget.overheadMs.load() : waitMs * factor;
     bool stopObserved = false;
     bool cancelAccepted = false;
     QMap<qint64, QMap<QString, QString>> allocatedDevices;
@@ -614,26 +586,22 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
         if (!gpuAllocator) return;
         const QJsonObject poll = runRequestBlocking({
             {"type", "srmd_gpu_poll"}, {"id", "srmd-gpu-poll"}, {"target_id", requestId}
-        }, 1000);
-        const QJsonValue stageValue = poll.value("data").toObject().value("stage");
-        if (!poll.value("ok").toBool() || !stageValue.isDouble()) return;
-        const int stage = stageValue.toInt(-1);
+        }, budget.gpuPollMs.load());
+        const QJsonObject pollData = poll.value("data").toObject();
+        if (!poll.value("ok").toBool() || !pollData.value("ready").toBool()) return;
+        const int stage = pollData.value("stage").toInt(-1);
         if (stage < 0 || stage >= stages.size()) return;
-        const QJsonValue generationValue = poll.value("data").toObject().value("generation");
-        const double generation = generationValue.toDouble(-1);
-        if (!generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
-            || double(qint64(generation)) != generation) return;
-        const qint64 key = qint64(generation);
+        const qint64 key = qint64(pollData.value("generation").toDouble());
         if (!allocatedDevices.contains(key))
             allocatedDevices.insert(key, gpuAllocator());
         const auto device = allocatedDevices.value(key);
         runRequestBlocking({
             {"type", "srmd_gpu_supply"}, {"id", "srmd-gpu-supply"}, {"target_id", requestId},
-            {"stage", stage}, {"generation", generation}, {"gpu", device.value("ID")}, {"tile", device.value("TileSize")}
-        }, 1000);
+            {"stage", stage}, {"generation", key}, {"gpu", device.value("ID")}, {"tile", device.value("TileSize")}
+        }, budget.gpuPollMs.load());
     };
     const QJsonObject response = CancellableRequest::run(
-        this, request, int(waitMs + 5000), requestId,
+        this, request, int(waitMs + budget.overheadMs.load()), requestId,
         [this] { return imageJobsStopped.load(); }, &stopObserved, &cancelAccepted, allocateGpu);
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
     BackendProcessResult result;
@@ -649,13 +617,6 @@ BackendProcessResult BackendClient::runImageStagesBlocking(
     result.diagnostic = data.value(QStringLiteral("diagnostic")).toString();
     result.imageScale = data.value(QStringLiteral("scale")).toInt();
     result.imageOutput = data.value(QStringLiteral("output_path")).toString();
-    if (!response.value(QStringLiteral("ok")).toBool())
-    {
-        result.diagnostic = response.value(QStringLiteral("data"))
-                                .toObject()
-                                .value(QStringLiteral("message"))
-                                .toString();
-    }
     if (stopObserved && cancelAccepted && result.success) {
         result.success = false;
         result.diagnostic = QStringLiteral("Image cancellation was accepted but the job reported success; outcome is unconfirmed.");
@@ -694,7 +655,7 @@ BackendProcessResult BackendClient::runFramesBlocking(
     const QJsonObject request = FrameRequest::make(
         requestId.isEmpty() ? FrameRequest::newId() : requestId,
         engine, model, inputPath, outputPath, arguments, timeoutMs, expectedFrames, retryCount);
-    const qint64 waitMs = qint64(qMax(1, timeoutMs)) + 5000;
+    const qint64 waitMs = qint64(qMax(1, timeoutMs)) + budget.overheadMs.load();
     return FrameRequest::result(runRequestBlocking(
         request, int(qMin(waitMs, qint64(std::numeric_limits<int>::max()))), stopRequested));
 }
@@ -706,7 +667,7 @@ bool BackendClient::cancelFramesBlocking(const QString &targetId) const
     // runRequestBlocking creates an independent private socket, so cancellation
     // can be delivered while the original process_frames response is pending.
     return FrameRequest::cancellationAccepted(runRequestBlocking(
-        FrameRequest::cancel(FrameRequest::newId(), targetId), 3000));
+        FrameRequest::cancel(FrameRequest::newId(), targetId), budget.cancelMs.load()));
 }
 
 void BackendClient::validateRuntime()
@@ -733,7 +694,8 @@ void BackendClient::requestRuntimeSnapshot(const QString &applicationDirectory)
         return;
     {
         QMutexLocker locker(&runtimeMutex);
-        runtimeSnapshot = {};
+        // A refreshed snapshot is not ready until the backend answers.
+        snapshotReady = false;
         snapshotApplicationDirectory = applicationDirectory;
     }
     runtimeSnapshotId = QStringLiteral("runtime-snapshot-%1").arg(nextRequestId++);
@@ -744,36 +706,51 @@ void BackendClient::requestRuntimeSnapshot(const QString &applicationDirectory)
 
 QJsonObject BackendClient::runtimeLayout(int choice, const QString &applicationDirectory) const
 {
-    QMutexLocker locker(&runtimeMutex);
-    if (snapshotApplicationDirectory != applicationDirectory) return {};
-    const QString engine = runtimeSnapshot.value(QStringLiteral("choices")).toObject()
-                               .value(QString::number(choice)).toString();
-    if (engine.isEmpty()) return {};
-    return runtimeSnapshot.value(QStringLiteral("layouts")).toObject().value(engine).toObject();
+    // The core resolves the choice and builds the layout for this directory.
+    const QJsonObject response = runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("runtime_layout")},
+        {QStringLiteral("id"), QStringLiteral("runtime-layout")},
+        {QStringLiteral("application_directory"), applicationDirectory},
+        {QStringLiteral("choice"), choice}
+    }, 3000);
+    if (!response.value(QStringLiteral("ok")).toBool()) return {};
+    return response.value(QStringLiteral("data")).toObject();
 }
 
 QJsonObject BackendClient::componentInventory() const
 {
-    QMutexLocker locker(&runtimeMutex);
-    return runtimeSnapshot.value(QStringLiteral("inventory")).toObject();
+    QString applicationDirectory;
+    {
+        QMutexLocker locker(&runtimeMutex);
+        applicationDirectory = snapshotApplicationDirectory;
+    }
+    const QJsonObject response = runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("runtime_snapshot")},
+        {QStringLiteral("id"), QStringLiteral("inventory-snapshot")},
+        {QStringLiteral("application_directory"), applicationDirectory}
+    }, 30000);
+    return response.value(QStringLiteral("data")).toObject()
+        .value(QStringLiteral("inventory")).toObject();
 }
 
 bool BackendClient::runtimeSnapshotReady() const
 {
     QMutexLocker locker(&runtimeMutex);
-    return !runtimeSnapshot.isEmpty();
-}
-
-bool BackendClient::hasCapability(const QString &capability) const
-{
-    QMutexLocker locker(&runtimeMutex);
-    return capabilities.contains(capability);
+    return snapshotReady;
 }
 
 QStringList BackendClient::capabilityList() const
 {
-    QMutexLocker locker(&runtimeMutex);
-    return capabilities.values();
+    // The backend owns its capability list; no copy is kept here.
+    const QJsonObject response = runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("capabilities")},
+        {QStringLiteral("id"), QStringLiteral("capabilities")}
+    }, 3000);
+    QStringList values;
+    for (const QJsonValue &value : response.value(QStringLiteral("data")).toObject()
+                                       .value(QStringLiteral("capabilities")).toArray())
+        values.append(value.toString());
+    return values;
 }
 
 void BackendClient::requestPromotion(bool firstStart)
@@ -1030,69 +1007,19 @@ void BackendClient::readSocket()
         if (!runtimeSnapshotId.isEmpty() && id == runtimeSnapshotId)
         {
             runtimeSnapshotId.clear();
-            const QJsonObject data = event.value(QStringLiteral("data")).toObject();
-            const QJsonObject layouts = data.value(QStringLiteral("layouts")).toObject();
-            const QJsonObject choices = data.value(QStringLiteral("choices")).toObject();
-            const QJsonObject inventory = data.value(QStringLiteral("inventory")).toObject();
-            const QJsonValue requiredValue = data.value(QStringLiteral("required_layouts"));
-            const QJsonArray required = requiredValue.toArray();
-            QSet<QString> seen;
-            bool validLayouts = data.value(QStringLiteral("layouts")).isObject()
-                && requiredValue.isArray() && !required.isEmpty()
-                && layouts.size() >= required.size();
-            for (auto it = layouts.constBegin(); it != layouts.constEnd(); ++it)
-            {
-                const QJsonObject layout = it.value().toObject();
-                validLayouts = validLayouts && !it.key().isEmpty() && it.value().isObject()
-                    && layout.value(QStringLiteral("directory")).isString()
-                    && layout.value(QStringLiteral("executable")).isString()
-                    && layout.value(QStringLiteral("runtime_directory")).isString()
-                    && layout.value(QStringLiteral("model_directory")).isString()
-                    && layout.value(QStringLiteral("available")).isBool()
-                    && layout.value(QStringLiteral("missing")).isArray()
-                    && layout.value(QStringLiteral("install_instruction")).isString();
-            }
-            for (const QJsonValue &entry : required)
-            {
-                const QString engine = entry.toString();
-                const QJsonValue layoutValue = layouts.value(engine);
-                const QJsonObject layout = layoutValue.toObject();
-                validLayouts = validLayouts && entry.isString() && !engine.isEmpty()
-                    && !seen.contains(engine) && layoutValue.isObject()
-                    && layout.value(QStringLiteral("directory")).isString()
-                    && layout.value(QStringLiteral("executable")).isString()
-                    && layout.value(QStringLiteral("runtime_directory")).isString()
-                    && layout.value(QStringLiteral("model_directory")).isString()
-                    && layout.value(QStringLiteral("available")).isBool()
-                    && layout.value(QStringLiteral("missing")).isArray()
-                    && layout.value(QStringLiteral("install_instruction")).isString();
-                seen.insert(engine);
-            }
-            QSet<QString> mappedEngines;
-            validLayouts = validLayouts && data.value(QStringLiteral("choices")).isObject()
-                && choices.size() == required.size();
-            for (int choice = 0; choice < choices.size(); ++choice)
-            {
-                const QJsonValue value = choices.value(QString::number(choice));
-                const QString engine = value.toString();
-                validLayouts = validLayouts && value.isString() && seen.contains(engine)
-                    && !mappedEngines.contains(engine);
-                mappedEngines.insert(engine);
-            }
+            // The backend validates its own snapshot before replying.
             if (!event.value(QStringLiteral("ok")).toBool()
-                || event.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_snapshot")
-                || !validLayouts
-                || !inventory.value(QStringLiteral("missing_distributable")).isBool()
-                || !inventory.value(QStringLiteral("missing_proprietary")).isBool())
+                || event.value(QStringLiteral("event")).toString() != QStringLiteral("runtime_snapshot"))
             {
                 emit unavailable(QStringLiteral("Runtime discovery failed: ")
-                    + data.value(QStringLiteral("message")).toString());
+                    + event.value(QStringLiteral("data")).toObject()
+                          .value(QStringLiteral("message")).toString());
             }
             else
             {
                 {
                     QMutexLocker locker(&runtimeMutex);
-                    runtimeSnapshot = data;
+                    snapshotReady = true;
                 }
                 emit runtimeSnapshotReadyChanged();
             }
@@ -1114,31 +1041,27 @@ void BackendClient::readSocket()
             {
                 const QJsonObject request = progressRequests.dequeue();
                 QJsonObject data = event.value(QStringLiteral("data")).toObject();
-                const QString action = data.value(QStringLiteral("action")).toString();
-                if (action == QStringLiteral("reset") || action == QStringLiteral("advance")
-                    || action == QStringLiteral("complete") || action == QStringLiteral("restore"))
-                {
-                    acknowledgedCurrent = data.value(QStringLiteral("current")).toInt();
-                    acknowledgedTotal = data.value(QStringLiteral("total")).toInt();
-                }
+                // The reply carries a snapshot only for the actions that acknowledge one.
+                acknowledgedCurrent = data.value(QStringLiteral("current")).toInt(acknowledgedCurrent);
+                acknowledgedTotal = data.value(QStringLiteral("total")).toInt(acknowledgedTotal);
                 data.insert(QStringLiteral("generation"), request.value(QStringLiteral("generation")));
                 emit uiProgress(data);
                 sendNextUiProgress();
             }
             else
             {
-                const QString message = event.value(QStringLiteral("data")).toObject()
-                                            .value(QStringLiteral("message")).toString();
-                if (message == QStringLiteral("progress sequence is out of order"))
+                const QJsonObject refused = event.value(QStringLiteral("data")).toObject();
+                if (refused.value(QStringLiteral("recover")).toBool())
                 {
                     emit unavailable(QStringLiteral("Progress state was lost; restoring queued updates."));
                     recoverUiProgress();
                     continue;
                 }
-                const QString action = progressRequests.dequeue().value(QStringLiteral("action")).toString();
-                emit unavailable(QStringLiteral("Progress update failed (%1): ").arg(action)
-                    + message);
-                if (action == QStringLiteral("restore"))
+                const QJsonObject refusedRequest = progressRequests.dequeue();
+                emit unavailable(QStringLiteral("Progress update failed (%1): ")
+                        .arg(refusedRequest.value(QStringLiteral("action")).toString())
+                    + refused.value(QStringLiteral("message")).toString());
+                if (refused.value(QStringLiteral("abandon")).toBool())
                 {
                     while (!progressRequests.isEmpty())
                         emit unavailable(QStringLiteral("Progress update failed (%1): backend state could not be restored.")
@@ -1158,18 +1081,14 @@ void BackendClient::readSocket()
             currentProgressInFlight = false;
             const QJsonObject request = currentProgressRequests.dequeue();
             const QJsonObject data = event.value("data").toObject();
-            if (event.value("ok").toBool() && event.value("event").toString() == "current_progress"
-                && data.value("item").isDouble() && data.value("active").isBool() && data.value("total").isDouble()
-                && data.value("finished").isDouble() && data.value("elapsed").isDouble()
-                && data.value("changed").isBool() && data.value("available").isBool()
-                && data.value("eta").isDouble()) {
+            if (event.value("ok").toBool() && event.value("event").toString() == "current_progress") {
                 QJsonObject snapshot = data;
                 snapshot.insert("generation", request.value("generation"));
                 currentProgressCheckpoint = snapshot;
                 emit currentProgress(snapshot);
                 sendNextCurrentProgress();
             } else {
-                if (data.value("message").toString() == "current-file progress sequence is out of order") {
+                if (data.value("recover").toBool()) {
                     recoverCurrentProgress(request);
                     continue;
                 }
@@ -1194,45 +1113,17 @@ void BackendClient::readSocket()
         }
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("runtime"))
         {
-            QMap<QString, QJsonObject> records;
-            const QJsonArray values = event.value(QStringLiteral("data"))
-                                          .toObject()
-                                          .value(QStringLiteral("runtimes"))
-                                          .toArray();
-            for (const QJsonValue &value : values)
-            {
-                const QJsonObject record = value.toObject();
-                const QString engine = record.value(QStringLiteral("engine")).toString();
-                if (!engine.isEmpty())
-                {
-                    records.insert(engine, record);
-                }
-            }
             {
                 QMutexLocker locker(&runtimeMutex);
-                runtimeRecords = records;
+                runtimeRecordsSeen = true;
             }
             emit runtimeReady();
         }
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("models"))
         {
-            QMap<QString, QJsonObject> records;
-            const QJsonArray values = event.value(QStringLiteral("data"))
-                                          .toObject()
-                                          .value(QStringLiteral("models"))
-                                          .toArray();
-            for (const QJsonValue &value : values)
-            {
-                const QJsonObject record = value.toObject();
-                const QString name = record.value(QStringLiteral("name")).toString();
-                if (!name.isEmpty())
-                {
-                    records.insert(name, record);
-                }
-            }
             {
                 QMutexLocker locker(&modelMutex);
-                modelRecords = records;
+                modelRecordsSeen = true;
             }
             emit modelsReady();
         }
@@ -1240,14 +1131,14 @@ void BackendClient::readSocket()
         if (event.value(QStringLiteral("event")).toString() == QStringLiteral("hello")
             && event.value(QStringLiteral("ok")).toBool())
         {
-            QSet<QString> values;
-            for (const QJsonValue &value : event.value(QStringLiteral("data")).toObject()
-                                               .value(QStringLiteral("capabilities")).toArray())
-                if (value.isString()) values.insert(value.toString());
-            {
-                QMutexLocker locker(&runtimeMutex);
-                capabilities = values;
-            }
+            // The backend states its own waiting policy in the handshake.
+            const QJsonObject declared = event.value(QStringLiteral("data")).toObject()
+                                             .value(QStringLiteral("budget")).toObject();
+            budget.overheadMs.store(declared.value(QStringLiteral("overhead_ms")).toInt());
+            budget.cancelMs.store(declared.value(QStringLiteral("cancel_ms")).toInt());
+            budget.gpuPollMs.store(declared.value(QStringLiteral("gpu_poll_ms")).toInt());
+            budget.destructiveAttempts.store(
+                declared.value(QStringLiteral("destructive_attempts")).toInt());
             emit ready();
             sendPendingPromotions();
         }
@@ -1263,10 +1154,4 @@ void BackendClient::send(const QJsonObject &request)
     const QByteArray line = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
     socket.write(line);
     socket.flush();
-}
-
-QJsonObject BackendClient::runtimeRecord(const QString &engine) const
-{
-    QMutexLocker locker(&runtimeMutex);
-    return runtimeRecords.value(engine);
 }

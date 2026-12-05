@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize)]
 pub struct Layout {
@@ -63,6 +63,43 @@ pub fn snapshot(application: &Path) -> io::Result<Snapshot> {
         choices,
         inventory,
     })
+}
+
+/// Check that a snapshot really covers every engine the UI will select.
+///
+/// The types already guarantee the field shapes; this guards the relationships
+/// between the layout set, the required list and the choice table.
+pub fn validate_snapshot(snapshot: &Snapshot) -> io::Result<()> {
+    if snapshot.required_layouts.is_empty() {
+        return Err(io::Error::other("runtime snapshot has no required layouts"));
+    }
+    let mut required = BTreeSet::new();
+    for engine in snapshot.required_layouts {
+        if engine.is_empty() || !required.insert(*engine) {
+            return Err(io::Error::other("runtime snapshot lists an invalid engine"));
+        }
+        if !snapshot.layouts.contains_key(engine) {
+            return Err(io::Error::other(format!(
+                "runtime snapshot is missing the {engine} layout"
+            )));
+        }
+    }
+    if snapshot.choices.len() != snapshot.required_layouts.len() {
+        return Err(io::Error::other(
+            "runtime snapshot choices do not match the required layouts",
+        ));
+    }
+    let mut mapped = BTreeSet::new();
+    for (choice, engine) in &snapshot.choices {
+        let canonical = choice.parse::<usize>().ok().map(|index| index.to_string());
+        if canonical.as_deref() != Some(choice.as_str()) {
+            return Err(io::Error::other("runtime snapshot choice is not an index"));
+        }
+        if !required.contains(engine) || !mapped.insert(*engine) {
+            return Err(io::Error::other("runtime snapshot choice is invalid"));
+        }
+    }
+    Ok(())
 }
 
 pub fn layout(application: &Path, engine: &str, model: Option<&str>) -> io::Result<Layout> {
@@ -190,4 +227,56 @@ pub fn configure_flatpak(app_data: Option<&Path>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{layout, validate_snapshot, Snapshot, UI_ENGINES};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn snapshot() -> Snapshot {
+        let application = Path::new("/nonexistent-image2x-application");
+        let mut layouts = BTreeMap::new();
+        let mut choices = BTreeMap::new();
+        for (choice, engine) in UI_ENGINES.into_iter().enumerate() {
+            layouts.insert(engine, layout(application, engine, None).expect("layout"));
+            choices.insert(choice.to_string(), engine);
+        }
+        Snapshot {
+            required_layouts: &UI_ENGINES,
+            layouts,
+            choices,
+            inventory: crate::install::component::Inventory {
+                missing_distributable: false,
+                missing_proprietary: false,
+            },
+        }
+    }
+
+    #[test]
+    fn complete_snapshot_passes_validation() {
+        validate_snapshot(&snapshot()).expect("complete snapshot");
+    }
+
+    #[test]
+    fn a_missing_required_layout_is_rejected() {
+        let mut broken = snapshot();
+        broken.layouts.remove("srmd-ncnn-vulkan");
+        assert!(validate_snapshot(&broken).is_err());
+    }
+
+    #[test]
+    fn a_choice_outside_the_required_set_is_rejected() {
+        let mut broken = snapshot();
+        broken.choices.insert("0".to_owned(), "anime4k");
+        assert!(validate_snapshot(&broken).is_err());
+    }
+
+    #[test]
+    fn a_duplicate_choice_target_is_rejected() {
+        let mut broken = snapshot();
+        broken.choices.insert("1".to_owned(), "waifu2x-ncnn-vulkan");
+        assert!(validate_snapshot(&broken).is_err());
+    }
 }

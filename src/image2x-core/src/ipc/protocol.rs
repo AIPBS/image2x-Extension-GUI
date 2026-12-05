@@ -35,6 +35,118 @@ pub use crate::media::video::upscale::job::{
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Every request this backend accepts. The client asks for the list instead of
+/// keeping its own copy.
+pub const CAPABILITIES: &[&str] = &[
+    "hello",
+    "ping",
+    "image_media",
+    "list_models",
+    "validate_runtime",
+    "runtime_layout",
+    "runtime_snapshot",
+    "promotion_decision",
+    "run",
+    "process_image",
+    "process_anime4k_image",
+    "anime4k_still",
+    "process_waifu2x_image",
+    "waifu2x_image",
+    "waifu_gpu_poll",
+    "waifu_gpu_reply",
+    "waifu_force_retry",
+    "srmd_gpu_poll",
+    "srmd_gpu_supply",
+    "srmd_force_retry",
+    "process_frames",
+    "plan_frames",
+    "cancel_frames",
+    "video_resolution",
+    "resolution_probe_kind",
+    "plan_waifu2x_image",
+    "plan_realcugan_image",
+    "plan_realesrgan_image",
+    "realesrgan_still_job",
+    "realesrgan_full_job",
+    "realesrgan_gpu_selection",
+    "animation_gpu_selection",
+    "video_output_options",
+    "media_retry_count",
+    "realcugan_media_options",
+    "apng_geometry",
+    "realesrgan_force_retry",
+    "plan_srmd_image",
+    "srmd_image",
+    "srmd_completion_plan",
+    "plan_realsr_image",
+    "real_image",
+    "real_image_force_retry",
+    "process_gif",
+    "gif_progress",
+    "process_apng",
+    "apng_progress",
+    "animation_force_retry",
+    "video_media",
+    "video_assembly",
+    "video_prepare",
+    "process_video_real",
+    "video_upscale",
+    "video_job_progress",
+    "animation",
+    "animation_flow",
+    "discover_files",
+    "file_operation",
+    "file_movement",
+    "finish_action",
+    "progress_watch",
+    "queue_waiting",
+    "queue_plan",
+    "queue_restore",
+    "queue_summary",
+    "queue_progress",
+    "ui_progress",
+    "storage",
+    "queue_slots",
+    "queue_driver",
+    "queue_frame_retries",
+    "download_file",
+    "check_update",
+    "check_connectivity",
+    "component_inventory",
+    "donation_assets",
+    "supporters",
+    "process_video_interpolation",
+    "interpolation_runtime",
+    "detect_engine_gpus",
+    "engine_identity",
+    "runtime_preflight",
+    "runtime_guidance",
+    "image_force_retry",
+    "device_control",
+    "anime4k_devices",
+    "gif_plan",
+    "caffe_selection",
+    "video_upscale_plan",
+    "video_real_plan",
+    "video_completion_plan",
+    "video_interpolation_plan",
+    "frame_config",
+    "frame_rounds",
+    "capabilities",
+];
+
+/// Fixed waiting policy the client applies to its own blocking requests.
+/// Operation timeouts still come from the caller; this is only the overhead and
+/// the client-side budgets the queue and engine protocols need.
+pub fn transport_budget() -> Value {
+    serde_json::json!({
+        "overhead_ms": 5000,
+        "cancel_ms": 3000,
+        "gpu_poll_ms": 1000,
+        "destructive_attempts": 2,
+    })
+}
+
 fn default_frame_engine() -> String {
     "ifrnet-ncnn-vulkan".to_owned()
 }
@@ -621,6 +733,9 @@ pub enum Request {
     Hello {
         id: String,
     },
+    Capabilities {
+        id: String,
+    },
     Ping {
         id: String,
     },
@@ -949,7 +1064,20 @@ impl Response {
             id,
             ok: false,
             event: "error".to_owned(),
-            data: serde_json::json!({ "message": message }),
+            // A failed operation reports its message as the diagnostic too, so
+            // callers do not have to fall back to the message themselves.
+            data: serde_json::json!({ "message": message, "diagnostic": message }),
+        }
+    }
+
+    /// A rejected request that still names its own event, so the caller can
+    /// act on the structured refusal instead of matching message text.
+    pub fn refused(id: String, event: &str, data: Value) -> Self {
+        Self {
+            id,
+            ok: false,
+            event: event.to_owned(),
+            data,
         }
     }
 
@@ -969,6 +1097,22 @@ mod tests {
         let request: Request = serde_json::from_str(r#"{"type":"ping","id":"one"}"#)
             .expect("ping request should parse");
         assert!(matches!(request, Request::Ping { id } if id == "one"));
+    }
+
+    #[test]
+    fn capabilities_cover_every_advertised_request() {
+        assert!(super::CAPABILITIES.contains(&"hello"));
+        assert!(super::CAPABILITIES.contains(&"process_apng"));
+        assert!(super::CAPABILITIES.contains(&"capabilities"));
+    }
+
+    #[test]
+    fn transport_budget_declares_the_client_waiting_policy() {
+        let budget = super::transport_budget();
+        assert_eq!(budget["overhead_ms"], serde_json::json!(5000));
+        assert_eq!(budget["cancel_ms"], serde_json::json!(3000));
+        assert_eq!(budget["gpu_poll_ms"], serde_json::json!(1000));
+        assert_eq!(budget["destructive_attempts"], serde_json::json!(2));
     }
 
     #[test]

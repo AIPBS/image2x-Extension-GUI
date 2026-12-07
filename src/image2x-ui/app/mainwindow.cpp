@@ -2307,8 +2307,16 @@ void MainWindow::ApplySpinStep(QSpinBox *spinBox, int engineIndex, int direction
     const QString way = direction < 0 ? QStringLiteral("down") : QStringLiteral("up");
     const QJsonValue next = row.value(QStringLiteral("values")).toObject()
         .value(QString::number(spinBox->value())).toObject().value(way);
-    if (next.isDouble())
+    if (next.isDouble()) {
         spinBox->setValue(next.toInt());
+    } else if (!row.value(QStringLiteral("per_engine")).isObject()) {
+        const int current = spinBox->value();
+        const int factor = row.value(QStringLiteral("factor")).toInt(2);
+        const int stepped = direction < 0 ? current / factor : current * factor;
+        if (stepped >= row.value(QStringLiteral("minimum")).toInt()
+            && stepped <= row.value(QStringLiteral("maximum")).toInt())
+            spinBox->setValue(stepped);
+    }
 }
 
 void MainWindow::on_pushButton_MultipleOfFPS_VFI_MIN_clicked()

@@ -476,6 +476,7 @@ fn spin_steps() -> Value {
         "spinBox_SplitSize_Waifu2xCaffe": {
             "minimum": 2,
             "maximum": 999_999_999,
+            "factor": 2,
             "values": doubling_steps(),
         },
     })
@@ -899,6 +900,7 @@ mod tests {
             steps["spinBox_SplitSize_Waifu2xCaffe"]["values"]["8"],
             json!({"down": 4, "up": 16})
         );
+        assert_eq!(steps["spinBox_SplitSize_Waifu2xCaffe"]["factor"], json!(2));
     }
 
     #[test]

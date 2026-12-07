@@ -23,11 +23,16 @@ pub struct Completion {
     pub video_bitrate: i64,
     pub video_bitrate_2mp4: i64,
     pub audio_bitrate_2mp4: i64,
+    #[serde(deserialize_with = "super::command_words::deserialize")]
     pub extra_2mp4: Vec<String>,
+    #[serde(deserialize_with = "super::command_words::deserialize")]
     pub video_encoder: Vec<String>,
+    #[serde(deserialize_with = "super::command_words::deserialize")]
     pub audio_encoder: Vec<String>,
     pub audio_bitrate_kbps: i64,
+    #[serde(deserialize_with = "super::command_words::deserialize")]
     pub pixel_format: Vec<String>,
+    #[serde(deserialize_with = "super::command_words::deserialize")]
     pub extra_output: Vec<String>,
     pub audio_denoise: bool,
     pub audio_denoise_level: f64,

@@ -44,6 +44,7 @@ pub struct UpscalePlan {
     pub custom_width: i64,
     pub custom_height: i64,
     pub aspect_mode: i64,
+    #[serde(deserialize_with = "super::style_2d")]
     pub style_2d: bool,
     pub model_2d: i64,
     pub model_3d: i64,
@@ -83,28 +84,6 @@ pub struct UpscalePlan {
     pub completion: Completion,
 }
 
-/// "platform,device" pairs, deduplicated in the order the user typed them.
-fn anime_devices(text: &str) -> Result<Vec<Value>, Rejection> {
-    let normalized = text.trim().replace([' ', '　'], "");
-    let mut entries: Vec<&str> = Vec::new();
-    for entry in normalized.split(':').filter(|entry| !entry.is_empty()) {
-        if !entries.contains(&entry) {
-            entries.push(entry);
-        }
-    }
-    let mut devices = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let pair: Vec<&str> = entry.split(',').collect();
-        if pair.len() != 2 {
-            return Err("anime");
-        }
-        let platform = pair[0].parse::<u32>().map_err(|_| "anime")?;
-        let device = pair[1].parse::<u32>().map_err(|_| "anime")?;
-        devices.push(json!({"id": platform.to_string(), "tile": device}));
-    }
-    Ok(devices)
-}
-
 /// Enabled rows of one engine; every row must carry an ID and a numeric tile.
 pub(super) fn enabled_devices(rows: &[Device]) -> Result<Vec<Value>, Rejection> {
     let mut devices = Vec::new();
@@ -129,12 +108,13 @@ pub(crate) fn plan(request: &UpscalePlan) -> Result<Value, Rejection> {
     let caffe = index == 4;
     let cuda = index == 6;
 
-    let models: &[&str] = if request.style_2d {
+    let style_2d = request.style_2d;
+    let models: &[&str] = if style_2d {
         &MODELS_2D
     } else {
         &MODELS_3D
     };
-    let model_index = if request.style_2d {
+    let model_index = if style_2d {
         request.model_2d
     } else {
         request.model_3d
@@ -189,7 +169,7 @@ pub(crate) fn plan(request: &UpscalePlan) -> Result<Value, Rejection> {
     };
 
     let devices = if multi && anime {
-        let devices = anime_devices(&request.anime_devices)?;
+        let devices = crate::engines::still::device_choices::anime_video(&request.anime_devices)?;
         if devices.is_empty() {
             return Err("anime_device");
         }

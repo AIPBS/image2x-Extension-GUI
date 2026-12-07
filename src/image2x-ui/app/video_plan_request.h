@@ -4,9 +4,7 @@
 #include "backend_client.h"
 #include "ui_mainwindow.h"
 #include <QCoreApplication>
-#include <QJsonArray>
 #include <QJsonObject>
-#include <QProcess>
 #include <QString>
 #include <QUuid>
 
@@ -135,17 +133,12 @@ inline QJsonObject completionValues(const Ui::MainWindow *ui, const QString &out
         {"video_bitrate", ui->spinBox_bitrate_vid->value()},
         {"video_bitrate_2mp4", ui->spinBox_bitrate_vid_2mp4->value()},
         {"audio_bitrate_2mp4", ui->spinBox_bitrate_audio_2mp4->value()},
-        {"extra_2mp4", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_ExCommand_2mp4->text().trimmed()))},
-        {"video_encoder", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_encoder_vid->text().trimmed()))},
-        {"audio_encoder", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_encoder_audio->text().trimmed()))},
+        {"extra_2mp4", ui->lineEdit_ExCommand_2mp4->text()},
+        {"video_encoder", ui->lineEdit_encoder_vid->text()},
+        {"audio_encoder", ui->lineEdit_encoder_audio->text()},
         {"audio_bitrate_kbps", ui->spinBox_bitrate_audio->value()},
-        {"pixel_format", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_pixformat->text().trimmed()))},
-        {"extra_output", QJsonArray::fromStringList(QProcess::splitCommand(
-            ui->lineEdit_ExCommand_output->text().trimmed()))},
+        {"pixel_format", ui->lineEdit_pixformat->text()},
+        {"extra_output", ui->lineEdit_ExCommand_output->text()},
         {"audio_denoise", ui->checkBox_AudioDenoise->isChecked()},
         {"audio_denoise_level", ui->doubleSpinBox_AudioDenoiseLevel->value()},
         {"keep_cache", ui->checkBox_KeepVideoCache->isChecked()},

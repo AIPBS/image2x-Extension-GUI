@@ -50,7 +50,7 @@ int MainWindow::Video_RealNCNN(int row)
         {"realsr_tile", ui->spinBox_TileSize_RealsrNCNNVulkan->value()},
         {"realsr_tta", ui->checkBox_TTA_RealsrNCNNVulkan->isChecked()},
         {"realsr_multi", ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked()},
-        {"realesrgan_style_2d", ui->comboBox_ImageStyle_RealESRGAN->currentIndex() == 0},
+        {"realesrgan_style_2d", ui->comboBox_ImageStyle_RealESRGAN->currentIndex()},
         {"realesrgan_model_2d", ui->comboBox_Model_2D_RealESRGAN->currentText()},
         {"realesrgan_model_3d", ui->comboBox_Model_3D_RealESRGAN->currentText()},
         {"realesrgan_gpu", ui->comboBox_GPUID_RealESRGAN->currentText()},

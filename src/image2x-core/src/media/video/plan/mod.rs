@@ -20,6 +20,23 @@ pub(crate) mod upscale;
 use serde::Deserialize;
 use serde_json::Value;
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StyleChoice {
+    Previous(bool),
+    Index(i64),
+}
+
+fn style_2d<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match StyleChoice::deserialize(deserializer)? {
+        StyleChoice::Previous(value) => value,
+        StyleChoice::Index(index) => index == 0,
+    })
+}
+
 /// A refused selection. The UI owns the translated text for each code.
 pub(crate) type Rejection = &'static str;
 
@@ -45,3 +62,4 @@ impl InterpolationInput {
         Ok(Some(interpolation::plan(&values)))
     }
 }
+mod command_words;

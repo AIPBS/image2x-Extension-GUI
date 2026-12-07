@@ -31,6 +31,7 @@ pub struct RealPlan {
     pub realsr_tile: u32,
     pub realsr_tta: bool,
     pub realsr_multi: bool,
+    #[serde(deserialize_with = "super::style_2d")]
     pub realesrgan_style_2d: bool,
     pub realesrgan_model_2d: String,
     pub realesrgan_model_3d: String,

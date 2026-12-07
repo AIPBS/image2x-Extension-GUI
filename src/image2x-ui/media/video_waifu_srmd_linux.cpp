@@ -52,7 +52,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"custom_width", resolution.record.value("width").toInt()},
         {"custom_height", resolution.record.value("height").toInt()},
         {"aspect_mode", int(CustRes_AspectRatioMode)},
-        {"style_2d", ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex() == 0},
+        {"style_2d", ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex()},
         {"model_2d", ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()},
         {"model_3d", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex()},
         {"process_mode", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()},

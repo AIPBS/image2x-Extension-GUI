@@ -236,7 +236,10 @@ pub struct FrameJob {
 pub struct GifRequest {
     #[serde(default)]
     pub gpu_on_demand: bool,
-    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    #[serde(
+        default,
+        deserialize_with = "crate::engines::selection::deserialize_snapshot"
+    )]
     pub gpu_devices: Option<Vec<crate::engines::selection::Gpu>>,
     pub input_path: String,
     #[serde(default = "default_gif_engine")]
@@ -342,9 +345,10 @@ impl GifRequest {
     pub(crate) fn retries(&self) -> Result<u32, String> {
         match (self.requested_retry, self.forced_retry) {
             (None, None) => Ok(self.retry_count),
-            (Some(requested), Some(forced)) => u32::try_from(
-                crate::media::retry::retry_count(requested, forced)
-            ).map_err(|_| "invalid animation retry count".into()),
+            (Some(requested), Some(forced)) => {
+                u32::try_from(crate::media::retry::retry_count(requested, forced))
+                    .map_err(|_| "invalid animation retry count".into())
+            }
             _ => Err("invalid animation retry count".into()),
         }
     }

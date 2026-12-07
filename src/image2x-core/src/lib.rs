@@ -518,18 +518,22 @@ pub(crate) fn handle_request(
             Ok(data) => Response::ok(id, "queue_slots", data),
             Err(message) => Response::error(id, message),
         },
-        Request::QueueDriver { id, queue_id, operation } => {
-            match queue_driver::execute_scoped(operation, application_directory, queue_id) {
-                Ok(data) => Response::ok(id, "queue_driver", data),
-                Err(message) => Response::error(id, message),
-            }
-        }
-        Request::QueueStartup { id, queue_id, snapshot } => {
-            match state::queue_startup::run(application_directory, &snapshot, &id, queue_id) {
-                Ok(data) => Response::ok(id, "queue_startup", data),
-                Err(message) => Response::error(id, message),
-            }
-        }
+        Request::QueueDriver {
+            id,
+            queue_id,
+            operation,
+        } => match queue_driver::execute_scoped(operation, application_directory, queue_id) {
+            Ok(data) => Response::ok(id, "queue_driver", data),
+            Err(message) => Response::error(id, message),
+        },
+        Request::QueueStartup {
+            id,
+            queue_id,
+            snapshot,
+        } => match state::queue_startup::run(application_directory, &snapshot, &id, queue_id) {
+            Ok(data) => Response::ok(id, "queue_startup", data),
+            Err(message) => Response::error(id, message),
+        },
         Request::QueueProgress { id, operation } => match queue_progress::execute(operation) {
             Ok(data) => Response::ok(id, "queue_progress", data),
             Err(message) => Response::error(id, message),
@@ -637,9 +641,13 @@ pub(crate) fn handle_request(
         Request::ProcessGif { id, job } => {
             match gif::job::run_request(application_directory, &id, &job) {
                 Ok(mut data) => {
-                    animation::flow::classify_result("gif", &mut data, job.finish.as_ref().or(Some(&job.disposition)));
+                    animation::flow::classify_result(
+                        "gif",
+                        &mut data,
+                        job.finish.as_ref().or(Some(&job.disposition)),
+                    );
                     Response::ok(id, "gif_result", data)
-                },
+                }
                 Err(message) => Response::error(id, message),
             }
         }
@@ -648,7 +656,7 @@ pub(crate) fn handle_request(
                 Ok(mut data) => {
                     animation::flow::classify_result("apng", &mut data, job.finish.as_ref());
                     Response::ok(id, "apng_result", data)
-                },
+                }
                 Err(message) => Response::error(id, message),
             }
         }
@@ -729,13 +737,18 @@ pub(crate) fn handle_request(
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::Waifu2xImage { id, operation, outcome } => {
+        Request::Waifu2xImage {
+            id,
+            operation,
+            outcome,
+        } => {
             let original = match &operation {
                 engines::still::image::Request::Run { job } => job.original.clone(),
                 _ => String::new(),
             };
-            match engines::still::outcome::run(&id, &original, outcome, |cancel|
-                engines::still::image::run(&id, operation, application_directory, cancel)) {
+            match engines::still::outcome::run(&id, &original, outcome, |cancel| {
+                engines::still::image::run(&id, operation, application_directory, cancel)
+            }) {
                 Ok(data) => Response::ok(id, "waifu2x_image_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -902,8 +915,9 @@ pub(crate) fn handle_request(
         }
         Request::RealesrganFullJob { id, job, outcome } => {
             let original = job.original.clone();
-            match engines::still::outcome::run(&id, &original, outcome, |cancel|
-                engines::still::realesrgan::job::run_full(&id, application_directory, job, cancel)) {
+            match engines::still::outcome::run(&id, &original, outcome, |cancel| {
+                engines::still::realesrgan::job::run_full(&id, application_directory, job, cancel)
+            }) {
                 Ok(data) => Response::ok(id, "realesrgan_still_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -996,8 +1010,9 @@ pub(crate) fn handle_request(
         },
         Request::Anime4kStill { id, job, outcome } => {
             let original = job.original.clone();
-            match engines::still::outcome::run(&id, &original, outcome, |cancel|
-                engines::still::anime4k::job::run(&id, job, application_directory, cancel)) {
+            match engines::still::outcome::run(&id, &original, outcome, |cancel| {
+                engines::still::anime4k::job::run(&id, job, application_directory, cancel)
+            }) {
                 Ok(data) => Response::ok(id, "anime4k_still_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -1014,12 +1029,22 @@ pub(crate) fn handle_request(
             }
         }
         Request::VerifyDevices { id, kind, text } => match kind.as_str() {
-            "caffe" => Response::ok(id, "verify_devices", engines::still::device_choices::verify_caffe(&text)),
-            "interpolation" => Response::ok(id, "verify_devices", engines::frame::request::verify_devices(&text)),
+            "caffe" => Response::ok(
+                id,
+                "verify_devices",
+                engines::still::device_choices::verify_caffe(&text),
+            ),
+            "interpolation" => Response::ok(
+                id,
+                "verify_devices",
+                engines::frame::request::verify_devices(&text),
+            ),
             _ => Response::error(id, "invalid device verification kind".into()),
         },
         Request::DeviceChoices { id, choices } => Response::ok(
-            id, "device_choices", engines::still::device_choices::plan(&choices),
+            id,
+            "device_choices",
+            engines::still::device_choices::plan(&choices),
         ),
         Request::StillSlotChoices { id, choices } => {
             match engines::still::slot_choices::plan(&choices) {
@@ -1047,8 +1072,9 @@ pub(crate) fn handle_request(
         },
         Request::SrmdImage { id, job, outcome } => {
             let original = job.original.clone();
-            match engines::still::outcome::run(&id, &original, outcome, |cancel|
-                engines::still::srmd::job::run(&id, job, application_directory, cancel)) {
+            match engines::still::outcome::run(&id, &original, outcome, |cancel| {
+                engines::still::srmd::job::run(&id, job, application_directory, cancel)
+            }) {
                 Ok(data) => Response::ok(id, "srmd_image_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -1084,8 +1110,9 @@ pub(crate) fn handle_request(
         },
         Request::RealImage { id, job, outcome } => {
             let original = job.original.clone();
-            match engines::still::outcome::run(&id, &original, outcome, |cancel|
-                engines::still::real::job::run(&id, job, application_directory, cancel)) {
+            match engines::still::outcome::run(&id, &original, outcome, |cancel| {
+                engines::still::real::job::run(&id, job, application_directory, cancel)
+            }) {
                 Ok(data) => Response::ok(id, "real_image_result", data),
                 Err(message) => Response::error(id, message),
             }

@@ -55,7 +55,14 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path, cancel: &Cancellat
     if result.as_ref().ok().and_then(|value| value["cleanup_confirmed"].as_bool()) == Some(true) {
         if let Err(error) = workspace.cleanup() {
             if let Ok(value) = &mut result {
-                value["diagnostic"] = error.into();
+                let diagnostic = value["diagnostic"].as_str().unwrap_or("");
+                let message = if !cancel.is_cancelled()
+                    && value["succeeded"].as_bool() == Some(false) && !diagnostic.is_empty() {
+                    format!("{diagnostic}; {error}")
+                } else {
+                    error
+                };
+                value["diagnostic"] = message.into();
             }
         }
     } else if let Ok(value) = &mut result {

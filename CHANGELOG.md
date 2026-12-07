@@ -9,6 +9,7 @@
   answers from the core's own slot table.
 
 ### Changed
+- Preserve picture processing errors when cleanup also fails.
 - Let the Rust core classify completed video outcomes.
 - Move still-picture processing and final output handling into the Rust core.
 - Move saved-list snapshot validation and restore decisions into the Rust core.

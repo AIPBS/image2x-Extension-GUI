@@ -7,11 +7,11 @@
 
 //! Queue orchestration: eligibility, order, worker slots, stop points and events.
 //!
-//! The driver owns the work-list order, the per-row preparation and the worker
-//! leases. The Qt owner renders the emitted events and executes the worker the
-//! preparation names.
+//! The driver owns work-list order, preparation, worker leases and job execution.
+//! Qt supplies choices for each claimed row and renders the resulting events.
 
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
@@ -22,6 +22,12 @@ use super::queue::output::OutputRequest;
 use super::queue::prepare::{self, Decision, Notice, Preparation, Temporary};
 use super::queue::progress::{self, PreflightOutcome, ProgressRequest};
 use super::queue::slots::{self, PlannedRow, SlotRequest};
+
+#[path = "queue_driver/retry.rs"]
+mod retry;
+#[path = "queue_driver/worker.rs"]
+mod worker;
+pub(crate) use worker::{job_cancelled, job_stopped};
 
 /// One driver request.
 #[derive(Debug, Deserialize)]
@@ -43,11 +49,31 @@ pub enum DriverRequest {
         #[serde(default)]
         stop: bool,
     },
+    /// Advance scheduling and request choices when a worker slot is available.
+    Advance {
+        #[serde(default)]
+        stop: bool,
+        #[serde(default)]
+        animation: Option<AnimationChoice>,
+    },
     Run {
         phase: usize,
         row: usize,
         #[serde(default)]
         stop: bool,
+    },
+    /// Submit the complete choices for the row that just acquired a slot.
+    Submit {
+        phase: usize,
+        row: usize,
+        job: Value,
+        #[serde(default)]
+        stop: bool,
+    },
+    Reject {
+        phase: usize,
+        row: usize,
+        message: String,
     },
     Result {
         phase: usize,
@@ -66,10 +92,20 @@ pub enum DriverRequest {
         #[serde(default)]
         confirmed: bool,
     },
+    ForceRetry {
+        #[serde(default)]
+        animation_job: Option<String>,
+        #[serde(default)]
+        stop: bool,
+        #[serde(default)]
+        target_queue_id: Option<String>,
+    },
+    Stop { target_queue_id: String },
+    Discard { target_queue_id: String },
     Reset,
 }
 
-/// What the Qt owner did with a dispatched row.
+/// Completion or preflight result for a dispatched row.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RowOutcome {
@@ -78,6 +114,14 @@ pub enum RowOutcome {
     Failed,
     Cancelled,
     CleanupFailed,
+}
+
+/// The animation selector as it was observed for this dispatch.
+#[derive(Debug, Deserialize)]
+pub struct AnimationChoice {
+    index: i32,
+    widgets: Value,
+    device_choices: Value,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -107,7 +151,12 @@ struct Driver {
     // The dispatched row the Qt owner has not reported yet.
     pending: Option<usize>,
     lease: Option<(usize, usize)>,
+    workers: HashMap<(usize, usize), worker::Reservation>,
     stopped: bool,
+    queue_id: Option<String>,
+    latest_epoch: u64,
+    retry_attempts: u32,
+    animation_index: Option<i32>,
     // Whether the finished queue completed without a stop.
     completed: bool,
     events: Vec<Value>,
@@ -235,6 +284,7 @@ struct Start<'a> {
     output: &'a OutputRequest,
     preparation: Preparation,
     application: &'a Path,
+    queue_id: Option<String>,
 }
 
 fn start(request: Start<'_>) -> Result<Value, String> {
@@ -247,6 +297,7 @@ fn start(request: Start<'_>) -> Result<Value, String> {
         output,
         preparation,
         application,
+        queue_id,
     } = request;
     // A refused start names every reason in display order and changes nothing.
     let issues = output.issues(phase_counts);
@@ -268,18 +319,26 @@ fn start(request: Start<'_>) -> Result<Value, String> {
     let (initial_count, scheduled) = queue::plan(statuses, reprocess_finished);
     let phases = queue::phases(&scheduled, phase_counts)?;
     let rows = planned_rows(&phases)?;
-    slots(SlotRequest::Start { limit })?;
-    if let Err(message) = slots(SlotRequest::Configure { phases: rows }) {
-        let _ = slots(SlotRequest::Reset);
-        return Err(message);
-    }
     with_driver(|driver| {
+        let epoch = queue_id.as_deref().and_then(|id| id.parse::<u64>().ok());
+        if epoch.is_some_and(|epoch| epoch < driver.latest_epoch) {
+            return Err("queue run has ended".into());
+        }
+        slots(SlotRequest::Start { limit })?;
+        if let Err(message) = slots(SlotRequest::Configure { phases: rows }) {
+            let _ = slots(SlotRequest::Reset);
+            return Err(message);
+        }
         release_temporary(driver)?;
+        let latest_epoch = epoch.unwrap_or(driver.latest_epoch).max(driver.latest_epoch);
         *driver = Driver {
             mode: Mode::Advance,
             paths: paths.to_vec(),
             preparation,
             application: application.to_path_buf(),
+            queue_id,
+            latest_epoch,
+            retry_attempts: 1,
             ..Driver::default()
         };
         Ok(())
@@ -304,6 +363,9 @@ fn poll(stop: bool) -> Result<Value, String> {
             return Err("file queue has not started".into());
         }
         driver.stopped = driver.stopped || stop;
+        if driver.stopped {
+            worker::cancel_active(driver)?;
+        }
         let mut wait = false;
         loop {
             match driver.mode {
@@ -496,6 +558,11 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
                 driver.pending = None;
                 driver.prepared = None;
                 driver.temporary = work.temporary.clone();
+                driver.workers.insert((phase, row), worker::Reservation {
+                    worker: work.worker,
+                    id: None,
+                    cancelled: false,
+                });
                 driver.mode = Mode::Advance;
                 Ok(json!({
                     "state": "run",
@@ -513,6 +580,7 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
 fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<Value, String> {
     with_driver(|driver| {
         driver.stopped = driver.stopped || stop;
+        let reserved = driver.workers.remove(&(phase, row)).is_some();
         if driver.lease == Some((phase, row)) {
             if let Some(temporary) = driver.temporary.take() {
                 if let Err(detail) = prepare::remove_temporary(&temporary) {
@@ -541,7 +609,7 @@ fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<V
                 if driver.lease == Some((phase, row)) {
                     slots(SlotRequest::EndExclusive { phase, row })?;
                     driver.lease = None;
-                } else if phase == 0 {
+                } else if phase == 0 && reserved {
                     slots(SlotRequest::Release { row })?;
                 }
                 if driver.pending == Some(row) {
@@ -556,6 +624,12 @@ fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<V
                 }
             }
             RowOutcome::Skipped | RowOutcome::Failed => {
+                if driver.lease == Some((phase, row)) {
+                    slots(SlotRequest::EndExclusive { phase, row })?;
+                    driver.lease = None;
+                } else if phase == 0 && reserved {
+                    slots(SlotRequest::Release { row })?;
+                }
                 let preflight = if outcome == RowOutcome::Skipped {
                     PreflightOutcome::Skipped
                 } else {
@@ -571,6 +645,8 @@ fn report(phase: usize, row: usize, outcome: RowOutcome, stop: bool) -> Result<V
                 if driver.lease == Some((phase, row)) {
                     slots(SlotRequest::EndExclusive { phase, row })?;
                     driver.lease = None;
+                } else if phase == 0 && reserved {
+                    slots(SlotRequest::Release { row })?;
                 }
                 if outcome == RowOutcome::Cancelled {
                     push_preflight(&mut driver.events, PreflightOutcome::Cancelled, phase, row)?;
@@ -606,10 +682,23 @@ fn settle(stop: bool) -> Result<Value, String> {
 }
 
 fn reset() -> Result<Value, String> {
-    slots(SlotRequest::Reset)?;
+    reset_for(None)
+}
+
+/// Discard the named run only; an old startup cannot reset a newer queue.
+pub(crate) fn reset_for(queue_id: Option<&str>) -> Result<Value, String> {
+    if !worker::stop_and_wait(queue_id)? {
+        return Ok(json!({}));
+    }
     with_driver(|driver| {
+        if queue_id.is_some() && driver.queue_id.as_deref() != queue_id {
+            return Ok(());
+        }
+        slots(SlotRequest::Reset)?;
         let temporary = driver.temporary.take();
+        let latest_epoch = driver.latest_epoch;
         *driver = Driver::default();
+        driver.latest_epoch = latest_epoch;
         if let Some(temporary) = temporary {
             prepare::remove_temporary(&temporary)
                 .map_err(|detail| format!("temporary resolution removal failed: {detail}"))?;
@@ -620,6 +709,10 @@ fn reset() -> Result<Value, String> {
 }
 
 pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<Value, String> {
+    execute_scoped(request, application_directory, None)
+}
+
+pub(crate) fn execute_scoped(request: DriverRequest, application_directory: &Path, queue_id: Option<String>) -> Result<Value, String> {
     match request {
         DriverRequest::Start {
             limit,
@@ -638,9 +731,13 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
             output: &output,
             preparation,
             application: application_directory,
+            queue_id,
         }),
         DriverRequest::Poll { stop } => poll(stop),
+        DriverRequest::Advance { stop, animation } => worker::advance(stop, animation),
         DriverRequest::Run { phase, row, stop } => run(phase, row, stop),
+        DriverRequest::Submit { phase, row, job, stop } => worker::submit(phase, row, job, stop),
+        DriverRequest::Reject { phase, row, message } => worker::reject(phase, row, message),
         DriverRequest::Result {
             phase,
             row,
@@ -649,6 +746,10 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
         } => report(phase, row, outcome, stop),
         DriverRequest::Settle { stop } => settle(stop),
         DriverRequest::Watch { confirmed } => Ok(json!({"stopped": confirmed || drained()?})),
+        DriverRequest::ForceRetry { animation_job, stop, target_queue_id } =>
+            retry::force_retry(animation_job, stop, target_queue_id.as_deref()),
+        DriverRequest::Stop { target_queue_id } => worker::request_stop(Some(&target_queue_id)),
+        DriverRequest::Discard { target_queue_id } => reset_for(Some(&target_queue_id)),
         DriverRequest::Reset => reset(),
     }
 }

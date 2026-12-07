@@ -19,6 +19,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "device_control_request.h"
 
 int MainWindow::Waifu2x_Caffe_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
@@ -120,38 +121,35 @@ void MainWindow::on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished()
 void MainWindow::on_pushButton_VerifyGPUsConfig_Waifu2xCaffe_clicked()
 {
     on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished();
-    QStringList GPU_List = ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text().trimmed().remove(" ").remove("　").split(":");
-    GPU_List.removeDuplicates();
-    GPU_List.removeAll("");
-    //======
-    QString VerRes = "";
-    //======
-    for (int i=0; i<GPU_List.size(); i++)
-    {
-        QStringList GPUID_BatchSize_SplitSize = GPU_List.at(i).split(",");
-        GPUID_BatchSize_SplitSize.removeAll("");
-        if(GPUID_BatchSize_SplitSize.size()==3)
-        {
-            VerRes.append("GPU ["+QString::number(i,10)+"]: ID:["+GPUID_BatchSize_SplitSize.at(0).trimmed()+"]"+tr(" Batch Size:[")+GPUID_BatchSize_SplitSize.at(1).trimmed()+"]"+tr(" Split Size:[")+GPUID_BatchSize_SplitSize.at(2).trimmed()+"]\n\n");
+    DeviceControl::verify(backendClient, this, QStringLiteral("caffe"),
+        ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text(), [this](const QJsonObject &data) {
+        if (!data.value("rows").isArray()) {
+            QMessageBox::warning(this, tr("Error"), tr("Unable to verify GPU configuration."));
+            return;
         }
-        else
-        {
-            VerRes.append("Error:["+GPU_List.at(i)+"]\n\n");
+        const QJsonArray rows = data.value("rows").toArray();
+        QString result;
+        for (int i = 0; i < rows.size(); ++i) {
+            const QJsonObject row = rows.at(i).toObject();
+            if (row.value("error").isString()) {
+                result += "Error:[" + row.value("error").toString() + "]\n\n";
+            } else if (rows.at(i).isObject() && row.value("id").isString()
+                       && row.value("batch").isString() && row.value("split").isString()) {
+                result += "GPU [" + QString::number(i) + "]: ID:[" + row.value("id").toString()
+                    + "]" + tr(" Batch Size:[") + row.value("batch").toString()
+                    + "]" + tr(" Split Size:[") + row.value("split").toString() + "]\n\n";
+            } else {
+                QMessageBox::warning(this, tr("Error"), tr("Unable to verify GPU configuration."));
+                return;
+            }
         }
-    }
-    //=====
-    if(VerRes=="")
-    {
-        VerRes="Current configuration is wrong or empty.";
-    }
-    //======
-    QMessageBox *MSG = new QMessageBox();
-    MSG->setWindowTitle(tr("GPUs List according to your configuration"));
-    MSG->setText(VerRes);
-    MSG->setIcon(QMessageBox::Information);
-    MSG->setModal(true);
-    MSG->show();
-    //======
-    emit Send_TextBrowser_NewMessage("\nWaifu2x-caffe GPUs List(user configuration):\n"+VerRes);
+        if (result.isEmpty()) result = "Current configuration is wrong or empty.";
+        QMessageBox *message = new QMessageBox();
+        message->setWindowTitle(tr("GPUs List according to your configuration"));
+        message->setText(result);
+        message->setIcon(QMessageBox::Information);
+        message->setModal(true);
+        message->show();
+        emit Send_TextBrowser_NewMessage("\nWaifu2x-caffe GPUs List(user configuration):\n" + result);
+    });
 }
-

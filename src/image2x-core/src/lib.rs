@@ -999,6 +999,11 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
+        Request::VerifyDevices { id, kind, text } => match kind.as_str() {
+            "caffe" => Response::ok(id, "verify_devices", engines::still::device_choices::verify_caffe(&text)),
+            "interpolation" => Response::ok(id, "verify_devices", engines::frame::request::verify_devices(&text)),
+            _ => Response::error(id, "invalid device verification kind".into()),
+        },
         Request::DeviceChoices { id, choices } => Response::ok(
             id, "device_choices", engines::still::device_choices::plan(&choices),
         ),

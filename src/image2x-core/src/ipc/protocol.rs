@@ -125,6 +125,7 @@ pub const CAPABILITIES: &[&str] = &[
     "image_force_retry",
     "widget_policy",
     "device_control",
+    "verify_devices",
     "device_choices",
     "still_slot_choices",
     "anime4k_devices",
@@ -157,6 +158,7 @@ pub fn transport_budget() -> Value {
             "capabilities": 3000,
             "engine_identity": 3000,
             "device_control": 3000,
+            "verify_devices": 3000,
             "device_choices": 3000,
             "still_slot_choices": 3000,
             "anime4k_devices": 3000,
@@ -993,6 +995,11 @@ pub enum Request {
         id: String,
         #[serde(flatten)]
         request: crate::engines::still::devices::Request,
+    },
+    VerifyDevices {
+        id: String,
+        kind: String,
+        text: String,
     },
     DeviceChoices {
         id: String,

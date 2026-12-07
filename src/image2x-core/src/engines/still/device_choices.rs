@@ -126,3 +126,36 @@ pub fn plan(request: &Choices) -> Value {
         "caffe": outcome(caffe(request))
     })
 }
+
+/// Interpret the existing Caffe verification display without changing editor text.
+pub(crate) fn verify_caffe(text: &str) -> Value {
+    let text = text.trim().replace([' ', '\u{3000}'], "");
+    let mut seen = HashSet::new();
+    let rows: Vec<Value> = text.split(':')
+        .filter(|entry| !entry.is_empty() && seen.insert(*entry))
+        .map(|entry| {
+            let fields: Vec<&str> = entry.split(',').filter(|field| !field.is_empty()).collect();
+            if fields.len() == 3 {
+                json!({"id": fields[0].trim(), "batch": fields[1].trim(), "split": fields[2].trim()})
+            } else {
+                json!({"error": entry})
+            }
+        }).collect();
+    json!({"rows": rows})
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::verify_caffe;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_display_order_and_reports_malformed_entries() {
+        assert_eq!(verify_caffe("0,1,2:0,1,2:bad::,3,4,5,")["rows"], json!([
+            {"id":"0", "batch":"1", "split":"2"},
+            {"error":"bad"},
+            {"id":"3", "batch":"4", "split":"5"}
+        ]));
+        assert_eq!(verify_caffe(" : ")["rows"], json!([]));
+    }
+}

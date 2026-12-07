@@ -19,6 +19,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "../ipc/gpu_detection_request.h"
+#include "device_control_request.h"
 
 /*
 ================================================================================
@@ -197,32 +198,29 @@ void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
 
 void MainWindow::on_pushButton_Verify_MultiGPU_VFI_clicked()
 {
-    QString VerRes = "";
-    //======
-    QString GPU_IDs_str = ui->lineEdit_MultiGPU_IDs_VFI->text().trimmed().trimmed().replace("，",",").remove(" ").remove("　");
-    if(GPU_IDs_str.right(1)==",")
-    {
-        GPU_IDs_str = GPU_IDs_str.left(GPU_IDs_str.length() - 1);
-    }
-    QStringList GPU_IDs_StrList = GPU_IDs_str.split(",");
-    GPU_IDs_StrList.removeAll("");
-    GPU_IDs_StrList.removeDuplicates();
-    for(int i=0; i<GPU_IDs_StrList.size(); i++)
-    {
-        VerRes.append("GPU ["+QString::number(i,10)+"]: ID:["+GPU_IDs_StrList.at(i)+"]\n\n");
-    }
-    //=====
-    if(VerRes=="")
-    {
-        VerRes=tr("Current configuration is wrong or empty.");
-    }
-    //======
-    QMessageBox *MSG = new QMessageBox();
-    MSG->setWindowTitle(tr("GPUs List"));
-    MSG->setText(VerRes);
-    MSG->setIcon(QMessageBox::Information);
-    MSG->setModal(true);
-    MSG->show();
+    DeviceControl::verify(backendClient, this, QStringLiteral("interpolation"),
+        ui->lineEdit_MultiGPU_IDs_VFI->text(), [this](const QJsonObject &data) {
+        if (!data.value("ids").isArray()) {
+            QMessageBox::warning(this, tr("Error"), tr("Unable to verify GPU configuration."));
+            return;
+        }
+        const QJsonArray ids = data.value("ids").toArray();
+        QString result;
+        for (int i = 0; i < ids.size(); ++i) {
+            if (!ids.at(i).isString()) {
+                QMessageBox::warning(this, tr("Error"), tr("Unable to verify GPU configuration."));
+                return;
+            }
+            result += "GPU [" + QString::number(i) + "]: ID:[" + ids.at(i).toString() + "]\n\n";
+        }
+        if (result.isEmpty()) result = tr("Current configuration is wrong or empty.");
+        QMessageBox *message = new QMessageBox();
+        message->setWindowTitle(tr("GPUs List"));
+        message->setText(result);
+        message->setIcon(QMessageBox::Information);
+        message->setModal(true);
+        message->show();
+    });
 }
 
 void MainWindow::on_checkBox_MultiThread_VFI_stateChanged(int)

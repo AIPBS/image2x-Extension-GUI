@@ -13,6 +13,29 @@ use serde_json::{json, Value};
 /// 8294400 pixels per UHD frame: 3840 x 2160.
 const UHD_PIXELS: i64 = 8_294_400;
 
+/// Interpret the interpolation verifier's ordered device list.
+pub(crate) fn verify_devices(text: &str) -> Value {
+    let text = text.trim().replace('，', ",").replace([' ', '　'], "");
+    let text = text.strip_suffix(',').unwrap_or(&text);
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<&str> = text.split(',')
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .collect();
+    json!({"ids": ids})
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::verify_devices;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_unique_nonempty_ids_without_numeric_validation() {
+        assert_eq!(verify_devices(" 0，x,0,, x, ")["ids"], json!(["0", "x"]));
+        assert_eq!(verify_devices(" , ")["ids"], json!([]));
+    }
+}
+
 /// The IFRNet widgets plus the inspected frame dimensions.
 #[derive(Debug, Deserialize)]
 pub struct Config {

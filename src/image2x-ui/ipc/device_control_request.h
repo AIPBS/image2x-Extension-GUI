@@ -10,10 +10,43 @@
 #include <QMap>
 #include <QMessageBox>
 #include <QString>
+#include <QTimer>
 #include <QUuid>
+#include <functional>
 
 namespace DeviceControl
 {
+inline void verify(BackendClient *client, QObject *owner, const QString &kind,
+                   const QString &text, const std::function<void(const QJsonObject &)> &done)
+{
+    if (!client || !client->isConnected()) {
+        done({});
+        return;
+    }
+    const QString id = QStringLiteral("verify-devices-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    auto *timer = new QTimer(owner);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, timer, [client, timer, done] {
+        QObject::disconnect(client, nullptr, timer, nullptr);
+        done({});
+        timer->deleteLater();
+    });
+    QObject::connect(client, &BackendClient::eventReceived, timer,
+        [client, timer, id, done](const QJsonObject &response) {
+            if (response.value("id").toString() != id) return;
+            QObject::disconnect(client, nullptr, timer, nullptr);
+            timer->stop();
+            done(response.value("ok").toBool()
+                 && response.value("event").toString() == QStringLiteral("verify_devices")
+                 && response.value("data").isObject()
+                ? response.value("data").toObject() : QJsonObject());
+            timer->deleteLater();
+        });
+    timer->start(client->requestDeadline(QStringLiteral("verify_devices")));
+    client->sendRequest({{"type", "verify_devices"}, {"id", id}, {"kind", kind}, {"text", text}});
+}
+
 // One device rule request; data is empty when the rule refuses the change.
 inline QJsonObject run(const BackendClient *client, QJsonObject payload)
 {

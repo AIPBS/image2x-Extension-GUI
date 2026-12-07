@@ -1515,11 +1515,14 @@ void MainWindow::Tip_FirstTimeStart()
 
 void MainWindow::on_checkBox_DelOriginal_stateChanged(int)
 {
+    const QJsonObject policy = widgetPolicyTable.value(QStringLiteral("output_conflicts"))
+        .toObject().value(QStringLiteral("delete_original")).toObject();
     if(ui->checkBox_DelOriginal->isChecked())
     {
         QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->setEnabled(1);
-        ui->checkBox_ReplaceOriginalFile->setEnabled(0);
-        ui->checkBox_ReplaceOriginalFile->setChecked(0);
+        ui->checkBox_ReplaceOriginalFile->setEnabled(!policy.value(QStringLiteral("disable_replace")).toBool());
+        if (policy.value(QStringLiteral("clear_replace")).toBool())
+            ui->checkBox_ReplaceOriginalFile->setChecked(0);
     }
     else
     {
@@ -1546,6 +1549,8 @@ void MainWindow::on_checkBox_FileList_Interactive_stateChanged(int)
 
 void MainWindow::on_checkBox_OutPath_isEnabled_stateChanged(int)
 {
+    const QJsonObject policy = widgetPolicyTable.value(QStringLiteral("output_conflicts"))
+        .toObject().value(QStringLiteral("output_folder")).toObject();
     if(ui->checkBox_OutPath_isEnabled->isChecked())
     {
         ui->lineEdit_outputPath->setEnabled(1);
@@ -1553,8 +1558,9 @@ void MainWindow::on_checkBox_OutPath_isEnabled_stateChanged(int)
         ui->checkBox_OutPath_KeepOriginalFileName->setEnabled(1);
         ui->checkBox_KeepParentFolder->setEnabled(1);
         ui->checkBox_OutPath_Overwrite->setEnabled(1);
-        ui->checkBox_ReplaceOriginalFile->setEnabled(0);
-        ui->checkBox_ReplaceOriginalFile->setChecked(0);
+        ui->checkBox_ReplaceOriginalFile->setEnabled(!policy.value(QStringLiteral("disable_replace")).toBool());
+        if (policy.value(QStringLiteral("clear_replace")).toBool())
+            ui->checkBox_ReplaceOriginalFile->setChecked(0);
         ui->checkBox_AutoOpenOutputPath->setEnabled(1);
     }
     else
@@ -2075,11 +2081,13 @@ void MainWindow::on_comboBox_UpdateChannel_currentIndexChanged(int)
 }
 void MainWindow::on_checkBox_ReplaceOriginalFile_stateChanged(int)
 {
+    const QJsonObject policy = widgetPolicyTable.value(QStringLiteral("output_conflicts"))
+        .toObject().value(QStringLiteral("replace_original")).toObject();
     if(ui->checkBox_ReplaceOriginalFile->isChecked())
     {
-        ui->groupBox_OutPut->setEnabled(0);
+        ui->groupBox_OutPut->setEnabled(!policy.value(QStringLiteral("disable_output_folder")).toBool());
         ui->checkBox_OutPath_isEnabled->setChecked(0);
-        ui->checkBox_DelOriginal->setEnabled(0);
+        ui->checkBox_DelOriginal->setEnabled(!policy.value(QStringLiteral("disable_delete")).toBool());
     }
     else
     {
@@ -2089,7 +2097,11 @@ void MainWindow::on_checkBox_ReplaceOriginalFile_stateChanged(int)
 }
 void MainWindow::checkBox_ReplaceOriginalFile_setEnabled_True_Self()
 {
-    if(ui->checkBox_DelOriginal->isChecked()==false && ui->checkBox_OutPath_isEnabled->isChecked()==false)
+    const QJsonObject policy = widgetPolicyTable.value(QStringLiteral("output_conflicts"))
+        .toObject().value(QStringLiteral("replace_original")).toObject();
+    if ((!policy.value(QStringLiteral("disable_delete")).toBool() || !ui->checkBox_DelOriginal->isChecked())
+        && (!policy.value(QStringLiteral("disable_output_folder")).toBool()
+            || !ui->checkBox_OutPath_isEnabled->isChecked()))
     {
         ui->checkBox_ReplaceOriginalFile->setEnabled(1);
     }

@@ -514,6 +514,11 @@ pub fn table() -> Value {
         // The frame-interpolation row per VFI selector index.
         "vfi_engines": vfi_engines(),
         "image_save_format": image_save_format(),
+        "output_conflicts": {
+            "delete_original": {"disable_replace": true, "clear_replace": true},
+            "output_folder": {"disable_replace": true, "clear_replace": true},
+            "replace_original": {"disable_output_folder": true, "disable_delete": true},
+        },
         "video_defaults": video_defaults(),
         "spin_steps": spin_steps(),
         // The Anime4K model whose OpenCL controls follow the GPU mode.

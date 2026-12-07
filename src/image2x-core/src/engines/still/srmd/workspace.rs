@@ -14,6 +14,15 @@ impl Workspace {
     pub(crate) fn create(original: &str) -> Result<Self, String> {
         let original =
             fs::canonicalize(original).map_err(|error| format!("image source: {error}"))?;
+        Self::create_at(original)
+    }
+
+    pub(crate) fn create_at_source(original: &str) -> Result<Self, String> {
+        let original = std::path::absolute(original).map_err(|error| format!("image source: {error}"))?;
+        Self::create_at(original)
+    }
+
+    fn create_at(original: PathBuf) -> Result<Self, String> {
         if !original.is_file() {
             return Err("image source is not a file".into());
         }

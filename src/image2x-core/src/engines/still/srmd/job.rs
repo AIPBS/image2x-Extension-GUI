@@ -22,7 +22,7 @@ pub struct Job {
     caffe_crop: Option<u32>,
     #[serde(default)]
     caffe_devices: Vec<crate::media::animation::engine::CaffeDevice>,
-    original: String,
+    pub(crate) original: String,
     directory: Option<String>,
     preprocess: bool,
     alpha: bool,
@@ -73,16 +73,16 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing image {key}"))
 }
 
-pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, String> {
+pub(crate) fn run(id: &str, job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
     if let Some(directory) = &job.directory {
-        return run_in_workspace(id, &job, application, directory);
+        return run_in_workspace(id, &job, application, directory, cancel);
     }
     let workspace = crate::engines::still::srmd::workspace::Workspace::create(&job.original)?;
     let directory = workspace
         .path()
         .to_str()
         .ok_or("invalid image staging path")?;
-    let result = run_in_workspace(id, &job, application, directory);
+    let result = run_in_workspace(id, &job, application, directory, cancel);
     match result {
         Ok(mut value) => {
             if value["cleanup_confirmed"].as_bool() == Some(true) {
@@ -111,8 +111,8 @@ fn run_in_workspace(
     job: &Job,
     application: &Path,
     workspace: &str,
+    cancel: &Cancellation,
 ) -> Result<Value, String> {
-    let cancel = Cancellation::register(id)?;
     let engine = job.engine.as_deref().unwrap_or("srmd-ncnn-vulkan");
     if !matches!(engine, "srmd-ncnn-vulkan" | "srmd-cuda" | "waifu2x-caffe") {
         return Err("unsupported image engine".into());
@@ -219,7 +219,7 @@ fn run_in_workspace(
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            &cancel,
+            cancel,
         )?;
         let source = field(&prepared, "source")?.to_owned();
         let scale = prepared["scale"]
@@ -501,7 +501,7 @@ fn run_in_workspace(
                 denoise: job.denoise,
                 source_has_alpha: job.source_has_alpha,
             },
-            &cancel,
+            cancel,
         )?;
         if finished["retry_alpha"]
             .as_bool()

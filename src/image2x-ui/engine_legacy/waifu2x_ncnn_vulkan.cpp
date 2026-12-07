@@ -26,36 +26,18 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMutexLocker>
-#include <QTemporaryDir>
 
 int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
-    QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    if(!QFile::exists(SourceFile_fullPath))//判断源文件是否存在
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [File does not exist.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
-    }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
-    QTemporaryDir staging(QFileInfo(SourceFile_fullPath_Original).absolutePath()
-                          + QStringLiteral("/.image2x-XXXXXX"));
-    if (!staging.isValid())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to create image staging directory."));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
-    }
     //===============
     //检查是是否有自定义分辨率
     const auto customResolution = CustRes_lookup(SourceFile_fullPath_Original);
@@ -73,7 +55,8 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     const QString requestId = QStringLiteral("waifu-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "waifu2x_image"}, {"id", requestId}, {"action", "run"},
-        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"outcome", StillImageOutcomeOptions()},
+        {"original", SourceFile_fullPath_Original},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
@@ -139,11 +122,6 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
                 {"devices", allocations.value(generation)}}, 1000);
         });
     const QJsonObject responseData = response.value("data").toObject();
-    if (response.value("id").toString() != requestId
-        || !responseData.value("cleanup_confirmed").toBool()) {
-        staging.setAutoRemove(false);
-        qWarning().noquote() << "[image2x] unconfirmed image cleanup; staging retained:" << staging.path();
-    }
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
         || response.value("event").toString() != QStringLiteral("waifu2x_image_result")
         || !responseData.value("succeeded").toBool()) {
@@ -154,14 +132,9 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     }
     if (responseData.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-    OutPutPath_Final = responseData.value("output_path").toString();
-    if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
     //================== 检查是否丢失了透明通道 =====================
     //============================= 删除原文件 & 更新table status ============================
-    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    DisplayStillImageOutcome(rowNum, responseData);
     return 0;
 }
 

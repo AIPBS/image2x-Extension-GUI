@@ -18,7 +18,6 @@
 */
 
 #include "mainwindow.h"
-#include <QTemporaryDir>
 #include <QHash>
 #include <QJsonArray>
 #include <QMutexLocker>
@@ -32,15 +31,6 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
 {
     const QString original = Table_model_image->item(rowNum, 2)->text();
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
-    if (!QFile::exists(original)) {
-        Image_ProcessingFailed(rowNum, tr("File does not exist."));
-        return 0;
-    }
-    QTemporaryDir staging(QFileInfo(original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
-    if (!staging.isValid()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
-        return 0;
-    }
     const auto resolution = CustRes_lookup(original);
     if (resolution.status == ResolutionLookup::Status::Error) {
         Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
@@ -98,7 +88,8 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
     const double scale = ui->doubleSpinBox_ScaleRatio_image->value();
     const QString requestId = QStringLiteral("converter-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
-        {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
+        {"type", "anime4k_still"}, {"id", requestId}, {"original", original},
+        {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", scale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
@@ -110,10 +101,6 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         {"check_alpha", !ReProcess_MissingAlphaChannel}},
         2147483647, {});
     const QJsonObject result = response.value("data").toObject();
-    if (response.value("id").toString() != requestId || !result.value("cleanup_confirmed").toBool()) {
-        staging.setAutoRemove(false);
-        qWarning().noquote() << "[image2x] unconfirmed image job; staging retained:" << staging.path();
-    }
     const bool completed = response.value("id").toString() == requestId
         && response.value("ok").toBool()
         && response.value("event").toString() == QStringLiteral("anime4k_still_result")
@@ -130,7 +117,7 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
     }
     if (result.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
-    FinishStillImageOutcome(rowNum, original, result.value("output_path").toString());
+    DisplayStillImageOutcome(rowNum, result);
     return 0;
 }
 /*

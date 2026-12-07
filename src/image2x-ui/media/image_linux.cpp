@@ -8,16 +8,9 @@ QString MainWindow::Image_AspectMode() const
         : CustRes_AspectRatioMode == Qt::KeepAspectRatio ? QStringLiteral("fit") : QStringLiteral("expand");
 }
 
-void MainWindow::FinishStillImageOutcome(int rowNum, const QString &original, const QString &output)
+QJsonObject MainWindow::StillImageOutcomeOptions() const
 {
-    QJsonObject response;
-    {
-        // The same lock serializes output naming with other Qt workers until
-        // the durable Rust operation confirms its outcome.
-        QMutexLocker locker(&MoveFile_QMutex);
-        response = backendClient->runDestructiveBlocking({
-            {"type", "file_movement"}, {"action", "finish_image"},
-            {"original", original}, {"output", output},
+    return {
             {"delete_original", ui->checkBox_DelOriginal->isChecked()},
             {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
             {"trash_original", QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
@@ -26,14 +19,15 @@ void MainWindow::FinishStillImageOutcome(int rowNum, const QString &original, co
                  ? QJsonValue(OutPutFolder_main) : QJsonValue(QJsonValue::Null)},
             {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
             {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
-            {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}
-        }, 3600000);
-    }
-    const QJsonObject data = response.value("data").toObject();
+            {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}};
+}
+
+void MainWindow::DisplayStillImageOutcome(int rowNum, const QJsonObject &data)
+{
+    const QString diagnostic = data.value("diagnostic").toString();
+    if (!diagnostic.isEmpty()) emit Send_TextBrowser_NewMessage(diagnostic);
     const QString status = data.value("status").toString();
-    if (!response.value("ok").toBool()
-        || response.value("event").toString() != QStringLiteral("file_movement")
-        || (status != QStringLiteral("Finished") && status != QStringLiteral("Finished, original file deleted"))
+    if ((status != QStringLiteral("Finished") && status != QStringLiteral("Finished, original file deleted"))
         || data.value("output_path").toString().isEmpty()) {
         const QString diagnostic = data.value("message").toString();
         emit Send_TextBrowser_NewMessage(tr("Unable to complete the processed image: ")

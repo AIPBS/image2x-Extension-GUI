@@ -125,8 +125,7 @@ pub(crate) fn run(id: &str, application: &Path, mut job: Job) -> Result<Value, S
     )
 }
 
-pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Value, String> {
-    let cancel = Cancellation::register(id)?;
+pub(crate) fn run_full(id: &str, application: &Path, job: FullJob, cancel: &Cancellation) -> Result<Value, String> {
     let retry_signal =
         crate::engines::still::retry::Lease::register_for(id, "realesrgan-ncnn-vulkan")?;
     let retry_generation = retry_signal.current();
@@ -164,7 +163,7 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
             alpha: job.alpha || job.reprocessing,
             enabled: job.preprocess,
         },
-        &cancel,
+        cancel,
     )
     .map_err(|error| {
         format!(
@@ -181,7 +180,7 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
             ImageMediaRequest::Inspect {
                 input_path: source.clone(),
             },
-            &cancel,
+            cancel,
         )?;
         let width = dimensions["width"]
             .as_i64()
@@ -267,7 +266,7 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob) -> Result<Val
     let result = run_in_scope(
         id,
         application,
-        &cancel,
+        cancel,
         &retry_signal,
         retry_generation,
         &mut nested,

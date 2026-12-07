@@ -17,7 +17,6 @@
     My Github homepage: https://github.com/AaronFeng753
 */
 #include "mainwindow.h"
-#include <QTemporaryDir>
 #include <QJsonArray>
 #include <QUuid>
 #include "ui_mainwindow.h"
@@ -30,15 +29,6 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
     const QString original = Table_model_image->item(rowNum, 2)->text();
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
-    if (!QFile::exists(original)) {
-        Image_ProcessingFailed(rowNum, tr("File does not exist."));
-        return 0;
-    }
-    QTemporaryDir staging(QFileInfo(original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
-    if (!staging.isValid()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
-        return 0;
-    }
     const auto resolution = CustRes_lookup(original);
     if (resolution.status == ResolutionLookup::Status::Error) {
         Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
@@ -77,7 +67,8 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonArray animeDevices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
-        {"type", "anime4k_still"}, {"id", requestId}, {"original", original}, {"directory", staging.path()},
+        {"type", "anime4k_still"}, {"id", requestId}, {"original", original},
+        {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", requestedScale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
@@ -128,10 +119,6 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
                 {"job_id", jobId}, {"generation", number}, {"devices", allocations.value(key)}}, 1000);
         });
     const QJsonObject result = response.value("data").toObject();
-    if (response.value("id").toString() != requestId || !result.value("cleanup_confirmed").toBool()) {
-        staging.setAutoRemove(false);
-        qWarning().noquote() << "[image2x] unconfirmed image job; staging retained:" << staging.path();
-    }
     const bool completed = response.value("id").toString() == requestId
         && response.value("ok").toBool()
         && response.value("event").toString() == QStringLiteral("anime4k_still_result")
@@ -150,8 +137,7 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     }
     if (result.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
-    const QString finalPath = result.value("output_path").toString();
-    FinishStillImageOutcome(rowNum, original, finalPath);
+    DisplayStillImageOutcome(rowNum, result);
     return 0;
 }
 /*

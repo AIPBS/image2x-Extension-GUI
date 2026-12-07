@@ -17,7 +17,8 @@ enum EngineSettings {
 
 #[derive(Debug, Deserialize)]
 pub struct Job {
-    original: String,
+    pub(crate) original: String,
+    #[serde(default)]
     directory: String,
     preprocess: bool,
     alpha: bool,
@@ -64,9 +65,30 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing image {key}"))
 }
 
-pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, String> {
-    // The registration lives until all child processes and publication have finished.
-    let cancel = Cancellation::register(id)?;
+pub(crate) fn run(id: &str, mut job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
+    if !job.directory.is_empty() {
+        return run_staged(id, job, application, cancel);
+    }
+    let workspace = crate::engines::still::srmd::workspace::Workspace::create_at_source(&job.original)?;
+    job.directory = workspace.path().to_str().ok_or("invalid image staging path")?.to_owned();
+    let mut result = run_staged(id, job, application, cancel);
+    if result.as_ref().ok().and_then(|value| value["cleanup_confirmed"].as_bool()) == Some(true) {
+        if let Err(error) = workspace.cleanup() {
+            if let Ok(value) = &mut result {
+                value["diagnostic"] = error.into();
+            }
+        }
+    } else if let Ok(value) = &mut result {
+        value["diagnostic"] = format!(
+            "{}; image staging retained at {}",
+            value["diagnostic"].as_str().unwrap_or(""),
+            workspace.path().display()
+        ).into();
+    }
+    result.map_err(|error| format!("{error}; image staging retained at {}", workspace.path().display()))
+}
+
+fn run_staged(id: &str, mut job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
     macro_rules! preparation {
         ($operation:expr) => {
             match $operation {
@@ -134,7 +156,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
         ImageMediaRequest::Inspect {
             input_path: job.original.clone()
         },
-        &cancel,
+        cancel,
     ));
     if let EngineSettings::Anime(settings) = &mut job.settings {
         settings.preserve_alpha = inspection["alpha"]
@@ -163,7 +185,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            &cancel
+            cancel
         ));
         let source = field(&prepared, "source")?.to_owned();
         let scale = prepared["scale"]
@@ -193,7 +215,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             .ok_or("invalid staging path")?
             .to_owned();
         if job.allocate_gpu {
-            let device = preparation!(crate::engines::still::gpu::allocate(id, 1, &cancel))
+            let device = preparation!(crate::engines::still::gpu::allocate(id, 1, cancel))
                 .into_iter()
                 .next()
                 .ok_or("missing Anime4K GPU selection")?;
@@ -243,7 +265,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
             stage,
             job.timeout_ms,
             retry_count,
-            &cancel,
+            cancel,
             &mut forced_retries,
         );
         if !result.succeeded() {
@@ -293,7 +315,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     height: u32::try_from(height).map_err(|_| "invalid height")?,
                     aspect: job.aspect.clone(),
                 },
-                &cancel,
+                cancel,
             )?;
             resized
         } else {
@@ -314,7 +336,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     Some(job.denoise)
                 },
             },
-            &cancel,
+            cancel,
         )?;
         let input = field(&finished, "input_path")?.to_owned();
         let output = field(&finished, "output_path")?.to_owned();
@@ -324,7 +346,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                     original_path: job.original.clone(),
                     output_path: input.clone(),
                 },
-                &cancel,
+                cancel,
             )?;
             if alpha["alpha_lost"]
                 .as_bool()
@@ -339,7 +361,7 @@ pub(crate) fn run(id: &str, mut job: Job, application: &Path) -> Result<Value, S
                 output_path: output.clone(),
                 original_path: job.original.clone(),
             },
-            &cancel,
+            cancel,
         )?;
         return Ok(json!({"succeeded": true, "cleanup_confirmed": true,
             "output_path": output, "alpha_reprocessed": attempt == 1}));

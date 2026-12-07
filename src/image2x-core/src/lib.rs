@@ -706,8 +706,13 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::Waifu2xImage { id, operation } => {
-            match engines::still::image::run(&id, operation, application_directory) {
+        Request::Waifu2xImage { id, operation, outcome } => {
+            let original = match &operation {
+                engines::still::image::Request::Run { job } => job.original.clone(),
+                _ => String::new(),
+            };
+            match engines::still::outcome::run(&id, &original, outcome, |cancel|
+                engines::still::image::run(&id, operation, application_directory, cancel)) {
                 Ok(data) => Response::ok(id, "waifu2x_image_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -872,8 +877,10 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
-        Request::RealesrganFullJob { id, job } => {
-            match engines::still::realesrgan::job::run_full(&id, application_directory, job) {
+        Request::RealesrganFullJob { id, job, outcome } => {
+            let original = job.original.clone();
+            match engines::still::outcome::run(&id, &original, outcome, |cancel|
+                engines::still::realesrgan::job::run_full(&id, application_directory, job, cancel)) {
                 Ok(data) => Response::ok(id, "realesrgan_still_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -964,8 +971,10 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "apng_geometry", serde_json::to_value(data)?),
             Err(message) => Response::error(id, message),
         },
-        Request::Anime4kStill { id, job } => {
-            match engines::still::anime4k::job::run(&id, job, application_directory) {
+        Request::Anime4kStill { id, job, outcome } => {
+            let original = job.original.clone();
+            match engines::still::outcome::run(&id, &original, outcome, |cancel|
+                engines::still::anime4k::job::run(&id, job, application_directory, cancel)) {
                 Ok(data) => Response::ok(id, "anime4k_still_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -995,8 +1004,10 @@ pub fn handle_line_with_disconnect(
             Ok(plan) => Response::ok(id, "srmd_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::SrmdImage { id, job } => {
-            match engines::still::srmd::job::run(&id, job, application_directory) {
+        Request::SrmdImage { id, job, outcome } => {
+            let original = job.original.clone();
+            match engines::still::outcome::run(&id, &original, outcome, |cancel|
+                engines::still::srmd::job::run(&id, job, application_directory, cancel)) {
                 Ok(data) => Response::ok(id, "srmd_image_result", data),
                 Err(message) => Response::error(id, message),
             }
@@ -1030,8 +1041,10 @@ pub fn handle_line_with_disconnect(
             Ok(plan) => Response::ok(id, "realsr_image_plan", serde_json::to_value(plan)?),
             Err(message) => Response::error(id, message),
         },
-        Request::RealImage { id, job } => {
-            match engines::still::real::job::run(&id, job, application_directory) {
+        Request::RealImage { id, job, outcome } => {
+            let original = job.original.clone();
+            match engines::still::outcome::run(&id, &original, outcome, |cancel|
+                engines::still::real::job::run(&id, job, application_directory, cancel)) {
                 Ok(data) => Response::ok(id, "real_image_result", data),
                 Err(message) => Response::error(id, message),
             }

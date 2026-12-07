@@ -38,19 +38,11 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
-    QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    if(!QFile::exists(SourceFile_fullPath))//判断源文件是否存在
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [File does not exist.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
-    }
     const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
     if (resolution.status == ResolutionLookup::Status::Error) {
         Image_ProcessingFailed(rowNum, tr("Unable to read custom resolution: ") + resolution.error);
@@ -105,6 +97,7 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "srmd_image"}, {"id", requestId},
+        {"outcome", StillImageOutcomeOptions()},
         {"engine", engine},
         {"caffe_model", caffeChoice.value("model")},
         {"caffe_process", caffeChoice.value("process")},
@@ -172,15 +165,8 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     }
     if (data.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-    if (!data.value("diagnostic").toString().isEmpty())
-        emit Send_TextBrowser_NewMessage(data.value("diagnostic").toString());
-    OutPutPath_Final = data.value("output_path").toString();
-    if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
     //============================= 删除原文件 &  & 更新table status ============================
-    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    DisplayStillImageOutcome(rowNum, data);
     return 0;
 }
 

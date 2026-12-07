@@ -13,6 +13,7 @@ pub(crate) mod converter;
 pub(crate) mod devices;
 pub(crate) mod gpu;
 pub(crate) mod image;
+pub(crate) mod outcome;
 pub(crate) mod real;
 pub(crate) mod realesrgan;
 pub(crate) mod retry;

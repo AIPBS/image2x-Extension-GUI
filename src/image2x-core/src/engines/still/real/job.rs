@@ -9,7 +9,8 @@ use std::path::Path;
 
 #[derive(Debug, Deserialize)]
 pub struct Job {
-    original: String,
+    pub(crate) original: String,
+    #[serde(default)]
     directory: String,
     engine: String,
     preprocess: bool,
@@ -44,8 +45,30 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing image {key}"))
 }
 
-pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, String> {
-    let cancel = Cancellation::register(id)?;
+pub(crate) fn run(id: &str, mut job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
+    if !job.directory.is_empty() {
+        return run_staged(id, job, application, cancel);
+    }
+    let workspace = crate::engines::still::srmd::workspace::Workspace::create_at_source(&job.original)?;
+    job.directory = workspace.path().to_str().ok_or("invalid image staging path")?.to_owned();
+    let mut result = run_staged(id, job, application, cancel);
+    if result.as_ref().ok().and_then(|value| value["cleanup_confirmed"].as_bool()) == Some(true) {
+        if let Err(error) = workspace.cleanup() {
+            if let Ok(value) = &mut result {
+                value["diagnostic"] = error.into();
+            }
+        }
+    } else if let Ok(value) = &mut result {
+        value["diagnostic"] = format!(
+            "{}; image staging retained at {}",
+            value["diagnostic"].as_str().unwrap_or(""),
+            workspace.path().display()
+        ).into();
+    }
+    result.map_err(|error| format!("{error}; image staging retained at {}", workspace.path().display()))
+}
+
+fn run_staged(id: &str, job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
     let is_cugan = match job.engine.as_str() {
         "realcugan-ncnn-vulkan" => true,
         "realsr-ncnn-vulkan" => false,
@@ -125,7 +148,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 custom: job.custom,
                 denoise: job.denoise,
             },
-            &cancel,
+            cancel,
             !is_cugan,
         )?;
         let source = field(&prepared, "source")?.to_owned();
@@ -326,7 +349,7 @@ pub(crate) fn run(id: &str, job: Job, application: &Path) -> Result<Value, Strin
                 denoise: job.denoise,
                 source_has_alpha: job.source_has_alpha,
             },
-            &cancel,
+            cancel,
             !is_cugan,
         )?;
         if finished["retry_alpha"]

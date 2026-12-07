@@ -24,25 +24,16 @@
 #include "ui_mainwindow.h"
 #include <QJsonArray>
 #include <QMutexLocker>
-#include <QTemporaryDir>
 #include <QUuid>
 
 int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
 {
     //============================= 读取设置 ================================
-    QString OutPutPath_Final ="";
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
     emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
-    if(!QFile::exists(SourceFile_fullPath))//判断源文件是否存在
-    {
-        emit Send_TextBrowser_NewMessage(tr("Error occured when processing [")+SourceFile_fullPath+tr("]. Error: [File does not exist.]"));
-        emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
-    }
     const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
     if (resolution.status == ResolutionLookup::Status::Error) {
         Image_ProcessingFailed(rowNum, tr("Unable to read custom resolution: ") + resolution.error);
@@ -50,11 +41,6 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
-    QTemporaryDir staging(QFileInfo(SourceFile_fullPath_Original).absolutePath() + QStringLiteral("/.image2x-XXXXXX"));
-    if (!staging.isValid()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to create image staging directory."));
-        return 0;
-    }
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
@@ -63,7 +49,7 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
         {"type", "real_image"}, {"id", requestId}, {"engine", "realsr-ncnn-vulkan"},
-        {"original", SourceFile_fullPath_Original}, {"directory", staging.path()},
+        {"original", SourceFile_fullPath_Original}, {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
@@ -116,10 +102,6 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
                 {"tile", selected.second}}, 1000);
         });
     const QJsonObject data = response.value("data").toObject();
-    if (response.value("id").toString() != requestId || !data.value("cleanup_confirmed").toBool()) {
-        staging.setAutoRemove(false);
-        qWarning().noquote() << "[image2x] unconfirmed image cleanup; staging retained:" << staging.path();
-    }
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
         || response.value("event").toString() != QStringLiteral("real_image_result") || !data.value("succeeded").toBool()) {
         QString diagnostic = data.value("diagnostic").toString();
@@ -131,12 +113,7 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     }
     if (data.value("alpha_reprocessed").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[")+SourceFile_fullPath_Original+tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings]."));
-    OutPutPath_Final = data.value("output_path").toString();
-    if (OutPutPath_Final.isEmpty() || !QFile::exists(OutPutPath_Final)) {
-        Image_ProcessingFailed(rowNum, tr("Unable to save the processed image."));
-        return 0;
-    }
-    FinishStillImageOutcome(rowNum, SourceFile_fullPath_Original, OutPutPath_Final);
+    DisplayStillImageOutcome(rowNum, data);
     return 0;
 }
 

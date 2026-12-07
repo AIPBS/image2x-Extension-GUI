@@ -62,6 +62,7 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject job{
         {"type", "realesrgan_full_job"}, {"id", id}, {"original", original},
+        {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", custom},
@@ -126,10 +127,7 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     }
     if (result.value("retried_alpha").toBool())
         emit Send_TextBrowser_NewMessage(tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original + "].");
-    const QString stagingDiagnostic = result.value("diagnostic").toString();
-    if (!stagingDiagnostic.isEmpty())
-        emit Send_TextBrowser_NewMessage(stagingDiagnostic);
-    FinishStillImageOutcome(rowNum, original, output);
+    DisplayStillImageOutcome(rowNum, result);
     return 0;
 }
 

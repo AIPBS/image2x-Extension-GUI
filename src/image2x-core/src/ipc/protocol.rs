@@ -828,6 +828,8 @@ pub enum Request {
     },
     Waifu2xImage {
         id: String,
+        #[serde(default)]
+        outcome: Option<crate::engines::still::outcome::Options>,
         #[serde(flatten)]
         operation: crate::engines::still::image::Request,
     },
@@ -880,6 +882,8 @@ pub enum Request {
     },
     RealesrganFullJob {
         id: String,
+        #[serde(default)]
+        outcome: Option<crate::engines::still::outcome::Options>,
         #[serde(flatten)]
         job: crate::engines::still::realesrgan::job::FullJob,
     },
@@ -945,6 +949,8 @@ pub enum Request {
     },
     Anime4kStill {
         id: String,
+        #[serde(default)]
+        outcome: Option<crate::engines::still::outcome::Options>,
         #[serde(flatten)]
         job: crate::engines::still::anime4k::job::Job,
     },
@@ -974,6 +980,8 @@ pub enum Request {
     },
     SrmdImage {
         id: String,
+        #[serde(default)]
+        outcome: Option<crate::engines::still::outcome::Options>,
         #[serde(flatten)]
         job: crate::engines::still::srmd::job::Job,
     },
@@ -1004,6 +1012,8 @@ pub enum Request {
     },
     RealImage {
         id: String,
+        #[serde(default)]
+        outcome: Option<crate::engines::still::outcome::Options>,
         #[serde(flatten)]
         job: crate::engines::still::real::job::Job,
     },

@@ -62,13 +62,12 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("image service omitted {name}"))
 }
 
-pub fn run(id: &str, request: Request, application: &Path) -> Result<Value, String> {
-    let cancel = Cancellation::register(id)?;
+pub(crate) fn run(id: &str, request: Request, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
     match request {
         Request::Run { job } => {
-            crate::engines::still::waifu2x::job::run(id, job, application, &cancel)
+            crate::engines::still::waifu2x::job::run(id, job, application, cancel)
         }
-        other => run_in_scope(other, &cancel),
+        other => run_in_scope(other, cancel),
     }
 }
 

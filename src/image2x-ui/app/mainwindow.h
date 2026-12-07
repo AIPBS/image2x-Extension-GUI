@@ -257,7 +257,8 @@ public:
     std::optional<QMap<QString,int>> Image_Gif_Read_Resolution(QString SourceFileFullPath);
     void Image_ProcessingFailed(int rowNum, const QString &reason);
     QString Image_AspectMode() const;
-    void FinishStillImageOutcome(int rowNum, const QString &original, const QString &output);
+    QJsonObject StillImageOutcomeOptions() const;
+    void DisplayStillImageOutcome(int rowNum, const QJsonObject &data);
     //================================================================
     int Waifu2x_Compatibility_Test();//引擎兼容性检测
     void InitializeCompatibilityCpuCheckboxes();

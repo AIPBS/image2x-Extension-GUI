@@ -41,8 +41,9 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
     const int height = custom ? resolution.record["height"].toInt() : 0;
     QString processor = ui->comboBox_TargetProcessor_converter->currentText();
     int blockSize = ui->spinBox_BlockSize_converter->value();
-    if (ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()) {
-        QJsonArray devices;
+    const bool multiGpu = ui->checkBox_MultiGPU_Waifu2xConverter->isChecked();
+    QJsonArray devices;
+    if (multiGpu) {
         {
             QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
             devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
@@ -60,18 +61,10 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
                 texts.value(notice, tr("No Converter processor is enabled.")));
             return 0;
         }
-        QJsonObject selected;
-        QString selectionError;
-        if (!GpuSelection::next(backendClient, QStringLiteral("waifu2x-converter"),
-                                control.value("devices").toArray(), &selected, &selectionError)) {
-            Image_ProcessingFailed(rowNum, tr("Unable to select a Converter processor."));
-            return 0;
-        }
-        processor = selected.value("gpu").toString();
-        blockSize = static_cast<int>(selected.value("tile").toDouble());
+        devices = control.value("devices").toArray();
     }
     QJsonValue processorValue(QJsonValue::Null);
-    if (processor != QStringLiteral("auto")) {
+    if (!multiGpu && processor != QStringLiteral("auto")) {
         bool valid = false;
         const uint id = processor.toUInt(&valid);
         if (!valid) {
@@ -94,9 +87,9 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", scale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
         {"denoise", ui->spinBox_DenoiseLevel_image->value()}, {"settings", settings},
-        {"allocate_gpu", false}, {"timeout_ms", 120000},
+        {"allocate_gpu", multiGpu}, {"devices", devices}, {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
-        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"aspect", int(CustRes_AspectRatioMode)}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel}},
         2147483647, {});

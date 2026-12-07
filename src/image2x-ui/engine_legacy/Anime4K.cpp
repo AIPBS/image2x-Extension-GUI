@@ -21,6 +21,7 @@
 #include <QUuid>
 #include "ui_mainwindow.h"
 #include "device_control_request.h"
+#include "caffe_settings.h"
 #include "gpu_selection_request.h"
 /*
 处理图片
@@ -50,74 +51,39 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         ui->checkBox_GaussianBlurWeak_Post_Anime4k->isChecked(), ui->checkBox_GaussianBlur_Post_Anime4k->isChecked(),
         ui->checkBox_BilateralFilter_Post_Anime4k->isChecked(), ui->checkBox_BilateralFilterFaster_Post_Anime4k->isChecked()};
     const bool gpuMode = ui->checkBox_GPUMode_Anime4K->isChecked();
-    const bool allocateGpu = gpuMode && ui->checkBox_SpecifyGPU_Anime4k->isChecked();
+    const QJsonObject deviceChoices = CaffeSettings::choices(ui);
+    if (!deviceChoices.value("anime_allocate_gpu").isBool()
+        || !deviceChoices.value("anime_still").isArray()) {
+        Image_ProcessingFailed(rowNum, tr("Unable to inspect Anime4K device settings."));
+        return 0;
+    }
+    const bool allocateGpu = deviceChoices.value("anime_allocate_gpu").toBool();
     const QJsonObject settings{
         {"fast_mode", ui->checkBox_FastMode_Anime4K->isChecked()}, {"gpu_mode", gpuMode},
         {"gpgpu_model", ui->comboBox_GPGPUModel_A4k->currentText()},
         {"opencl_parallel_io", ui->checkBox_OpenCLParallelIO_A4k->isChecked()},
         {"opencl_command_queues", ui->spinBox_OpenCLCommandQueues_A4k->value()},
         {"acnet", ui->checkBox_ACNet_Anime4K->isChecked()}, {"hdn_mode", ui->checkBox_HDNMode_Anime4k->isChecked()},
-        {"preserve_alpha", false}, {"passes", ui->spinBox_Passes_Anime4K->value()},
+        {"passes", ui->spinBox_Passes_Anime4K->value()},
         {"push_color_count", ui->spinBox_PushColorCount_Anime4K->value()},
         {"push_color_strength", ui->doubleSpinBox_PushColorStrength_Anime4K->value()},
-        {"push_gradient_strength", ui->doubleSpinBox_PushGradientStrength_Anime4K->value()},
-        {"pre_processing_filters", QJsonValue(QJsonValue::Null)},
-        {"post_processing_filters", QJsonValue(QJsonValue::Null)},
-        {"gpu", QJsonValue(QJsonValue::Null)}};
+        {"push_gradient_strength", ui->doubleSpinBox_PushGradientStrength_Anime4K->value()}};
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonArray animeDevices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
+    const QJsonArray animeDevices = deviceChoices.value("anime_still").toArray();
     const QJsonObject response = backendClient->runAnime4kStillBlocking({
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original},
         {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", requestedScale}, {"custom", custom ? QJsonValue(QJsonArray{width, height}) : QJsonValue(QJsonValue::Null)},
-        {"denoise", denoise}, {"settings", settings}, {"allocate_gpu", allocateGpu}, {"timeout_ms", 120000},
+        {"denoise", denoise}, {"settings", settings}, {"allocate_gpu", allocateGpu},
+        {"devices", animeDevices}, {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
-        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"aspect", int(CustRes_AspectRatioMode)}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel},
         {"pre_filter_enabled", ui->checkBox_EnablePreProcessing_Anime4k->isChecked()}, {"pre_filter_flags", pre},
-        {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}}, 2147483647,
-        [this, allocateGpu, animeDevices, allocations = QMap<qint64, QJsonArray>(),
-         selectedPasses = QList<QJsonArray>(), activeCycle = quint64(0), pass = 0]
-        (const QString &jobId, quint64 cycle) mutable {
-            if (!allocateGpu) return;
-            if (activeCycle != cycle) { activeCycle = cycle; pass = 0; }
-            const QString pollId = QStringLiteral("anime4k-poll-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            const QJsonObject poll = backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}}, 1000);
-            if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
-                || poll.value("event").toString() != QStringLiteral("waifu_gpu_poll")) return;
-            const QJsonObject data = poll.value("data").toObject();
-            if (!data.value("count").isDouble() || data.value("count").toDouble() != 1) return;
-            const QJsonValue generation = data.value("generation");
-            const double number = generation.toDouble(-1);
-            if (!generation.isDouble() || number < 0 || number > 9007199254740991.0) return;
-            const qint64 key = qint64(number);
-            if (double(key) != number) return;
-            if (!allocations.contains(key)) {
-                if (pass < selectedPasses.size()) {
-                    allocations.insert(key, selectedPasses.at(pass));
-                } else {
-                    QJsonObject selected;
-                    QString selectionError;
-                    if (!GpuSelection::next(backendClient, QStringLiteral("anime4k"), animeDevices,
-                                            &selected, &selectionError)) {
-                        backendClient->cancelFramesBlocking(jobId);
-                        return;
-                    }
-                    const QJsonArray selection{QJsonObject{
-                        {"gpu", selected.value("gpu")}, {"tile", selected.value("tile")}}};
-                    selectedPasses.append(selection);
-                    allocations.insert(key, selection);
-                }
-                ++pass;
-            }
-            backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_reply"}, {"id", QStringLiteral("anime4k-gpu-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
-                {"job_id", jobId}, {"generation", number}, {"devices", allocations.value(key)}}, 1000);
-        });
+        {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}}, 2147483647, {});
     const QJsonObject result = response.value("data").toObject();
     const bool completed = response.value("id").toString() == requestId
         && response.value("ok").toBool()

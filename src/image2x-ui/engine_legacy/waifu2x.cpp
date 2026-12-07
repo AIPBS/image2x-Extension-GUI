@@ -688,6 +688,146 @@ int MainWindow::Waifu2xMainThread(quint64 epoch, std::shared_ptr<std::atomic_boo
                 return 0;
             }
         }
+        if (!activeJob.isEmpty() && !waifu2x_STOP.load() && !QProcess_stop.load()) {
+            const QString worker = activeJob.value("worker").toString();
+            const QString type = worker.startsWith("video-") ? QStringLiteral("video_job_progress")
+                : worker.startsWith("apng-") ? QStringLiteral("apng_progress")
+                                             : QStringLiteral("gif_progress");
+            const QJsonObject progress = backendClient->runRequestBlocking({
+                {"type", type}, {"id", "queue-progress"},
+                {"target_id", activeJob.value("job_id")}}, 1000, nullptr, abort.get());
+            const QJsonObject current = progress.value("data").toObject();
+            if (queueEpoch.load() != epoch) return 0;
+            const bool validProgress = progress.value("id").toString() == QStringLiteral("queue-progress")
+                && progress.value("ok").toBool()
+                && progress.value("event").toString() == type;
+            if (type == QStringLiteral("video_job_progress")) {
+                if (!validProgress && showProgress && !progressWarning) {
+                    emit Send_TextBrowser_NewMessage(tr("Live video progress is temporarily unavailable."));
+                    progressWarning = true;
+                } else if (validProgress) {
+                    progressWarning = false;
+                }
+            }
+            if (validProgress && current.value("active").toBool()) {
+                if (!uhdReported && current.value("automatic_uhd").toBool()) {
+                    emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
+                    uhdReported = true;
+                }
+                const double total = current.value("total").toDouble(-1);
+                const double completed = current.value("completed").toDouble(-1);
+                const QString units = current.value("units").toString();
+                const QJsonValue videoDone = current.value("video_completed_seconds");
+                const QJsonValue videoTotal = current.value("video_duration_seconds");
+                if (showProgress && worker == QStringLiteral("video-real-ncnn")) {
+                    const QString step = current.value("stage").toString();
+                    QString context;
+                    if (videoDone.isDouble() && videoTotal.isDouble()) {
+                        const double done = videoDone.toDouble(), duration = videoTotal.toDouble();
+                        if (std::isfinite(done) && std::isfinite(duration) && done >= 0
+                            && duration > 0 && done <= duration && duration <= 4294967295.0
+                            && done == double(qint64(done)) && duration == double(qint64(duration)))
+                            context = QStringLiteral(" (%1/%2 s)").arg(qint64(done)).arg(qint64(duration));
+                    }
+                    const QString reported = step + context;
+                    if (!step.isEmpty() && reported != reportedStage) {
+                        reportedStage = reported;
+                        emit Send_TextBrowser_NewMessage(tr("Video stage: ") + reported);
+                    }
+                }
+                if (showProgress && worker.startsWith(QStringLiteral("video-waifu-srmd"))
+                    && videoDone.isDouble() && videoTotal.isDouble()) {
+                    const double done = videoDone.toDouble();
+                    const double duration = videoTotal.toDouble();
+                    if (std::isfinite(done) && std::isfinite(duration) && done >= 0
+                        && duration > 0 && done <= duration && duration <= 4294967295.0
+                        && done == double(qint64(done)) && duration == double(qint64(duration))
+                        && (shownVideoSeconds != qint64(done) || shownVideoDuration != qint64(duration))) {
+                        shownVideoSeconds = qint64(done);
+                        shownVideoDuration = qint64(duration);
+                        emit Send_TextBrowser_NewMessage(tr("Video progress: %1 / %2 seconds [%3]")
+                            .arg(shownVideoSeconds).arg(shownVideoDuration).arg(activeSource));
+                    }
+                }
+                const bool countable = type != QStringLiteral("video_job_progress")
+                    || units == QStringLiteral("frames") || units == QStringLiteral("seconds");
+                if (showProgress && countable && std::isfinite(total) && std::isfinite(completed)
+                    && total >= 0 && completed >= 0 && (total == 0 || completed <= total)
+                    && (type == QStringLiteral("video_job_progress") || total > 0)) {
+                    const QString stage = current.value("stage").toString() + "/" + units + "/"
+                        + QString::number(current.value("pass").toInt(-1)) + "/"
+                        + QString::number(current.value("attempt").toInt(-1)) + "/"
+                        + QString::number(current.value("segment_start_seconds").toInt(-1));
+                    const int range = total > double(std::numeric_limits<int>::max()) ? 10000 : int(total);
+                    const bool apng = type == QStringLiteral("apng_progress");
+                    if (!showingProgress || (!apng && (stage != shownStage || range != shownTotal))) {
+                        if (showingProgress) ReportCurrentFileStop();
+                        QString label;
+                        if (type == QStringLiteral("video_job_progress")) {
+                            const QString step = current.value("stage").toString();
+                            if (step == "interpolating") label = tr("Interpolating frames");
+                            else if (step == "extracting") label = tr("Extracting frames");
+                            else if (step == "scaling") label = tr("Scaling frames");
+                            else if (step == "segment_assembly") label = tr("Assembling segment");
+                            else if (step == "assembling") label = tr("Assembling video");
+                            else if (step == "audio") label = tr("Preparing audio");
+                            else if (step == "identifying_source") label = tr("Preparing source");
+                            else if (step == "verifying_source") label = tr("Confirming source");
+                            else label = tr("Preparing video");
+                            const int pass = current.value("pass").toInt(-1);
+                            const int passes = current.value("passes").toInt(-1);
+                            const int attempt = current.value("attempt").toInt(-1);
+                            const int segment = current.value("segment_start_seconds").toInt(-1);
+                            if (pass >= 0 && passes > 0) label += tr(" (pass %1 of %2)").arg(pass + 1).arg(passes);
+                            if (attempt > 1) label += tr(" (attempt %1)").arg(attempt);
+                            if (segment >= 0) label += tr(" (from %1 s)").arg(segment);
+                            if (total == 0) label += tr(" (total unknown)");
+                            label.prepend(QStringLiteral(" - "));
+                        }
+                        ReportCurrentFileStart(activeName + label, range);
+                        showingProgress = true;
+                        shownStage = stage;
+                        shownTotal = range;
+                    }
+                    ReportCurrentFileSet(total > double(std::numeric_limits<int>::max())
+                        ? int(completed / total * 10000) : int(completed));
+                } else if (showingProgress && (!countable || total < 0)) {
+                    ReportCurrentFileStop();
+                    showingProgress = false;
+                }
+                if (showProgress && type == QStringLiteral("video_job_progress") && !countable
+                    && worker != QStringLiteral("video-real-ncnn")) {
+                    const QString step = current.value("stage").toString();
+                    const int pass = current.value("pass").toInt(-1);
+                    const int passes = current.value("passes").toInt(-1);
+                    const int attempt = current.value("attempt").toInt(-1);
+                    const int segment = current.value("segment_start_seconds").toInt(-1);
+                    const QString context = step + "/" + units + "/" + QString::number(pass)
+                        + "/" + QString::number(attempt) + "/" + QString::number(segment);
+                    if (!step.isEmpty() && context != shownStage) {
+                        QString label;
+                        if (step == "extracting") label = tr("Extracting frames");
+                        else if (step == "scaling") label = tr("Scaling frames");
+                        else if (step == "interpolating") label = tr("Interpolating frames");
+                        else if (step == "assembling") label = tr("Assembling video");
+                        else if (step == "segment_assembly") label = tr("Assembling segment");
+                        else if (step == "audio") label = tr("Preparing audio");
+                        else if (step == "identifying_source") label = tr("Preparing source");
+                        else if (step == "verifying_source") label = tr("Confirming source");
+                        else label = tr("Preparing video");
+                        if ((worker == QStringLiteral("video-interpolation")
+                             || step == "scaling" || step == "interpolating") && pass >= 0 && passes > 0)
+                            label += tr(" (pass %1 of %2)").arg(pass + 1).arg(passes);
+                        if (attempt > 1) label += tr(" (attempt %1)").arg(attempt);
+                        if ((worker == QStringLiteral("video-interpolation") || step == "segment_assembly")
+                            && segment >= 0)
+                            label += tr(" (from %1 s)").arg(segment);
+                        emit Send_TextBrowser_NewMessage(label + " [" + activeSource + "]");
+                        shownStage = context;
+                    }
+                }
+            }
+        }
         if (data.value(QStringLiteral("wait")).toBool())
             Delay_msec_sleep(250);
     }

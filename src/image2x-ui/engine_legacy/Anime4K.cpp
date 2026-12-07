@@ -200,16 +200,12 @@ void MainWindow::ListGPUs_Anime4k()
 
 void MainWindow::on_lineEdit_GPUs_Anime4k_editingFinished()
 {
-    const QJsonObject parsed = Anime4kDevices::parse(backendClient, ui->lineEdit_GPUs_Anime4k->text());
-    if (!parsed.isEmpty())
-        ui->lineEdit_GPUs_Anime4k->setText(parsed.value("normalized").toString());
 }
 
 void MainWindow::on_pushButton_VerifyGPUsConfig_Anime4k_clicked()
 {
     const QJsonObject parsed = Anime4kDevices::parse(backendClient, ui->lineEdit_GPUs_Anime4k->text());
     if (parsed.isEmpty()) return;
-    ui->lineEdit_GPUs_Anime4k->setText(parsed.value("normalized").toString());
     QString VerRes = "";
     const QJsonArray entries = parsed.value("entries").toArray();
     for (int i = 0; i < entries.size(); ++i)

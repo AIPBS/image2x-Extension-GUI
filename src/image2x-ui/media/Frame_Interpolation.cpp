@@ -100,9 +100,6 @@ int MainWindow::FrameInterpolation_DetectGPU_finished()
 
 void MainWindow::on_lineEdit_MultiGPU_IDs_VFI_editingFinished()
 {
-    QString TMP_str = ui->lineEdit_MultiGPU_IDs_VFI->text();
-    TMP_str = TMP_str.trimmed().replace("，",",").remove(" ").remove("　");
-    ui->lineEdit_MultiGPU_IDs_VFI->setText(TMP_str);
 }
 
 void MainWindow::on_checkBox_MultiGPU_VFI_stateChanged(int)
@@ -184,14 +181,6 @@ void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
         ui->checkBox_TTA_VFI->setEnabled(row.value(QStringLiteral("tta")).toBool());
         ui->checkBox_UHD_VFI->setEnabled(row.value(QStringLiteral("uhd")).toBool());
         ui->spinBox_TileSize_VFI->setEnabled(row.value(QStringLiteral("tile")).toBool());
-        // The core declares which engines only accept a power-of-two multiple.
-        const QJsonObject steps = widgetPolicyTable.value(QStringLiteral("spin_steps")).toObject()
-            .value(QStringLiteral("spinBox_MultipleOfFPS_VFI")).toObject();
-        const int multiple = ui->spinBox_MultipleOfFPS_VFI->value();
-        if (steps.value(QStringLiteral("per_engine")).toObject()
-                .value(QString::number(engineIndex)).toString() == QStringLiteral("power_of_two")
-            && (multiple & (multiple - 1)) != 0)
-            ui->spinBox_MultipleOfFPS_VFI->setValue(steps.value(QStringLiteral("minimum")).toInt());
     }
     Old_FrameInterpolation_Engine_Index = engineIndex;
 }
@@ -235,7 +224,6 @@ void MainWindow::on_checkBox_MultiThread_VFI_stateChanged(int)
         ui->checkBox_AutoAdjustNumOfThreads_VFI->setEnabled(0);
         ui->checkBox_AutoAdjustNumOfThreads_VFI->setChecked(0);
         ui->spinBox_NumOfThreads_VFI->setEnabled(0);
-        ui->spinBox_NumOfThreads_VFI->setValue(1);
     }
 }
 

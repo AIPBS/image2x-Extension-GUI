@@ -99,21 +99,10 @@ void MainWindow::on_comboBox_ProcessMode_Waifu2xCaffe_currentIndexChanged(int)
 
 void MainWindow::on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished()
 {
-    QString Format_str="0123456789:,";
-    QString GPUs_str = ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text().trimmed().replace("：",":").replace("，",",").remove(" ").remove("　");
-    for (int i=0; i<GPUs_str.length(); i++)
-    {
-        if(Format_str.contains(GPUs_str.at(i))==false)
-        {
-            GPUs_str.remove(GPUs_str.at(i));
-        }
-    }
-    ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->setText(GPUs_str);
 }
 
 void MainWindow::on_pushButton_VerifyGPUsConfig_Waifu2xCaffe_clicked()
 {
-    on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished();
     DeviceControl::verify(backendClient, ui->lineEdit_MultiGPUInfo_Waifu2xCaffe, QStringLiteral("caffe"),
         ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text(), [this](const QJsonObject &data) {
         if (!data.value("rows").isArray()) {

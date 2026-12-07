@@ -446,22 +446,37 @@ fn frame_multiple_steps() -> BTreeMap<i64, &'static str> {
     steps
 }
 
+fn doubling_steps() -> Value {
+    let mut values = serde_json::Map::new();
+    let mut value = 2_i64;
+    while value <= 999_999_999 {
+        values.insert(
+            value.to_string(),
+            json!({
+                "down": (value / 2).max(2),
+                "up": if value <= 999_999_999 / 2 { json!(value * 2) } else { Value::Null },
+            }),
+        );
+        value *= 2;
+    }
+    Value::Object(values)
+}
+
 /// The step policy of every button that doubles, halves or increments a level.
 ///
-/// `per_engine` names the arithmetic for a selector index; a row without it
-/// always multiplies by `factor`.
+/// `values` is the core-computed transition table for the non-linear controls.
 fn spin_steps() -> Value {
     json!({
         "spinBox_MultipleOfFPS_VFI": {
             "minimum": 2,
             "maximum": 999_999_999,
-            "factor": 2,
+            "values": doubling_steps(),
             "per_engine": frame_multiple_steps(),
         },
         "spinBox_SplitSize_Waifu2xCaffe": {
             "minimum": 2,
             "maximum": 999_999_999,
-            "factor": 2,
+            "values": doubling_steps(),
         },
     })
 }
@@ -866,7 +881,10 @@ mod tests {
             steps["spinBox_MultipleOfFPS_VFI"]["maximum"],
             json!(999_999_999)
         );
-        assert_eq!(steps["spinBox_MultipleOfFPS_VFI"]["factor"], json!(2));
+        assert_eq!(
+            steps["spinBox_MultipleOfFPS_VFI"]["values"]["8"],
+            json!({"down": 4, "up": 16})
+        );
         assert_eq!(
             steps["spinBox_MultipleOfFPS_VFI"]["per_engine"],
             json!({
@@ -878,8 +896,8 @@ mod tests {
         );
         // The Caffe block size has no per-engine row: it always doubles.
         assert_eq!(
-            steps["spinBox_SplitSize_Waifu2xCaffe"],
-            json!({"minimum": 2, "maximum": 999_999_999, "factor": 2})
+            steps["spinBox_SplitSize_Waifu2xCaffe"]["values"]["8"],
+            json!({"down": 4, "up": 16})
         );
     }
 

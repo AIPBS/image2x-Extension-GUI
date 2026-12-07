@@ -333,9 +333,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(this, SIGNAL(Send_SRMD_DetectGPU_finished()), this, SLOT(SRMD_DetectGPU_finished()));
     connect(this, SIGNAL(Send_FrameInterpolation_DetectGPU_finished()), this, SLOT(FrameInterpolation_DetectGPU_finished()));
     // Checkpoints must finish in the emitting worker before the next segment advances.
-    connect(this, SIGNAL(Send_video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), this, SLOT(video_write_VideoConfiguration(QString,int,int,bool,int,int,QString,bool,QString,QString,bool,int)), Qt::DirectConnection);
     connect(this, SIGNAL(Send_Settings_Save()), this, SLOT(Settings_Save()));
-    connect(this, SIGNAL(Send_video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), this, SLOT(video_write_Progress_ProcessBySegment(QString,int,bool,bool,int,int)), Qt::DirectConnection);
     connect(this, &MainWindow::CurrentFileStartReported, this, &MainWindow::CurrentFileProgress_Start);
     connect(this, &MainWindow::CurrentFileStopReported, this, &MainWindow::CurrentFileProgress_Stop);
     connect(this, &MainWindow::CurrentFileAddReported, this, &MainWindow::CurrentFileProgress_progressbar_Add);
@@ -2302,14 +2300,15 @@ void MainWindow::ApplySpinStep(QSpinBox *spinBox, int engineIndex, int direction
     if (row.isEmpty()) return;
     const QString arithmetic = row.value(QStringLiteral("per_engine")).toObject()
         .value(QString::number(engineIndex)).toString();
-    const int factor = qMax(2, row.value(QStringLiteral("factor")).toInt());
-    const int stepped = arithmetic == QStringLiteral("linear")
-        ? spinBox->value() + direction
-        : (direction > 0 ? spinBox->value() * factor : spinBox->value() / factor);
-    if (stepped < row.value(QStringLiteral("minimum")).toInt()
-        || stepped > row.value(QStringLiteral("maximum")).toInt())
+    if (arithmetic == QStringLiteral("linear")) {
+        direction < 0 ? spinBox->stepDown() : spinBox->stepUp();
         return;
-    spinBox->setValue(stepped);
+    }
+    const QString way = direction < 0 ? QStringLiteral("down") : QStringLiteral("up");
+    const QJsonValue next = row.value(QStringLiteral("values")).toObject()
+        .value(QString::number(spinBox->value())).toObject().value(way);
+    if (next.isDouble())
+        spinBox->setValue(next.toInt());
 }
 
 void MainWindow::on_pushButton_MultipleOfFPS_VFI_MIN_clicked()

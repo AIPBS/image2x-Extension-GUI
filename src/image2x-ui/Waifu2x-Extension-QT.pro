@@ -51,13 +51,10 @@ SOURCES += \
     app/main.cpp \
     app/mainwindow.cpp \
     ipc/backend_client.cpp \
-    media/AnimatedPNG_legacy.cpp \
     media/AnimatedPNG_linux.cpp \
     media/Frame_Interpolation.cpp \
-    media/gif.cpp \
     media/image.cpp \
     media/image_linux.cpp \
-    media/video.cpp \
     presentation/CompatibilityTest.cpp \
     presentation/CustomResolution.cpp \
     presentation/resolution_state.cpp \

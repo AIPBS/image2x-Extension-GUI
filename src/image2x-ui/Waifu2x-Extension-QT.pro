@@ -94,7 +94,6 @@ SOURCES += \
     engine_legacy/waifu2x_caffe.cpp \
     engine_legacy/waifu2x_converter.cpp \
     engine_legacy/waifu2x_ncnn_vulkan.cpp \
-    test_support/engine_test_runner.cpp \
     test_support/model_test_matrix.cpp
 
 HEADERS += \
@@ -116,8 +115,6 @@ HEADERS += \
     widgets/topsupporterslist.h \
     services/runtime_dependencies.h \
     engine_legacy/platform_compat.h \
-    test_support/engine_test_runner.h \
-    test_support/frame_gpu_probe.h \
     test_support/model_test_matrix.h
 
 FORMS += \

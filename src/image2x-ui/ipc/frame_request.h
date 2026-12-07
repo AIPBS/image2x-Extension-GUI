@@ -110,7 +110,6 @@ inline BackendProcessResult result(const QJsonObject &response)
 }
 
 #ifdef QT_TESTLIB_LIB
-#include "../test_support/frame_gpu_probe.h"
 #endif
 
 #endif

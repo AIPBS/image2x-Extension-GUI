@@ -19,7 +19,6 @@
 */
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
-#include "engine_test_runner.h"
 #include "runtime_dependencies.h"
 #include "ui_routing.h"
 #include <QDialog>

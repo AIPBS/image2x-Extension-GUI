@@ -93,11 +93,6 @@ bool MainWindow::SystemShutDown(int, QString commitToken)
         if (CancelFinishAction(requestId)) finishActionPending = false;
         return false;
     }
-    if (inputDiscoveryActive || queueRestorePending || property("queueRemovalPending").toBool()) {
-        emit Send_TextBrowser_NewMessage(tr("The file list is changing; the finish action was cancelled."));
-        if (CancelFinishAction(requestId)) finishActionPending = false;
-        return false;
-    }
     const QJsonObject queue = Table_QueueSnapshot(Current_Path + "/FilesList_W2xEX/FilesList_W2xEX_AutoSave.ini");
     if (queue.isEmpty()) {
         emit Send_TextBrowser_NewMessage(tr("Unable to capture the file list; the finish action was cancelled."));
@@ -131,7 +126,10 @@ bool MainWindow::SystemShutDown(int, QString commitToken)
             {QStringLiteral("operation"), QStringLiteral("transaction_complete")},
             {QStringLiteral("job_id"), requestId},
             {QStringLiteral("commit_token"), commitToken},
-            {QStringLiteral("queue"), queue}
+            {QStringLiteral("queue"), queue},
+            {QStringLiteral("file_scan_active"), inputDiscoveryActive},
+            {QStringLiteral("queue_restore_pending"), queueRestorePending},
+            {QStringLiteral("queue_removal_pending"), property("queueRemovalPending").toBool()}
         }, 60000, &finishStopRequested);
         const bool ok = response.value(QStringLiteral("ok")).toBool()
             && response.value(QStringLiteral("event")).toString() == QStringLiteral("finish_action");

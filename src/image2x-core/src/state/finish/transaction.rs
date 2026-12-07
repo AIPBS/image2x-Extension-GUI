@@ -233,8 +233,12 @@ pub(crate) fn complete(
     token: &str,
     queue: Option<FinishQueue>,
     application: &Path,
+    file_list_changing: bool,
 ) -> Result<Value, String> {
     validate(id)?;
+    if file_list_changing {
+        return Err("the file list is changing; the finish action was cancelled".into());
+    }
     let (action, flag, cleanup_confirmed, dispatch_may_have_started) = {
         let mut entries = jobs()?;
         prune(&mut entries);

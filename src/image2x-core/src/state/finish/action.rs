@@ -30,6 +30,12 @@ pub enum FinishAction {
         job_id: String,
         commit_token: String,
         queue: Option<FinishQueue>,
+        #[serde(default)]
+        file_scan_active: bool,
+        #[serde(default)]
+        queue_restore_pending: bool,
+        #[serde(default)]
+        queue_removal_pending: bool,
     },
     TransactionAdvance {
         action: u8,
@@ -105,12 +111,16 @@ pub(crate) fn execute_with_connection(
             job_id,
             commit_token,
             queue,
+            file_scan_active,
+            queue_restore_pending,
+            queue_removal_pending,
         } => {
             return crate::state::finish::transaction::complete(
                 &job_id,
                 &commit_token,
                 queue,
                 application_directory,
+                file_scan_active || queue_restore_pending || queue_removal_pending,
             );
         }
         FinishAction::TransactionCancel { job_id } => {

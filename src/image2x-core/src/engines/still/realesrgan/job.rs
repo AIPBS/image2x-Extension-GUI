@@ -19,6 +19,8 @@ pub struct Job {
     pub preprocess_enabled: bool,
     #[serde(default)]
     pub preprocess_alpha: bool,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    pub devices: Option<Vec<crate::engines::selection::Gpu>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,12 +37,15 @@ pub struct FullJob {
     pub anime_model_index: Option<i32>,
     pub photo_model_index: Option<i32>,
     pub tta: bool,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    pub devices: Option<Vec<crate::engines::selection::Gpu>>,
     pub gpu: Option<String>,
     pub tile: i32,
     pub retry_count: Option<u32>,
     pub configured_retry_count: Option<i32>,
     pub force_retry_count: Option<i32>,
     pub timeout_ms: u64,
+    #[serde(deserialize_with = "crate::image::resolution::aspect")]
     pub aspect: String,
     pub format: String,
     pub quality: u32,
@@ -262,6 +267,7 @@ pub(crate) fn run_full(id: &str, application: &Path, job: FullJob, cancel: &Canc
         timeout_ms: job.timeout_ms,
         preprocess_enabled: job.preprocess,
         preprocess_alpha: job.alpha || job.reprocessing,
+        devices: job.devices,
     };
     let result = run_in_scope(
         id,
@@ -409,16 +415,25 @@ fn run_in_scope(
                 let mut prepare =
                     |index: usize, stage: &ImageJobStage| -> Result<Vec<String>, String> {
                         if job.plan.tta && job.plan.gpu_on_demand && assigned[index].is_none() {
-                            let device = crate::engines::still::gpu::allocate(id, 1, &child)?
-                                .into_iter()
-                                .next()
-                                .ok_or("missing Real-ESRGAN GPU allocation")?;
-                            let gpu = device
-                                .gpu
-                                .filter(|value| !value.is_empty())
-                                .ok_or("missing Real-ESRGAN GPU")?;
+                            let (gpu, tile) = if let Some(devices) = &job.devices {
+                                if child.is_cancelled() {
+                                    return Err("image job cancelled".into());
+                                }
+                                let selected = crate::engines::selection::select(
+                                    crate::engines::selection::Request {
+                                        engine: "realesrgan-ncnn-vulkan".into(),
+                                        gpus: devices.clone(),
+                                    },
+                                )?;
+                                (selected.gpu, selected.tile)
+                            } else {
+                                let device = crate::engines::still::gpu::allocate(id, 1, &child)?
+                                    .into_iter().next().ok_or("missing Real-ESRGAN GPU allocation")?;
+                                (device.gpu.filter(|value| !value.is_empty())
+                                    .ok_or("missing Real-ESRGAN GPU")?, device.tile)
+                            };
                             assigned[index] =
-                                Some(vec!["-g".into(), gpu, "-t".into(), device.tile.to_string()]);
+                                Some(vec!["-g".into(), gpu, "-t".into(), tile.to_string()]);
                         }
                         let mut args = stage.args.clone();
                         if let Some(options) = &assigned[index] {

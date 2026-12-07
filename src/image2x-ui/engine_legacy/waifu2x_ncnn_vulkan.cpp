@@ -50,6 +50,11 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
                                customResolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked();
+    QJsonArray devices;
+    if (multiGpu) {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+    }
     const QString gpu = ui->comboBox_GPUID->currentText();
     const int tile = ui->spinBox_TileSize->value();
     const QString requestId = QStringLiteral("waifu-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -62,65 +67,18 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
         {"denoise", DenoiseLevel}, {"model_index", ui->comboBox_model_vulkan->currentIndex()},
         {"style_index", ui->comboBox_ImageStyle->currentIndex()},
-        {"tta", ui->checkBox_TTA_vulkan->isChecked()}, {"multi_gpu", multiGpu},
+        {"tta", ui->checkBox_TTA_vulkan->isChecked()}, {"multi_gpu", multiGpu}, {"devices", devices},
         {"gpu", gpu},
         {"tile", tile}, {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()},
         {"force_retry_count", ForceRetryCount},
-        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"aspect", int(CustRes_AspectRatioMode)}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"reprocess", ReProcess_MissingAlphaChannel},
         {"version_index", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()}
     };
-    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {
-            const QString pollId = QStringLiteral("waifu-poll-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            const QJsonObject polled = backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}}, 1000);
-            if (polled.value("id").toString() != pollId || !polled.value("ok").toBool()
-                || polled.value("event").toString() != QStringLiteral("waifu_gpu_poll"))
-                return;
-            const QJsonObject pollData = polled.value("data").toObject();
-            const QJsonValue countValue = pollData.value("count");
-            const int count = countValue.toInt(-1);
-            if (!countValue.isDouble() || count < 1 || countValue.toDouble() != count || !multiGpu)
-                return;
-            const QJsonValue generationValue = pollData.value("generation");
-            const double number = generationValue.toDouble(-1);
-            if (!generationValue.isDouble() || number < 0 || number > 9007199254740991.0)
-                return;
-            const qint64 generation = qint64(number);
-            if (double(generation) != number)
-                return;
-            if (!allocations.contains(generation)) {
-                QJsonArray devices;
-                QJsonArray gpus;
-                {
-                    // The widget list is the device source; the core holds the cursor.
-                    QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
-                    gpus = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
-                }
-                for (int i = 0; i < count; ++i) {
-                    QJsonObject selected;
-                    QString selectionError;
-                    if (!GpuSelection::next(backendClient, QStringLiteral("waifu2x-ncnn-vulkan"),
-                                            gpus, &selected, &selectionError)) {
-                        qWarning().noquote() << "[image2x] Waifu GPU selection failed:"
-                                             << selectionError;
-                        return;
-                    }
-                    devices.append(QJsonObject{{"gpu", selected.value("gpu")},
-                                               {"tile", selected.value("tile")}});
-                }
-                allocations.insert(generation, devices);
-            }
-            backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_reply"},
-                {"id", QStringLiteral("waifu-reply-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
-                {"job_id", jobId}, {"generation", number},
-                {"devices", allocations.value(generation)}}, 1000);
-        });
+    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject responseData = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
         || response.value("event").toString() != QStringLiteral("waifu2x_image_result")

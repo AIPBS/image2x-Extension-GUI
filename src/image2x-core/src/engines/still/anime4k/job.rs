@@ -27,9 +27,12 @@ pub struct Job {
     denoise: i32,
     settings: EngineSettings,
     allocate_gpu: bool,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    devices: Option<Vec<crate::engines::selection::Gpu>>,
     timeout_ms: u64,
     configured_retry_count: i32,
     force_retry_count: i32,
+    #[serde(deserialize_with = "crate::image::resolution::aspect")]
     aspect: String,
     format: String,
     quality: u32,
@@ -116,6 +119,15 @@ fn run_staged(id: &str, mut job: Job, application: &Path, cancel: &Cancellation)
         EngineSettings::Anime(_) => "anime4k",
         EngineSettings::Converter(_) => "waifu2x-converter",
     };
+    if job.allocate_gpu {
+        if let (Some(devices), EngineSettings::Converter(settings)) = (&job.devices, &mut job.settings) {
+            let selected = crate::engines::selection::select(crate::engines::selection::Request {
+                engine: engine.into(), gpus: devices.clone(),
+            })?;
+            settings.processor = Some(selected.gpu.parse().map_err(|_| "invalid Converter processor")?);
+            settings.block_size = selected.tile;
+        }
+    }
     let runtime = crate::runtime::runtime_records(application)
         .into_iter()
         .find(|record| record.engine == engine && record.available)
@@ -221,21 +233,27 @@ fn run_staged(id: &str, mut job: Job, application: &Path, cancel: &Cancellation)
             .to_str()
             .ok_or("invalid staging path")?
             .to_owned();
-        if job.allocate_gpu {
-            let device = preparation!(crate::engines::still::gpu::allocate(id, 1, cancel))
-                .into_iter()
-                .next()
-                .ok_or("missing Anime4K GPU selection")?;
-            let platform_id = device
-                .gpu
-                .ok_or("missing Anime4K GPU platform")?
+        if job.allocate_gpu && (engine == "anime4k" || job.devices.is_none()) {
+            let (gpu, tile) = if let Some(devices) = &job.devices {
+                let selected = preparation!(crate::engines::selection::select(
+                    crate::engines::selection::Request {
+                        engine: engine.into(), gpus: devices.clone(),
+                    }
+                ));
+                (selected.gpu, selected.tile)
+            } else {
+                let device = preparation!(crate::engines::still::gpu::allocate(id, 1, cancel))
+                    .into_iter().next().ok_or("missing Anime4K GPU selection")?;
+                (device.gpu.ok_or("missing Anime4K GPU platform")?, device.tile)
+            };
+            let platform_id = gpu
                 .parse::<u32>()
                 .map_err(|_| "invalid Anime4K GPU platform")?;
             match &mut job.settings {
                 EngineSettings::Anime(settings) => {
                     settings.gpu = Some(crate::engines::still::anime4k::image::Gpu {
                         platform_id,
-                        device_id: device.tile,
+                        device_id: tile,
                     })
                 }
                 EngineSettings::Converter(_) => {

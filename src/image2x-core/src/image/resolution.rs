@@ -8,6 +8,25 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AspectChoice {
+    Previous(String),
+    Index(i64),
+}
+
+pub(crate) fn aspect<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match AspectChoice::deserialize(deserializer)? {
+        AspectChoice::Previous(value) => value,
+        AspectChoice::Index(0) => "ignore".into(),
+        AspectChoice::Index(1) => "fit".into(),
+        AspectChoice::Index(_) => "expand".into(),
+    })
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Selection {
     pub apply_all: bool,

@@ -19,8 +19,19 @@ fn slots() -> &'static (Mutex<HashMap<String, Slot>>, Condvar) {
     SLOTS.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()))
 }
 
-pub(crate) struct Lease(String);
+pub(crate) struct Lease {
+    id: String,
+    selection: Option<(String, Vec<crate::engines::selection::Gpu>)>,
+}
 impl Lease {
+    /// A snapshot belongs to the job; the shared cursor is locked only during selection.
+    pub(crate) fn selected(
+        id: &str,
+        engine: &str,
+        devices: Vec<crate::engines::selection::Gpu>,
+    ) -> Self {
+        Self { id: id.to_owned(), selection: Some((engine.to_owned(), devices)) }
+    }
     pub(crate) fn register(id: &str) -> Result<Self, String> {
         Self::register_with_devices(id, None)
     }
@@ -47,7 +58,7 @@ impl Lease {
                 configured_tile,
             },
         );
-        Ok(Self(id.to_owned()))
+        Ok(Self { id: id.to_owned(), selection: None })
     }
     pub(crate) fn request(
         &self,
@@ -55,13 +66,23 @@ impl Lease {
         cancellation: &Cancellation,
         timeout_ms: u64,
     ) -> Result<(String, String), String> {
+        if let Some((engine, devices)) = &self.selection {
+            if cancellation.is_cancelled() {
+                return Err("image job cancelled".into());
+            }
+            let selected = crate::engines::selection::select(crate::engines::selection::Request {
+                engine: engine.clone(),
+                gpus: devices.clone(),
+            })?;
+            return Ok((selected.gpu, selected.tile.to_string()));
+        }
         let (lock, changed) = slots();
         let deadline = Instant::now()
             .checked_add(Duration::from_millis(timeout_ms))
             .ok_or("GPU allocation deadline is invalid")?;
         let mut slots = lock.lock().map_err(|_| "GPU exchange lock poisoned")?;
         let slot = slots
-            .get_mut(&self.0)
+            .get_mut(&self.id)
             .ok_or("GPU exchange is unavailable")?;
         slot.pending = Some(stage);
         slot.device = None;
@@ -71,7 +92,7 @@ impl Lease {
                 return Err("image job cancelled".into());
             }
             let slot = slots
-                .get_mut(&self.0)
+                .get_mut(&self.id)
                 .ok_or("GPU exchange is unavailable")?;
             if let Some(device) = slot.device.take() {
                 slot.pending = None;
@@ -91,8 +112,10 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         // The exchange outlives every allocation wait but never holds its lock while a child runs.
-        if let Ok(mut map) = slots().0.lock() {
-            map.remove(&self.0);
+        if self.selection.is_none() {
+            if let Ok(mut map) = slots().0.lock() {
+                map.remove(&self.id);
+            }
         }
     }
 }

@@ -50,27 +50,28 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
-    // The core decides which of the slot's controls this engine honours.
-    if (!LoadWidgetPolicy()) {
+    if (!backendClient) {
         Image_ProcessingFailed(rowNum, tr("Unable to read the engine widget policy: ") + engine);
         return 0;
     }
-    const QJsonObject capabilities = widgetPolicyTable.value(QStringLiteral("capabilities"))
-        .toObject().value(QStringLiteral("image")).toObject()
-        .value(engine).toObject();
-    if (capabilities.isEmpty()) {
+    const QString slotId = QStringLiteral("still-slot-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QJsonObject slotResponse = backendClient->runRequestBlocking({
+        {"type", "still_slot_choices"}, {"id", slotId}, {"engine", engine},
+        {"srmd_tta", ui->checkBox_TTA_srmd->isChecked()},
+        {"caffe_tta", ui->checkBox_TTA_Waifu2xCaffe->isChecked()},
+        {"srmd_gpu", ui->comboBox_GPUID_srmd->currentText()},
+        {"srmd_tile", ui->spinBox_TileSize_srmd->value()},
+        {"srmd_multi", ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked()}
+    }, backendClient->requestDeadline(QStringLiteral("still_slot_choices")));
+    const QJsonObject slot = slotResponse.value("data").toObject();
+    if (slotResponse.value("id").toString() != slotId || !slotResponse.value("ok").toBool()
+        || slotResponse.value("event").toString() != QStringLiteral("still_slot_choices")
+        || slot.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("The engine widget policy has no entry for: ") + engine);
         return 0;
     }
-    // The core names the controls this engine reads; an absent name means the
-    // engine takes no TTA, device or tile at all.
-    const QString ttaName = capabilities.value(QStringLiteral("tta")).toString();
-    const QString deviceName = capabilities.value(QStringLiteral("device")).toString();
-    const QString tileName = capabilities.value(QStringLiteral("tile")).toString();
-    QCheckBox *ttaBox = ttaName.isEmpty() ? nullptr : findChild<QCheckBox *>(ttaName);
-    QComboBox *deviceBox = deviceName.isEmpty() ? nullptr : findChild<QComboBox *>(deviceName);
-    QSpinBox *tileBox = tileName.isEmpty() ? nullptr : findChild<QSpinBox *>(tileName);
-    const bool caffe = capabilities.value(QStringLiteral("caffe_settings")).toBool();
+    const bool caffe = slot.value(QStringLiteral("caffe_settings")).toBool();
     const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
     if (caffe && caffeSettings.isEmpty()) {
         Image_ProcessingFailed(rowNum, tr("Invalid Caffe GPU settings."));
@@ -91,8 +92,12 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
-    const bool multiGpu = capabilities.value(QStringLiteral("per_pass_devices")).toBool()
-        && ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked();
+    const bool multiGpu = slot.value(QStringLiteral("multi_gpu")).toBool();
+    QJsonArray devices;
+    if (multiGpu) {
+        QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+    }
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
@@ -109,52 +114,18 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
         {"alpha", ReProcess_MissingAlphaChannel || ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
         {"scale", ui->doubleSpinBox_ScaleRatio_image->value()}, {"custom", customSize},
-        {"denoise", DenoiseLevel}, {"tta", ttaBox && ttaBox->isChecked()},
-        {"multi_gpu", multiGpu},
-        {"gpu", deviceBox ? QJsonValue(deviceBox->currentText()) : QJsonValue()},
-        {"tile", tileBox ? tileBox->value() : 0},
+        {"denoise", DenoiseLevel}, {"tta", slot.value("tta")},
+        {"multi_gpu", multiGpu}, {"devices", devices},
+        {"gpu", slot.value("gpu")},
+        {"tile", slot.value("tile")},
         {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()},
         {"force_retry_count", ForceRetryCount},
-        {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"aspect", int(CustRes_AspectRatioMode)}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
-    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
-            if (!multiGpu) return;
-            const QJsonObject polled = backendClient->runRequestBlocking({
-                {"type", "srmd_gpu_poll"}, {"id", "srmd-gpu-poll"}, {"target_id", jobId}
-            }, 1000);
-            if (!polled.value("ok").toBool() || polled.value("event").toString() != "srmd_gpu_poll") return;
-            const QJsonObject data = polled.value("data").toObject();
-            const QJsonValue stageValue = data.value("stage");
-            const QJsonValue generationValue = data.value("generation");
-            const int stage = stageValue.toInt(-1);
-            const double generation = generationValue.toDouble(-1);
-            if (!stageValue.isDouble() || stage < 0 || double(stage) != stageValue.toDouble()
-                || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
-                || double(qint64(generation)) != generation) return;
-            const qint64 key = qint64(generation);
-            if (!allocations.contains(key)) {
-                QJsonArray devices;
-                {
-                    QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
-                }
-                QString gpu, tile, selectionError;
-                if (!GpuSelection::next(backendClient, QStringLiteral("srmd-ncnn-vulkan"), devices,
-                                        &gpu, &tile, &selectionError))
-                    return;
-                allocations.insert(key, qMakePair(gpu, tile));
-            }
-            const auto selected = allocations.value(key);
-            backendClient->runRequestBlocking({
-                {"type", "srmd_gpu_supply"}, {"id", "srmd-gpu-supply"}, {"target_id", jobId},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
-                {"tile", selected.second}
-            }, 1000);
-        });
+    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
         || response.value("event").toString() != "srmd_image_result" || !data.value("succeeded").toBool()) {

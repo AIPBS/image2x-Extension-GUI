@@ -24,11 +24,14 @@ pub struct Job {
     style_index: Option<i32>,
     tta: bool,
     multi_gpu: bool,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    devices: Option<Vec<crate::engines::selection::Gpu>>,
     gpu: Option<String>,
     tile: u32,
     timeout_ms: u64,
     configured_retry_count: i32,
     force_retry_count: i32,
+    #[serde(deserialize_with = "crate::image::resolution::aspect")]
     aspect: String,
     format: String,
     quality: u32,
@@ -216,12 +219,21 @@ fn run_staged(
                         return Ok(stage.args.clone());
                     }
                     if assigned[index].is_none() {
-                        assigned[index] = Some(
+                        assigned[index] = Some(if let Some(devices) = &job.devices {
+                            if child.is_cancelled() {
+                                return Err("image job cancelled".into());
+                            }
+                            let selected = crate::engines::selection::select(
+                                crate::engines::selection::Request {
+                                    engine: "waifu2x-ncnn-vulkan".into(),
+                                    gpus: devices.clone(),
+                                },
+                            )?;
+                            Waifu2xDevice { gpu: Some(selected.gpu), tile: selected.tile }
+                        } else {
                             crate::engines::still::gpu::allocate(id, 1, &child)?
-                                .into_iter()
-                                .next()
-                                .ok_or("missing GPU allocation")?,
-                        );
+                                .into_iter().next().ok_or("missing GPU allocation")?
+                        });
                     }
                     let device = assigned[index].as_ref().ok_or("missing GPU allocation")?;
                     let mut args = stage.args.clone();

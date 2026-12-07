@@ -25,10 +25,13 @@ pub struct Job {
     gpu: String,
     #[serde(default)]
     gpu_ids: Option<String>,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    devices: Option<Vec<crate::engines::selection::Gpu>>,
     tile: String,
     timeout_ms: u64,
     configured_retry_count: i32,
     force_retry_count: i32,
+    #[serde(deserialize_with = "crate::image::resolution::aspect")]
     aspect: String,
     format: String,
     quality: u32,
@@ -43,6 +46,16 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("missing image {key}"))
+}
+
+fn gpu_ids(raw: &str) -> Option<Vec<String>> {
+    let mut seen = HashSet::new();
+    raw.split(',')
+        .map(|value| {
+            let id = value.trim().parse::<u32>().ok()?;
+            seen.insert(id).then(|| id.to_string())
+        })
+        .collect()
 }
 
 pub(crate) fn run(id: &str, mut job: Job, application: &Path, cancel: &Cancellation) -> Result<Value, String> {
@@ -81,24 +94,14 @@ fn run_staged(id: &str, job: Job, application: &Path, cancel: &Cancellation) -> 
         "realsr-ncnn-vulkan" => false,
         _ => return Err("unsupported Real image engine".into()),
     };
-    let devices = if is_cugan && job.multi_gpu {
+    let devices = if is_cugan && job.multi_gpu && job.devices.is_none() {
         match &job.gpu_ids {
-            Some(raw) => {
-                let mut seen = HashSet::new();
-                let mut devices = Vec::new();
-                for value in raw.split(',') {
-                    let id = match value.trim().parse::<u32>() {
-                        Ok(id) if seen.insert(id) => id,
-                        _ => {
-                            return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
-                            "code": "distinct_gpu_ids",
-                            "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."}))
-                        }
-                    };
-                    devices.push(id.to_string());
-                }
-                Some((devices, job.tile.clone()))
-            }
+            Some(raw) => match gpu_ids(raw) {
+                Some(devices) => Some(devices),
+                None => return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
+                    "code": "distinct_gpu_ids",
+                    "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."})),
+            },
             None => None,
         }
     } else {
@@ -119,7 +122,30 @@ fn run_staged(id: &str, job: Job, application: &Path, cancel: &Cancellation) -> 
         job.force_retry_count,
     )?;
     let lease = if job.multi_gpu {
-        Some(crate::engines::still::srmd::gpu::Lease::register_with_devices(id, devices)?)
+        Some(match &job.devices {
+            Some(snapshot) => {
+                // The image editor supplies its ID list in one snapshot row.
+                let selected = if is_cugan && snapshot.len() == 1 && snapshot[0].enabled
+                    && (snapshot[0].id.contains(',')
+                        || job.gpu_ids.as_deref() == Some(snapshot[0].id.as_str())) {
+                    let ids = match gpu_ids(&snapshot[0].id) {
+                        Some(ids) => ids,
+                        None => return Ok(json!({"succeeded": false, "cleanup_confirmed": true,
+                            "code": "distinct_gpu_ids",
+                            "diagnostic": "Enter distinct numeric Real-CUGAN GPU IDs."})),
+                    };
+                    ids.into_iter().map(|id| crate::engines::selection::Gpu {
+                        id, tile: snapshot[0].tile.clone(), enabled: true,
+                    }).collect()
+                } else {
+                    snapshot.clone()
+                };
+                crate::engines::still::srmd::gpu::Lease::selected(id, &job.engine, selected)
+            }
+            None => crate::engines::still::srmd::gpu::Lease::register_with_devices(
+                id, devices.map(|ids| (ids, job.tile.clone())),
+            )?,
+        })
     } else {
         None
     };

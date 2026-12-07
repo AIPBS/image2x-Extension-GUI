@@ -27,6 +27,7 @@ pub struct Settings {
     pub opencl_command_queues: u32,
     pub acnet: bool,
     pub hdn_mode: bool,
+    #[serde(default)]
     pub preserve_alpha: bool,
     pub passes: u32,
     pub push_color_count: u32,

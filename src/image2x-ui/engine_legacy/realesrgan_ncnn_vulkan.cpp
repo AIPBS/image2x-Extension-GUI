@@ -58,6 +58,11 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_TTA_RealESRGAN->isChecked();
+    QJsonArray devices;
+    if (multiGpu) {
+        QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+        devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
+    }
     const QString id = QStringLiteral("realesrgan-image-%1")
         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject job{
@@ -70,54 +75,16 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         {"style_index", ui->comboBox_ImageStyle_RealESRGAN->currentIndex()},
         {"anime_model_index", ui->comboBox_Model_2D_RealESRGAN->currentIndex()},
         {"photo_model_index", ui->comboBox_Model_3D_RealESRGAN->currentIndex()},
-        {"tta", multiGpu}, {"gpu", ui->comboBox_GPUID_RealESRGAN->currentText()},
+        {"tta", multiGpu}, {"devices", devices}, {"gpu", ui->comboBox_GPUID_RealESRGAN->currentText()},
         {"tile", ui->spinBox_TileSize_RealESRGAN->value()},
         {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
         {"timeout_ms", 120000},
-        {"aspect", Image_AspectMode()}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
+        {"aspect", int(CustRes_AspectRatioMode)}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"reprocessing", ReProcess_MissingAlphaChannel}
     };
-    const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QJsonArray>()](const QString &jobId) mutable {
-            if (!multiGpu) return;
-            const QString pollId = QStringLiteral("realesrgan-poll-%1")
-                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-            const QJsonObject poll = backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_poll"}, {"id", pollId}, {"job_id", jobId}}, 1000);
-            if (poll.value("id").toString() != pollId || !poll.value("ok").toBool()
-                || poll.value("event").toString() != QStringLiteral("waifu_gpu_poll")) return;
-            const QJsonObject data = poll.value("data").toObject();
-            if (!data.value("count").isDouble() || data.value("count").toDouble() != 1) return;
-            const QJsonValue generationValue = data.value("generation");
-            const double number = generationValue.toDouble(-1);
-            if (!generationValue.isDouble() || number < 0 || number > 9007199254740991.0) return;
-            const qint64 generation = qint64(number);
-            if (double(generation) != number) return;
-            if (!allocations.contains(generation)) {
-                QJsonArray devices;
-                {
-                    // The widget list is the engine's device source, not its cursor.
-                    QMutexLocker locker(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
-                    devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
-                }
-                QJsonObject selected;
-                QString selectionError;
-                if (!GpuSelection::next(backendClient, QStringLiteral("realesrgan-ncnn-vulkan"),
-                                        devices, &selected, &selectionError)) {
-                    qWarning().noquote() << "[image2x] Waifu GPU selection failed:" << selectionError;
-                    backendClient->cancelFramesBlocking(jobId);
-                    return;
-                }
-                allocations.insert(generation, QJsonArray{QJsonObject{
-                    {"gpu", selected.value("gpu")}, {"tile", selected.value("tile")}}});
-            }
-            backendClient->runRequestBlocking({
-                {"type", "waifu_gpu_reply"}, {"id", QStringLiteral("realesrgan-gpu-%1")
-                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
-                {"job_id", jobId}, {"generation", number}, {"devices", allocations.value(generation)}}, 1000);
-        });
+    const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647, {});
     const QJsonObject result = response.value("data").toObject();
     const QString output = result.value("output_path").toString();
     if (response.value("id").toString() != id || !response.value("ok").toBool()

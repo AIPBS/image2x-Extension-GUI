@@ -31,11 +31,14 @@ pub struct Job {
     denoise: i32,
     tta: bool,
     multi_gpu: bool,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    devices: Option<Vec<crate::engines::selection::Gpu>>,
     gpu: Option<String>,
     tile: i32,
     timeout_ms: u64,
     configured_retry_count: i32,
     force_retry_count: i32,
+    #[serde(deserialize_with = "crate::image::resolution::aspect")]
     aspect: String,
     format: String,
     quality: u32,
@@ -190,7 +193,10 @@ fn run_in_workspace(
     };
     let model = model.to_str().ok_or("invalid image model path")?;
     let lease = if job.multi_gpu {
-        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
+        Some(match &job.devices {
+            Some(devices) => crate::engines::still::srmd::gpu::Lease::selected(id, engine, devices.clone()),
+            None => crate::engines::still::srmd::gpu::Lease::register(id)?,
+        })
     } else {
         None
     };

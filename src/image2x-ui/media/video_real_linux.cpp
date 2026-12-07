@@ -11,6 +11,50 @@
 #include <cmath>
 #include <limits>
 
+// Called on the UI thread after the queue reserves this row.
+QJsonObject MainWindow::VideoRealChoices(int row, int engineIndex)
+{
+    const QString source = Table_model_video->item(row, 2)->text();
+    QJsonArray realsr, realesrgan;
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+        realsr = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+        realesrgan = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
+    }
+    return {
+        {"kind", "video_real"}, {"row", row}, {"source", source}, {"timeout_ms", 3600000},
+        {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())},
+        {"interpolation", VideoPlan::interpolationInput(ui, row)},
+        {"devices", QJsonObject{{"devices_realsr", realsr}, {"devices_realesrgan", realesrgan}}},
+        {"choices", QJsonObject{
+            {"engine_index", engineIndex}, {"scale", ui->doubleSpinBox_ScaleRatio_video->value()},
+            {"threads", ui->spinBox_ThreadNum_video_internal->value()},
+            {"aspect_mode", int(CustRes_AspectRatioMode)}, {"denoise", ui->spinBox_DenoiseLevel_video->value()},
+            {"realsr_model", ui->comboBox_Model_RealsrNCNNVulkan->currentIndex()},
+            {"realsr_gpu", ui->comboBox_GPUID_RealsrNCNNVulkan->currentText()},
+            {"realsr_tile", ui->spinBox_TileSize_RealsrNCNNVulkan->value()},
+            {"realsr_tta", ui->checkBox_TTA_RealsrNCNNVulkan->isChecked()},
+            {"realsr_multi", ui->checkBox_MultiGPU_RealsrNcnnVulkan->isChecked()},
+            {"realesrgan_style_2d", ui->comboBox_ImageStyle_RealESRGAN->currentIndex()},
+            {"realesrgan_model_2d", ui->comboBox_Model_2D_RealESRGAN->currentText()},
+            {"realesrgan_model_3d", ui->comboBox_Model_3D_RealESRGAN->currentText()},
+            {"realesrgan_gpu", ui->comboBox_GPUID_RealESRGAN->currentText()},
+            {"realesrgan_tile", ui->spinBox_TileSize_RealESRGAN->value()},
+            {"realesrgan_tta", ui->checkBox_TTA_RealESRGAN->isChecked()},
+            {"realcugan_variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
+            {"realcugan_denoise", ui->comboBox_Denoise_RealCUGAN->currentIndex()},
+            {"realcugan_gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
+            {"realcugan_tile", ui->spinBox_TileSize_RealCUGAN->value()},
+            {"realcugan_tta", ui->checkBox_TTA_RealCUGAN->isChecked()},
+            {"realcugan_always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()}}}
+    };
+}
+
 int MainWindow::Video_RealNCNN(int row)
 {
     CurrentFileProgressScope progressScope(this);

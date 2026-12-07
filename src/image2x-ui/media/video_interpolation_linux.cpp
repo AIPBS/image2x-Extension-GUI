@@ -14,6 +14,20 @@ QJsonObject MainWindow::Video_InterpolationSettings() const
     return VideoPlan::interpolation(backendClient, VideoPlan::interpolationValues(ui));
 }
 
+// Called on the UI thread after the queue reserves this row.
+QJsonObject MainWindow::VideoInterpolationChoices(int row)
+{
+    return {
+        {"kind", "video_interpolation"}, {"row", row},
+        {"source", Table_model_video->item(row, 2)->text()}, {"timeout_ms", 3600000},
+        {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())},
+        {"interpolation", VideoPlan::interpolationInput(ui, row)},
+        {"choices", QJsonObject()}, {"devices", QJsonObject()}
+    };
+}
+
 int MainWindow::Video_Interpolation(int row)
 {
     CurrentFileProgressScope progressScope(this);

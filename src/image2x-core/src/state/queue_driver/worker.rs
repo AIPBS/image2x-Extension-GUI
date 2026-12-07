@@ -171,11 +171,11 @@ pub(super) fn advance(stop: bool, animation: Option<AnimationChoice>) -> Result<
     } else {
         poll(stop)?
     };
-    let mut events = data["events"]
-        .as_array_mut()
-        .ok_or("queue events are missing")?
-        .drain(..)
-        .collect::<Vec<_>>();
+    let mut events = std::mem::take(
+        data["events"]
+            .as_array_mut()
+            .ok_or("queue events are missing")?,
+    );
     if let Some(index) = events.iter().position(|event| event["kind"] == "dispatch") {
         let event = events.remove(index);
         let phase = event["phase"]

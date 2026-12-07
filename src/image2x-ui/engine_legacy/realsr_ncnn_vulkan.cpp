@@ -26,18 +26,17 @@
 #include <QMutexLocker>
 #include <QUuid>
 
-int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+QJsonObject MainWindow::RealsrStillChoices(int rowNum,bool ReProcess_MissingAlphaChannel, QString *error)
 {
     //============================= 读取设置 ================================
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
     const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to read custom resolution: ") + resolution.error);
-        return 0;
+        *error = tr("Unable to read custom resolution: ") + resolution.error;
+        return {};
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
@@ -52,7 +51,7 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
     }
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject request{
+    return {
         {"type", "real_image"}, {"id", requestId}, {"engine", "realsr-ncnn-vulkan"},
         {"original", SourceFile_fullPath_Original}, {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -69,6 +68,16 @@ int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaC
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
+}
+
+int MainWindow::Realsr_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+{
+    const QString SourceFile_fullPath_Original = Table_model_image->item(rowNum,2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    QString error;
+    const QJsonObject request = RealsrStillChoices(rowNum, ReProcess_MissingAlphaChannel, &error);
+    if (request.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString requestId = request.value("id").toString();
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()

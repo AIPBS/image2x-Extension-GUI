@@ -27,13 +27,12 @@
 #include <QJsonObject>
 #include <QMutexLocker>
 
-int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+QJsonObject MainWindow::Waifu2xStillChoices(int rowNum,bool ReProcess_MissingAlphaChannel, QString *error)
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
     //========= 转换到 PNG =========
@@ -42,8 +41,8 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     //检查是是否有自定义分辨率
     const auto customResolution = CustRes_lookup(SourceFile_fullPath_Original);
     if (customResolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + customResolution.error);
-        return 0;
+        *error = tr("Unable to inspect custom resolution: ") + customResolution.error;
+        return {};
     }
     const QJsonValue customSize = customResolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{customResolution.record.value("width").toInt(),
@@ -58,7 +57,7 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
     const QString gpu = ui->comboBox_GPUID->currentText();
     const int tile = ui->spinBox_TileSize->value();
     const QString requestId = QStringLiteral("waifu-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject request{
+    return {
         {"type", "waifu2x_image"}, {"id", requestId}, {"action", "run"},
         {"outcome", StillImageOutcomeOptions()},
         {"original", SourceFile_fullPath_Original},
@@ -78,6 +77,16 @@ int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlpha
         {"reprocess", ReProcess_MissingAlphaChannel},
         {"version_index", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()}
     };
+}
+
+int MainWindow::Waifu2x_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+{
+    const QString SourceFile_fullPath_Original = Table_model_image->item(rowNum,2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    QString error;
+    const QJsonObject request = Waifu2xStillChoices(rowNum, ReProcess_MissingAlphaChannel, &error);
+    if (request.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString requestId = request.value("id").toString();
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject responseData = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()

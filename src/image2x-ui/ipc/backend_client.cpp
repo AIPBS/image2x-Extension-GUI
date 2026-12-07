@@ -126,6 +126,13 @@ bool BackendClient::start(const QString &executablePath, const QString &applicat
     return true;
 }
 
+bool BackendClient::restartAsync()
+{
+    if (stopping || backendProcess.program().isEmpty()) return false;
+    if (backendProcess.state() == QProcess::NotRunning) backendProcess.start();
+    return true;
+}
+
 bool BackendClient::restartForRecovery()
 {
     const auto restart = [this] {
@@ -214,7 +221,8 @@ bool BackendClient::hasModelRecords() const
 }
 
 QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int timeoutMs,
-                                             const std::atomic_bool *stopRequested) const
+                                             const std::atomic_bool *stopRequested,
+                                             const std::atomic_bool *abortBeforeSend) const
 {
     if (socketPath.isEmpty())
     {
@@ -231,6 +239,10 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
     connectionTimer.start();
     while (true)
     {
+        if (abortBeforeSend && abortBeforeSend->load()) {
+            return {{"ok", false}, {"event", "error"},
+                    {"data", QJsonObject{{"message", QStringLiteral("Queue session ended.")}}}};
+        }
         requestSocket.abort();
         requestSocket.connectToServer(socketPath);
         if (requestSocket.waitForConnected(100))
@@ -250,6 +262,10 @@ QJsonObject BackendClient::runRequestBlocking(const QJsonObject &request, int ti
                                          requestSocket.errorString()}}}};
     }
 
+    if (abortBeforeSend && abortBeforeSend->load()) {
+        return {{"ok", false}, {"event", "error"},
+                {"data", QJsonObject{{"message", QStringLiteral("Queue session ended.")}}}};
+    }
     requestSocket.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
     if (!requestSocket.waitForBytesWritten(1000))
     {

@@ -6,14 +6,79 @@
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QList>
 #include <QMap>
 #include <QMessageBox>
+#include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QUuid>
+#include <functional>
 
 namespace DeviceControl
 {
+inline void cancelVerify(QTimer *timer, BackendClient *client, QLineEdit *input)
+{
+    timer->stop();
+    if (client) QObject::disconnect(client, nullptr, timer, nullptr);
+    QObject::disconnect(input, nullptr, timer, nullptr);
+    timer->deleteLater();
+}
+
+inline void verify(BackendClient *client, QLineEdit *input, const QString &kind,
+                   const QString &text, const std::function<void(const QJsonObject &)> &done)
+{
+    const QString timerName = QStringLiteral("verify-devices-") + kind;
+    for (QTimer *pending : input->findChildren<QTimer *>(timerName, Qt::FindDirectChildrenOnly))
+        cancelVerify(pending, client, input);
+    if (!client || !client->isConnected()) {
+        done({});
+        return;
+    }
+    const QString id = QStringLiteral("verify-devices-%1").arg(
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    auto *timer = new QTimer(input);
+    timer->setObjectName(timerName);
+    timer->setSingleShot(true);
+    const QPointer<BackendClient> backend(client);
+    const auto finish = [backend, input, timer, text, done](const QJsonObject &data) {
+        const bool current = input->text() == text;
+        cancelVerify(timer, backend.data(), input);
+        if (current) done(data);
+    };
+    QObject::connect(input, &QLineEdit::textChanged, timer,
+        [backend, input, timer] {
+            cancelVerify(timer, backend.data(), input);
+        });
+    QObject::connect(timer, &QTimer::timeout, timer, [finish] {
+        finish({});
+    });
+    QObject::connect(client, &BackendClient::eventReceived, timer,
+        [id, finish](const QJsonObject &response) {
+            if (response.value("id").toString() != id) return;
+            finish(response.value("ok").toBool()
+                 && response.value("event").toString() == QStringLiteral("verify_devices")
+                 && response.value("data").isObject()
+                ? response.value("data").toObject() : QJsonObject());
+        });
+    QObject::connect(client, &BackendClient::backendStopped, timer, [finish] { finish({}); });
+    const auto send = [backend, timer, id, kind, text, finish] {
+        if (!backend || !backend->isConnected()) { finish({}); return; }
+        const int deadline = backend->requestDeadline(QStringLiteral("verify_devices"));
+        if (deadline <= 0) { finish({}); return; }
+        timer->start(deadline);
+        backend->sendRequest({{"type", "verify_devices"}, {"id", id}, {"kind", kind}, {"text", text}});
+    };
+    if (client->requestDeadline(QStringLiteral("verify_devices")) > 0) {
+        send();
+    } else {
+        QObject::connect(client, &BackendClient::ready, timer, [timer, send] {
+            if (!timer->isActive()) send();
+        });
+    }
+}
+
 // One device rule request; data is empty when the rule refuses the change.
 inline QJsonObject run(const BackendClient *client, QJsonObject payload)
 {

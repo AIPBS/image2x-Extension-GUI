@@ -54,21 +54,55 @@
 #include <QHash>
 #include <functional>
 
-int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+QJsonObject MainWindow::RealcuganStillRawChoices(int rowNum, bool reprocess)
+{
+    const QString source = Table_model_image->item(rowNum, 2)->text();
+    const bool multiGpu = ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked();
+    const QString gpuIds = ui->lineEdit_RealCUGAN_ImageGPUIds->text();
+    const QString tile = QString::number(ui->spinBox_TileSize_RealCUGAN->value());
+    return {
+        {"kind", "realcugan-still"}, {"phase", 0}, {"row", rowNum}, {"source", source},
+        {"id", QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
+        {"choices", QJsonObject{
+            {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
+            {"always_preprocess_alpha", ui->checkBox_AlwaysPreProcessAlphaPNG->isChecked()},
+            {"reprocess", reprocess}, {"scale", ui->doubleSpinBox_ScaleRatio_image->value()},
+            {"denoise", ui->comboBox_Denoise_RealCUGAN->currentIndex()},
+            {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
+            {"always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
+            {"tta", ui->checkBox_TTA_RealCUGAN->isChecked()},
+            {"multi_gpu", multiGpu},
+            {"gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
+            {"gpu_ids", gpuIds}, {"tile", tile},
+            {"configured_retry_count", ui->spinBox_retry->value()},
+            {"force_retry_count", ForceRetryCount},
+            {"timeout_ms", 120000},
+            {"aspect", int(CustRes_AspectRatioMode)},
+            {"format", ui->comboBox_ImageSaveFormat->currentText()},
+            {"quality", ui->spinBox_ImageQualityLevel->value()},
+            {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()}
+        }},
+        {"devices", QJsonObject{{"realcugan", multiGpu
+            ? QJsonArray{QJsonObject{{"id", gpuIds}, {"tile", tile}, {"enabled", true}}}
+            : QJsonArray{}}}}, {"finish", StillImageOutcomeOptions()},
+        {"resolution", QJsonObject{{"fullpath", source}}}
+    };
+}
+
+QJsonObject MainWindow::RealcuganStillChoices(int rowNum, bool ReProcess_MissingAlphaChannel, QString *error)
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->comboBox_Denoise_RealCUGAN->currentIndex();
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     const auto resolution = CustRes_lookup(SourceFile_fullPath_Original);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
-        return 0;
+        *error = tr("Unable to inspect custom resolution: ") + resolution.error;
+        return {};
     }
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
@@ -78,7 +112,7 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
     const QString gpuTile = QString::number(ui->spinBox_TileSize_RealCUGAN->value());
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject request{
+    return {
         {"type", "real_image"}, {"id", requestId}, {"engine", "realcugan-ncnn-vulkan"},
         {"original", SourceFile_fullPath_Original}, {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -99,6 +133,16 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
+}
+
+int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+{
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    const QString SourceFile_fullPath_Original = Table_model_image->item(rowNum, 2)->text();
+    QString error;
+    const QJsonObject request = RealcuganStillChoices(rowNum, ReProcess_MissingAlphaChannel, &error);
+    if (request.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString requestId = request.value("id").toString();
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
@@ -128,28 +172,21 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
 
 */
 
-int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
+QJsonObject MainWindow::GifChoices(int rowNum, int engineIndex, QString *deviceSource, QString *error)
 {
-    CurrentFileProgressScope progressScope(this);
-    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     const QString source = Table_model_gif->item(rowNum, 2)->text();
     if (!backendClient)
     {
-        emit Send_TextBrowser_NewMessage(tr("Unable to read GIF or access the Rust backend: ") + source);
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
+        *error = tr("Unable to read GIF or access the Rust backend: ") + source;
+        return {};
     }
     const double requestedScale = ui->doubleSpinBox_ScaleRatio_gif->value();
     const auto customResolution = CustRes_lookup(source);
     if (customResolution.status == ResolutionLookup::Status::Error) {
-        emit Send_TextBrowser_NewMessage(tr("Unable to inspect custom resolution: ") + customResolution.error);
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
+        *error = tr("Unable to inspect custom resolution: ") + customResolution.error;
+        return {};
     }
     const bool custom = customResolution.status == ResolutionLookup::Status::Found;
-    const int engineIndex = ui->comboBox_Engine_GIF->currentIndex();
     QJsonObject settings = GifEngineSettings::read(ui, engineIndex,
         EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex));
     const int variant = ui->comboBox_ModelVariant_RealCUGAN->currentIndex();
@@ -161,10 +198,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         {"aspect_mode", static_cast<int>(CustRes_AspectRatioMode)}});
     if (gifPlan.isEmpty())
     {
-        emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
+        *error = tr("Invalid GIF engine settings.");
+        return {};
     }
     const QString engine = gifPlan.value("engine").toString();
     QStringList options;
@@ -183,10 +218,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
             {"tta", ui->checkBox_OutPath_isEnabled->isChecked()},
             {"variant", variant}, {"devices", devices}}, &diagnostic);
         if (plan.isEmpty()) {
-            emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
-            emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            return 0;
+            *error = tr("Invalid GIF engine settings.");
+            return {};
         }
         const QJsonArray composed = plan.value("options").toArray();
         for (const QJsonValue &option : composed) options.append(option.toString());
@@ -199,13 +232,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         }
         const QJsonObject control = DeviceControl::converter(backendClient, devices);
         if (control.isEmpty() || control.value("notice").toString() != QStringLiteral("none")) {
-            emit Send_TextBrowser_NewMessage(
-                control.value("notice").toString() == QStringLiteral("no_device")
+            *error = control.value("notice").toString() == QStringLiteral("no_device")
                 ? tr("No Converter processor is enabled.")
-                : tr("Invalid Converter processor settings."));
-            emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-            emit Send_progressbar_Add();
-            return 0;
+                : tr("Invalid Converter processor settings.");
+            return {};
         }
         QJsonArray rows;
         for (const QJsonValue &value : control.value("devices").toArray()) {
@@ -281,6 +311,26 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     };
     if (gifPlan.value("include_engine_settings").toBool())
         request.insert(QStringLiteral("engine_settings"), settings);
+    *deviceSource = sourceName;
+    return request;
+}
+
+int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
+{
+    CurrentFileProgressScope progressScope(this);
+    emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    const QString source = Table_model_gif->item(rowNum, 2)->text();
+    QString deviceSource;
+    QString error;
+    const QJsonObject request = GifChoices(rowNum, ui->comboBox_Engine_GIF->currentIndex(), &deviceSource, &error);
+    if (request.isEmpty()) {
+        emit Send_TextBrowser_NewMessage(error);
+        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
+        emit Send_progressbar_Add();
+        return 0;
+    }
+    const QString id = request.value("id").toString();
+    const int timeoutMs = 3600000;
     bool cancelled = false, cancellationAccepted = false;
     const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
     int displayedPass = -1;

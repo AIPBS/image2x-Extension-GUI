@@ -90,12 +90,14 @@ public:
     void queueCurrentProgress(QJsonObject request, quint64 generation);
     void allowCurrentProgressRecovery() { currentProgressRecoveryAllowed = true; }
     bool isConnected() const;
+    bool restartAsync();
     QString socketName() const { return socketPath; }
     bool hasRuntimeRecords() const;
     QString runtimeDirectory(const QString &engine) const;
     bool hasModelRecords() const;
     QJsonObject runRequestBlocking(const QJsonObject &request, int timeoutMs,
-                                  const std::atomic_bool *stopRequested = nullptr) const;
+                                  const std::atomic_bool *stopRequested = nullptr,
+                                  const std::atomic_bool *abortBeforeSend = nullptr) const;
     // How long the backend allows one request type to take, declared in its handshake.
     int requestDeadline(const QString &type) const;
     // The overhead the backend adds around every job it runs.

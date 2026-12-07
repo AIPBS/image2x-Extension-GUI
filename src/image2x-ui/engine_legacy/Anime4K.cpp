@@ -23,17 +23,74 @@
 #include "device_control_request.h"
 #include "caffe_settings.h"
 #include "gpu_selection_request.h"
+#include "picture_snapshot.h"
+
+namespace CaffeSettings {
+QJsonObject capture(const Ui::MainWindow *ui, const QString *animeDeviceText);
+}
+
+QJsonObject pictureSnapshot(MainWindow *window, const Ui::MainWindow *ui,
+                            const QString &kind, int phase, int row, bool reprocess)
+{
+    if (!window || !ui || phase != 0 || row < 0 || row >= window->Table_model_image->rowCount())
+        return {};
+    const QStandardItem *item = window->Table_model_image->item(row, 2);
+    if (!item) return {};
+    const QJsonObject widgets = pictureWidgetSnapshot(window);
+    if (widgets.isEmpty()) return {};
+    QJsonObject devices;
+    {
+        QMutexLocker lock(&window->MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        devices.insert("waifu2x", GpuSelection::devices(window->GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan));
+    }
+    {
+        QMutexLocker lock(&window->MultiGPU_QMutex_Waifu2xConverter);
+        devices.insert("converter", GpuSelection::devices(window->GPUIDs_List_MultiGPU_Waifu2xConverter));
+    }
+    {
+        QMutexLocker lock(&window->MultiGPU_QMutex_SrmdNcnnVulkan);
+        devices.insert("srmd", GpuSelection::devices(window->GPUIDs_List_MultiGPU_SrmdNcnnVulkan));
+    }
+    {
+        QMutexLocker lock(&window->MultiGPU_QMutex_RealsrNcnnVulkan);
+        devices.insert("realsr", GpuSelection::devices(window->GPUIDs_List_MultiGPU_RealsrNcnnVulkan));
+    }
+    {
+        QMutexLocker lock(&window->MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+        devices.insert("realesrgan", GpuSelection::devices(window->GPUIDs_List_MultiGPU_RealESRGAN));
+    }
+    const QString source = item->text();
+    return {
+        {"kind", kind}, {"phase", phase}, {"row", row}, {"source", source},
+        {"choices", QJsonObject{
+            {"widgets", widgets}, {"device_choices", CaffeSettings::capture(ui, nullptr)},
+            {"reprocess", reprocess}, {"forced_retry", window->ForceRetryCount},
+            {"aspect_mode", int(window->CustRes_AspectRatioMode)}}},
+        {"devices", devices},
+        {"finish", QJsonObject{
+            {"delete_original", ui->checkBox_DelOriginal->isChecked()},
+            {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
+            {"trash_original", window->QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked()},
+            {"trash_replaced", window->QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked()},
+            {"output_path_enabled", ui->checkBox_OutPath_isEnabled->isChecked()},
+            {"output_directory", window->OutPutFolder_main},
+            {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
+            {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
+            {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}}},
+        // Queue preparation owns the resolution token and supplies it later.
+        {"resolution", QJsonObject{{"source", source}}}
+    };
+}
 /*
 处理图片
 */
-int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+QJsonObject MainWindow::Anime4kStillChoices(int rowNum,bool ReProcess_MissingAlphaChannel, QString *error)
 {
     const QString original = Table_model_image->item(rowNum, 2)->text();
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     const auto resolution = CustRes_lookup(original);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
-        return 0;
+        *error = tr("Unable to inspect custom resolution: ") + resolution.error;
+        return {};
     }
     const double requestedScale = ui->doubleSpinBox_ScaleRatio_image->value();
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
@@ -54,8 +111,8 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
     const QJsonObject deviceChoices = CaffeSettings::choices(ui);
     if (!deviceChoices.value("anime_allocate_gpu").isBool()
         || !deviceChoices.value("anime_still").isArray()) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect Anime4K device settings."));
-        return 0;
+        *error = tr("Unable to inspect Anime4K device settings.");
+        return {};
     }
     const bool allocateGpu = deviceChoices.value("anime_allocate_gpu").toBool();
     const QJsonObject settings{
@@ -70,7 +127,7 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"push_gradient_strength", ui->doubleSpinBox_PushGradientStrength_Anime4K->value()}};
     const QString requestId = QStringLiteral("anime4k-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonArray animeDevices = deviceChoices.value("anime_still").toArray();
-    const QJsonObject response = backendClient->runAnime4kStillBlocking({
+    return {
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original},
         {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -83,7 +140,18 @@ int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel},
         {"pre_filter_enabled", ui->checkBox_EnablePreProcessing_Anime4k->isChecked()}, {"pre_filter_flags", pre},
-        {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}}, 2147483647, {});
+        {"post_filter_enabled", ui->checkBox_EnablePostProcessing_Anime4k->isChecked()}, {"post_filter_flags", post}};
+}
+
+int MainWindow::Anime4k_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+{
+    const QString original = Table_model_image->item(rowNum, 2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    QString error;
+    const QJsonObject request = Anime4kStillChoices(rowNum, ReProcess_MissingAlphaChannel, &error);
+    if (request.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString requestId = request.value("id").toString();
+    const QJsonObject response = backendClient->runAnime4kStillBlocking(request, 2147483647, {});
     const QJsonObject result = response.value("data").toObject();
     const bool completed = response.value("id").toString() == requestId
         && response.value("ok").toBool()

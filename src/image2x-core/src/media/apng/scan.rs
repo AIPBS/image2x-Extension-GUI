@@ -55,10 +55,22 @@ pub struct Scan {
 
 /// Classify the scheduled rows in order.
 pub fn scan(request: &Request) -> Scan {
+    scan_inner(request, || false).0
+}
+
+pub(crate) fn scan_cancellable(request: &Request, cancelled: impl FnMut() -> bool) -> Result<Scan, String> {
+    let (result, stopped) = scan_inner(request, cancelled);
+    if stopped { Err("queue startup cancelled".into()) } else { Ok(result) }
+}
+
+fn scan_inner(request: &Request, mut cancelled: impl FnMut() -> bool) -> (Scan, bool) {
     let mut rows = Vec::new();
     let mut any_animated = false;
     let mut any_still = false;
     for row in &request.rows {
+        if cancelled() {
+            return (Scan { rows, any_animated, any_still }, true);
+        }
         if request.enabled && !row.run {
             continue;
         }
@@ -100,11 +112,11 @@ pub fn scan(request: &Request) -> Scan {
             }
         }
     }
-    Scan {
+    (Scan {
         rows,
         any_animated,
         any_still,
-    }
+    }, false)
 }
 
 #[cfg(test)]

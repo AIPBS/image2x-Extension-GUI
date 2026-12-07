@@ -34,25 +34,24 @@ int MainWindow::SRMD_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaCha
     return SRMD_Linux_Image(rowNum, ReProcess_MissingAlphaChannel, QStringLiteral("srmd-ncnn-vulkan"));
 }
 
-int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine)
+QJsonObject MainWindow::SrmdStillChoices(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine, QString *error)
 {
     //============================= 读取设置 ================================
     int DenoiseLevel = ui->spinBox_DenoiseLevel_image->value();
     //========================= 拆解map得到参数 =============================
     //将状态设定到处理中
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     //得到原文件路径
     QString SourceFile_fullPath = Table_model_image->item(rowNum,2)->text();
     const ResolutionLookup resolution = CustRes_lookup(SourceFile_fullPath);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to read custom resolution: ") + resolution.error);
-        return 0;
+        *error = tr("Unable to read custom resolution: ") + resolution.error;
+        return {};
     }
     //========= 转换到 PNG =========
     QString SourceFile_fullPath_Original = SourceFile_fullPath;
     if (!backendClient) {
-        Image_ProcessingFailed(rowNum, tr("Unable to read the engine widget policy: ") + engine);
-        return 0;
+        *error = tr("Unable to read the engine widget policy: ") + engine;
+        return {};
     }
     const QString slotId = QStringLiteral("still-slot-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -68,14 +67,14 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     if (slotResponse.value("id").toString() != slotId || !slotResponse.value("ok").toBool()
         || slotResponse.value("event").toString() != QStringLiteral("still_slot_choices")
         || slot.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("The engine widget policy has no entry for: ") + engine);
-        return 0;
+        *error = tr("The engine widget policy has no entry for: ") + engine;
+        return {};
     }
     const bool caffe = slot.value(QStringLiteral("caffe_settings")).toBool();
     const QJsonObject caffeSettings = caffe ? CaffeSettings::read(ui) : QJsonObject();
     if (caffe && caffeSettings.isEmpty()) {
-        Image_ProcessingFailed(rowNum, tr("Invalid Caffe GPU settings."));
-        return 0;
+        *error = tr("Invalid Caffe GPU settings.");
+        return {};
     }
     QJsonObject caffeChoice;
     if (caffe) {
@@ -85,8 +84,8 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
             {"model_3d_index", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex()},
             {"process_index", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()}});
         if (caffeChoice.isEmpty()) {
-            Image_ProcessingFailed(rowNum, tr("Invalid Caffe model or processor."));
-            return 0;
+            *error = tr("Invalid Caffe model or processor.");
+            return {};
         }
     }
     const QJsonValue customSize = resolution.status == ResolutionLookup::Status::Found
@@ -100,7 +99,7 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
     }
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("srmd-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject request{
+    return {
         {"type", "srmd_image"}, {"id", requestId},
         {"outcome", StillImageOutcomeOptions()},
         {"engine", engine},
@@ -125,6 +124,16 @@ int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,c
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
+}
+
+int MainWindow::SRMD_Linux_Image(int rowNum,bool ReProcess_MissingAlphaChannel,const QString &engine)
+{
+    const QString SourceFile_fullPath_Original = Table_model_image->item(rowNum,2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    QString error;
+    const QJsonObject request = SrmdStillChoices(rowNum, ReProcess_MissingAlphaChannel, engine, &error);
+    if (request.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString requestId = request.value("id").toString();
     const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()

@@ -44,14 +44,13 @@
 #include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 
-int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+QJsonObject MainWindow::RealEsrganStillChoices(int rowNum,bool ReProcess_MissingAlphaChannel, QString *error)
 {
     const QString original = Table_model_image->item(rowNum, 2)->text();
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     const auto resolution = CustRes_lookup(original);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
-        return 0;
+        *error = tr("Unable to inspect custom resolution: ") + resolution.error;
+        return {};
     }
     const bool hasCustom = resolution.status == ResolutionLookup::Status::Found;
     const QJsonValue custom = hasCustom
@@ -65,7 +64,7 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
     }
     const QString id = QStringLiteral("realesrgan-image-%1")
         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject job{
+    return {
         {"type", "realesrgan_full_job"}, {"id", id}, {"original", original},
         {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -84,6 +83,16 @@ int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAl
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"reprocessing", ReProcess_MissingAlphaChannel}
     };
+}
+
+int MainWindow::RealESRGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+{
+    const QString original = Table_model_image->item(rowNum, 2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    QString error;
+    const QJsonObject job = RealEsrganStillChoices(rowNum, ReProcess_MissingAlphaChannel, &error);
+    if (job.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString id = job.value("id").toString();
     const QJsonObject response = backendClient->runWaifuImageBlocking(job, 2147483647, {});
     const QJsonObject result = response.value("data").toObject();
     const QString output = result.value("output_path").toString();

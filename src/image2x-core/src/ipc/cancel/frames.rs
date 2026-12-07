@@ -57,6 +57,11 @@ impl Cancellation {
             interrupts: Vec::new(),
         };
         active.insert(id.to_owned(), Arc::clone(&token.flag));
+        drop(active);
+        // A queued stop may precede registration; no child starts before this check.
+        if crate::state::queue_driver::job_stopped(id)? {
+            token.flag.store(true, Ordering::Release);
+        }
         Ok(token)
     }
 
@@ -121,15 +126,24 @@ impl Cancellation {
             .id
             .lock()
             .map_err(|_| "cancellation token is poisoned")?;
-        if let Some(key) = id.as_ref() {
+        let registered = if let Some(key) = id.as_ref() {
             let registry = ACTIVE.get().ok_or("cancellation registry is unavailable")?;
             let mut active = registry
                 .lock()
                 .map_err(|_| "frame cancellation registry is poisoned")?;
             active.remove(key);
-            *id = None;
+            id.take()
+        } else {
+            None
+        };
+        let cancelled = self.is_cancelled();
+        drop(id);
+        if cancelled {
+            if let Some(key) = registered {
+                crate::state::queue_driver::job_cancelled(&key)?;
+            }
         }
-        Ok(self.is_cancelled())
+        Ok(cancelled)
     }
 
     pub(crate) fn complete(&mut self) -> bool {

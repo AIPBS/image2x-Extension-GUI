@@ -32,7 +32,9 @@
 #include <QDir>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <atomic>
+#include <memory>
 #include <optional>
 #include <QtConcurrent>
 #include <QProcess>
@@ -195,7 +197,9 @@ public:
     //================================= Waifu2x ====================================
     void ShowFileProcessSummary();//展示文件处理总结报告
     QString OutPutFolder_main="";//总输出文件夹
-    int Waifu2xMainThread();//waifu2x总线程,负责读取文件列表,调度waifu2x放大线程
+    int Waifu2xMainThread(quint64 epoch, std::shared_ptr<std::atomic_bool> abort);
+    void FinishQueueStartup(const QJsonObject &snapshot, const QJsonObject &result,
+                            quint64 epoch, std::shared_ptr<std::atomic_bool> abort);
     bool ValidateRuntimeDependencies(bool validateVideo, const QJsonObject &gifSettings);
     QString SrmdCudaRuntimeGuidance() const;
     QString EngineRuntimeGuidance(const QString &engine) const;
@@ -232,8 +236,17 @@ public:
     // IFRNet-NCNN-Vulkan
     //====================================
 
-    void Wait_waifu2x_stop();//等待waifu2x主线程完全停止所有子线程的看门狗线程
+    void Wait_waifu2x_stop(quint64 epoch, QFuture<int> worker,
+                           std::shared_ptr<std::atomic_bool> abort);
     std::atomic_bool waifu2x_STOP{false};//负责通知waifu2x主线程及其子线程的停止信号
+    std::atomic_bool queueBackendLost{false};
+    std::atomic_bool queueActive{false};
+    bool queueStarting = false;
+    std::atomic<quint64> queueEpoch{0};
+    std::shared_ptr<std::atomic_bool> queueRunAbort;
+    QFuture<QJsonObject> queueStartupFuture;
+    QMutex queueRowsMutex;
+    QSet<quint64> queueStartedRows;
 
     int Waifu2x_DetectGPU();//检测可用gpu(for vulkan)
     QStringList Available_GPUID;//可用GPU ID列表
@@ -259,6 +272,25 @@ public:
     QString Image_AspectMode() const;
     QJsonObject StillImageOutcomeOptions() const;
     void DisplayStillImageOutcome(int rowNum, const QJsonObject &data);
+    QJsonObject Waifu2xStillChoices(int rowNum, bool reprocess, QString *error);
+    QJsonObject RealEsrganStillChoices(int rowNum, bool reprocess, QString *error);
+    QJsonObject RealsrStillChoices(int rowNum, bool reprocess, QString *error);
+    QJsonObject RealcuganStillChoices(int rowNum, bool reprocess, QString *error);
+    QJsonObject RealcuganStillRawChoices(int rowNum, bool reprocess);
+    QJsonObject SrmdStillChoices(int rowNum, bool reprocess, const QString &engine, QString *error);
+    QJsonObject Anime4kStillChoices(int rowNum, bool reprocess, QString *error);
+    QJsonObject ConverterStillChoices(int rowNum, bool reprocess, QString *error);
+    QJsonObject VideoUpscaleChoices(int row, int engine);
+    QJsonObject VideoRealChoices(int row, int engine);
+    QJsonObject VideoInterpolationChoices(int row);
+    QJsonObject GifChoices(int row, int engineIndex, QString *deviceSource, QString *error);
+    QJsonObject ApngChoices(int row, bool fromImage, int engineIndex, QString *error);
+    QJsonObject AnimationRawChoices(int row, bool isApng, bool fromImage, int engineIndex);
+    QJsonObject QueueJobChoices(const QString &worker, int phase, int row, int engine,
+                                int animationIndex, QString *error);
+    QJsonObject QueueAnimationSnapshot();
+    void DisplayQueueJobResult(const QJsonObject &event);
+    void FinishQueueForceRetry(const QJsonObject &result, const QString &requestId);
     //================================================================
     int Waifu2x_Compatibility_Test();//引擎兼容性检测
     void InitializeCompatibilityCpuCheckboxes();

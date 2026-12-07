@@ -12,5 +12,6 @@ pub(crate) mod finish;
 pub(crate) mod progress;
 pub(crate) mod queue;
 pub mod queue_driver;
+pub(crate) mod queue_startup;
 pub mod resolution;
 pub(crate) mod settings;

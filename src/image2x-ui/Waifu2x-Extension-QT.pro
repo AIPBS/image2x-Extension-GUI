@@ -62,6 +62,7 @@ SOURCES += \
     presentation/CustomResolution.cpp \
     presentation/resolution_state.cpp \
     presentation/Current_File_Progress.cpp \
+    presentation/queue_choices.cpp \
     presentation/Finish_Action.cpp \
     presentation/files.cpp \
     presentation/file_listing.cpp \
@@ -100,6 +101,8 @@ HEADERS += \
     app/mainwindow.h \
     app/caffe_settings.h \
     ipc/backend_client.h \
+    ipc/queue_startup.h \
+    app/picture_snapshot.h \
     ipc/cancellable_request.h \
     ipc/engine_identity.h \
     ipc/gpu_detection_request.h \

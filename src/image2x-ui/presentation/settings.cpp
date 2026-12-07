@@ -19,6 +19,7 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "picture_snapshot.h"
 
 #include <QComboBox>
 #include <QDataStream>
@@ -571,6 +572,44 @@ bool captureSettings(MainWindow *window, SettingsDocument *document)
 }
 
 } // namespace
+
+QJsonObject pictureWidgetSnapshot(MainWindow *window)
+{
+    if (boundSettings().isEmpty()) return {};
+    QJsonObject values;
+    for (const SettingBinding &binding : boundSettings()) {
+        if (binding.widget.isEmpty() || binding.kind == SettingKind::Variant
+            || binding.kind == SettingKind::List || binding.kind == SettingKind::Text)
+            continue;
+        QWidget *widget = window->findChild<QWidget *>(binding.widget);
+        if (auto *combo = qobject_cast<QComboBox *>(widget)) {
+            values.insert(binding.widget, QJsonObject{{"index", combo->currentIndex()},
+                                                       {"text", combo->currentText()}});
+            continue;
+        }
+        QVariant value;
+        if (readSettingWidget(window, binding, &value))
+            values.insert(binding.widget, QJsonValue::fromVariant(value));
+    }
+    // These live engine controls are not part of the saved-settings document.
+    const QStringList extra{
+        "comboBox_ImageStyle_Waifu2xCaffe", "comboBox_ImageStyle_RealESRGAN",
+        "comboBox_Model_2D_RealESRGAN", "comboBox_Model_3D_RealESRGAN",
+        "comboBox_GPUID_RealESRGAN", "spinBox_TileSize_RealESRGAN",
+        "checkBox_TTA_RealESRGAN"
+    };
+    for (const QString &name : extra) {
+        QWidget *widget = window->findChild<QWidget *>(name);
+        if (auto *combo = qobject_cast<QComboBox *>(widget))
+            values.insert(name, QJsonObject{{"index", combo->currentIndex()},
+                                             {"text", combo->currentText()}});
+        else if (auto *spin = qobject_cast<QSpinBox *>(widget))
+            values.insert(name, spin->value());
+        else if (auto *check = qobject_cast<QCheckBox *>(widget))
+            values.insert(name, check->isChecked());
+    }
+    return values;
+}
 
 QString MainWindow::Settings_FilePath() const
 {

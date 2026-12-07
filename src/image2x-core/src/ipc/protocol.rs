@@ -109,6 +109,7 @@ pub const CAPABILITIES: &[&str] = &[
     "storage",
     "queue_slots",
     "queue_driver",
+    "queue_startup",
     "queue_frame_retries",
     "download_file",
     "check_update",
@@ -176,6 +177,7 @@ pub fn transport_budget() -> Value {
             "caffe_selection": 5000,
             "apng_geometry": 5000,
             "apng_scan": 30000,
+            "queue_startup": 120000,
             // Planning that walks the runtime and model trees.
             "runtime_snapshot": 30000,
             // A probe waits for the engine to decode one fixture.
@@ -725,8 +727,16 @@ pub enum Request {
     },
     QueueDriver {
         id: String,
+        #[serde(default)]
+        queue_id: Option<String>,
         #[serde(flatten)]
         operation: crate::state::queue_driver::DriverRequest,
+    },
+    QueueStartup {
+        id: String,
+        #[serde(default)]
+        queue_id: Option<String>,
+        snapshot: Value,
     },
     QueueProgress {
         id: String,

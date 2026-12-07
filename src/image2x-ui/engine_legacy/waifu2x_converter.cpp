@@ -27,14 +27,13 @@
 #include "gpu_selection_request.h"
 #include "ui_mainwindow.h"
 
-int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+QJsonObject MainWindow::ConverterStillChoices(int rowNum,bool ReProcess_MissingAlphaChannel, QString *error)
 {
     const QString original = Table_model_image->item(rowNum, 2)->text();
-    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
     const auto resolution = CustRes_lookup(original);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        Image_ProcessingFailed(rowNum, tr("Unable to inspect custom resolution: ") + resolution.error);
-        return 0;
+        *error = tr("Unable to inspect custom resolution: ") + resolution.error;
+        return {};
     }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
     const int width = custom ? resolution.record["width"].toInt() : 0;
@@ -57,9 +56,8 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
                 {QStringLiteral("invalid_tile"), tr("Invalid Converter block size.")},
                 {QStringLiteral("invalid_device"), tr("Invalid Converter processor.")},
             };
-            Image_ProcessingFailed(rowNum,
-                texts.value(notice, tr("No Converter processor is enabled.")));
-            return 0;
+            *error = texts.value(notice, tr("No Converter processor is enabled."));
+            return {};
         }
         devices = control.value("devices").toArray();
     }
@@ -68,8 +66,8 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         bool valid = false;
         const uint id = processor.toUInt(&valid);
         if (!valid) {
-            Image_ProcessingFailed(rowNum, tr("Invalid Converter processor."));
-            return 0;
+            *error = tr("Invalid Converter processor.");
+            return {};
         }
         processorValue = double(id);
     }
@@ -80,7 +78,7 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         {"tta", ui->checkBox_TTA_converter->isChecked()}};
     const double scale = ui->doubleSpinBox_ScaleRatio_image->value();
     const QString requestId = QStringLiteral("converter-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject response = backendClient->runAnime4kStillBlocking({
+    return {
         {"type", "anime4k_still"}, {"id", requestId}, {"original", original},
         {"outcome", StillImageOutcomeOptions()},
         {"preprocess", ui->checkBox_PreProcessImage->isChecked()},
@@ -91,8 +89,18 @@ int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaCh
         {"configured_retry_count", ui->spinBox_retry->value()}, {"force_retry_count", ForceRetryCount},
         {"aspect", int(CustRes_AspectRatioMode)}, {"format", ui->comboBox_ImageSaveFormat->currentText()},
         {"quality", ui->spinBox_ImageQualityLevel->value()}, {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
-        {"check_alpha", !ReProcess_MissingAlphaChannel}},
-        2147483647, {});
+        {"check_alpha", !ReProcess_MissingAlphaChannel}};
+}
+
+int MainWindow::Waifu2x_Converter_Image(int rowNum,bool ReProcess_MissingAlphaChannel)
+{
+    const QString original = Table_model_image->item(rowNum, 2)->text();
+    emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, "Processing");
+    QString error;
+    const QJsonObject request = ConverterStillChoices(rowNum, ReProcess_MissingAlphaChannel, &error);
+    if (request.isEmpty()) { Image_ProcessingFailed(rowNum, error); return 0; }
+    const QString requestId = request.value("id").toString();
+    const QJsonObject response = backendClient->runAnime4kStillBlocking(request, 2147483647, {});
     const QJsonObject result = response.value("data").toObject();
     const bool completed = response.value("id").toString() == requestId
         && response.value("ok").toBool()

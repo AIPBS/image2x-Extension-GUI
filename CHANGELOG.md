@@ -10,6 +10,7 @@
 
 ### Changed
 - Keep device verification responsive and discard outdated results.
+- Move queued job execution and startup preflight into the Rust core.
 - Move Caffe and frame-interpolation device verification into the Rust core.
 - Move processing choices and live picture and animation device allocation into
   the Rust core, retaining compatibility with earlier allocation requests.

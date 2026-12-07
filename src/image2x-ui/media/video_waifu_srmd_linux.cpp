@@ -14,6 +14,62 @@
 #include <cmath>
 #include <limits>
 
+// Called on the UI thread after the queue reserves this row.
+QJsonObject MainWindow::VideoUpscaleChoices(int rowNum, int engineIndex)
+{
+    const QString source = Table_model_video->item(rowNum, 2)->text();
+    QJsonArray waifu, converter, srmd;
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        waifu = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+        converter = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+        srmd = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+    }
+    return {
+        {"kind", "video_upscale"}, {"row", rowNum}, {"source", source}, {"timeout_ms", 3600000},
+        {"completion", VideoPlan::completionValues(ui, OutPutFolder_main, ForceRetryCount,
+            QAction_checkBox_MoveToRecycleBin_checkBox_DelOriginal->isChecked(),
+            QAction_checkBox_MoveToRecycleBin_checkBox_ReplaceOriginalFile->isChecked())},
+        {"interpolation", VideoPlan::interpolationInput(ui, rowNum)},
+        {"devices", QJsonObject{{"devices_waifu", waifu}, {"devices_converter", converter},
+            {"devices_srmd", srmd}, {"device_choices", CaffeSettings::capture(ui)}}},
+        {"choices", QJsonObject{
+            {"engine_index", engineIndex}, {"scale", ui->doubleSpinBox_ScaleRatio_video->value()},
+            {"denoise", ui->spinBox_DenoiseLevel_video->value()},
+            {"threads", ui->spinBox_ThreadNum_video_internal->value()},
+            {"aspect_mode", int(CustRes_AspectRatioMode)},
+            {"style_2d", ui->comboBox_ImageStyle_Waifu2xCaffe->currentIndex()},
+            {"model_2d", ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()},
+            {"model_3d", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex()},
+            {"process_mode", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()},
+            {"anime_widgets", GifEngineSettings::captureWidgets(ui, 3)},
+            {"waifu_variant", ui->comboBox_model_vulkan->currentIndex()},
+            {"waifu_style", ui->comboBox_ImageStyle->currentIndex()},
+            {"waifu_version", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()},
+            {"multi_waifu", ui->checkBox_MultiGPU_Waifu2xNCNNVulkan->isChecked()},
+            {"multi_converter", ui->checkBox_MultiGPU_Waifu2xConverter->isChecked()},
+            {"multi_srmd", ui->checkBox_MultiGPU_SrmdNCNNVulkan->isChecked()},
+            {"gpu_waifu", ui->comboBox_GPUID->currentText()},
+            {"gpu_converter", ui->comboBox_TargetProcessor_converter->currentText()},
+            {"gpu_srmd", ui->comboBox_GPUID_srmd->currentText()},
+            {"tile_waifu", ui->spinBox_TileSize->value()},
+            {"tile_converter", ui->spinBox_BlockSize_converter->value()},
+            {"tile_srmd", ui->spinBox_TileSize_srmd->value()},
+            {"tta_caffe", ui->checkBox_TTA_Waifu2xCaffe->isChecked()},
+            {"tta_waifu", ui->checkBox_TTA_vulkan->isChecked()},
+            {"tta_converter", ui->checkBox_TTA_converter->isChecked()},
+            {"tta_srmd", ui->checkBox_TTA_srmd->isChecked()},
+            {"converter_disable_gpu", ui->checkBox_DisableGPU_converter->isChecked()},
+            {"converter_force_opencl", ui->checkBox_ForceOpenCL_converter->isChecked()}}}
+    };
+}
+
 int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
 {
     CurrentFileProgressScope progressScope(this);
@@ -42,6 +98,11 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
         devicesSrmd = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
     }
+    const QString animeDeviceText = ui->lineEdit_GPUs_Anime4k->text();
+    const QJsonObject deviceChoices = CaffeSettings::choices(ui, &animeDeviceText);
+    const QJsonObject caffe = deviceChoices.value("caffe").toObject().value("settings").toObject();
+    const QJsonObject anime = GifEngineSettings::read(ui, 3,
+        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), 3), &deviceChoices);
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
     const VideoPlan::Outcome plan = VideoPlan::upscale(backendClient, {
         {"engine_index", engineIndex},
@@ -56,10 +117,7 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         {"model_2d", ui->comboBox_Model_2D_Waifu2xCaffe->currentIndex()},
         {"model_3d", ui->comboBox_Model_3D_Waifu2xCaffe->currentIndex()},
         {"process_mode", ui->comboBox_ProcessMode_Waifu2xCaffe->currentIndex()},
-        {"caffe", CaffeSettings::read(ui)},
-        {"anime", GifEngineSettings::read(ui, 3,
-            EngineIdentity::resolve(backendClient, QStringLiteral("gif"), 3))},
-        {"anime_devices", ui->lineEdit_GPUs_Anime4k->text()},
+        {"caffe", caffe}, {"anime", anime}, {"anime_devices", animeDeviceText},
         {"waifu_variant", ui->comboBox_model_vulkan->currentIndex()},
         {"waifu_style", ui->comboBox_ImageStyle->currentIndex()},
         {"waifu_version", ui->comboBox_version_Waifu2xNCNNVulkan->currentIndex()},

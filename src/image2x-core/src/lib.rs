@@ -107,6 +107,14 @@ pub fn handle_line_with_disconnect(
     disconnected: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<String, CoreError> {
     let request: Request = serde_json::from_str(line)?;
+    handle_request(request, application_directory, disconnected)
+}
+
+pub(crate) fn handle_request(
+    request: Request,
+    application_directory: &Path,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String, CoreError> {
     let response = match request {
         Request::DetectEngineGpus { id, engine } => {
             match engine_gpu_detection::run(application_directory, &id, &engine) {
@@ -510,9 +518,15 @@ pub fn handle_line_with_disconnect(
             Ok(data) => Response::ok(id, "queue_slots", data),
             Err(message) => Response::error(id, message),
         },
-        Request::QueueDriver { id, operation } => {
-            match queue_driver::execute(operation, application_directory) {
+        Request::QueueDriver { id, queue_id, operation } => {
+            match queue_driver::execute_scoped(operation, application_directory, queue_id) {
                 Ok(data) => Response::ok(id, "queue_driver", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
+        Request::QueueStartup { id, queue_id, snapshot } => {
+            match state::queue_startup::run(application_directory, &snapshot, &id, queue_id) {
+                Ok(data) => Response::ok(id, "queue_startup", data),
                 Err(message) => Response::error(id, message),
             }
         }

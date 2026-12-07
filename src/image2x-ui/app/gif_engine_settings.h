@@ -40,12 +40,12 @@ inline void capturePolicy(QWidget *window, const QJsonValue &value, QJsonObject 
     }
 }
 
-inline QJsonObject read(const Ui::MainWindow *ui, int engineIndex,
-                        const EngineIdentity::Record &identity)
+// Capture the policy-selected animation widgets on the UI thread.
+inline QJsonObject captureWidgets(const Ui::MainWindow *ui, int engineIndex)
 {
     const int index = engineIndex < 0 ? ui->comboBox_Engine_GIF->currentIndex() : engineIndex;
     MainWindow *window = qobject_cast<MainWindow *>(ui->comboBox_Engine_GIF->window());
-    if (!window || !window->backendClient) return {};
+    if (!window) return {};
     const QJsonValue row = window->widgetPolicyTable.value("gif_engines").toObject()
         .value(QString::number(index));
     if (!row.isObject() || row.toObject().isEmpty()) return {};
@@ -68,8 +68,21 @@ inline QJsonObject read(const Ui::MainWindow *ui, int engineIndex,
         capture(window, "checkBox_" + name + "_Pre_Anime4k", &widgets);
         capture(window, "checkBox_" + name + "_Post_Anime4k", &widgets);
     }
+    return widgets;
+}
 
-    const QJsonObject devices = CaffeSettings::choices(ui);
+inline QJsonObject read(const Ui::MainWindow *ui, int engineIndex,
+                        const EngineIdentity::Record &identity,
+                        const QJsonObject *deviceChoices = nullptr)
+{
+    const int index = engineIndex < 0 ? ui->comboBox_Engine_GIF->currentIndex() : engineIndex;
+    MainWindow *window = qobject_cast<MainWindow *>(ui->comboBox_Engine_GIF->window());
+    if (!window || !window->backendClient) return {};
+    const QJsonValue row = window->widgetPolicyTable.value("gif_engines").toObject()
+        .value(QString::number(index));
+    if (!row.isObject() || row.toObject().isEmpty()) return {};
+    const QJsonObject widgets = captureWidgets(ui, index);
+    const QJsonObject devices = deviceChoices ? *deviceChoices : CaffeSettings::choices(ui);
     const QString id = QStringLiteral("animation-settings-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject response = window->backendClient->runRequestBlocking({

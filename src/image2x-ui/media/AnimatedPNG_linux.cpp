@@ -9,26 +9,73 @@
 #include <QJsonArray>
 #include <QUuid>
 
-void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
+QJsonObject MainWindow::AnimationRawChoices(int rowNum, bool isApng, bool isFromImageList, int engineIndex)
 {
-    CurrentFileProgressScope progressScope(this);
     const QString source = isFromImageList ? Table_model_image->item(rowNum, 2)->text()
                                            : Table_model_gif->item(rowNum, 2)->text();
-    const auto status = [this, rowNum, isFromImageList](const QString &value) {
-        if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, value);
-        else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, value);
-    };
-    status("Processing");
-    const auto fail = [this, &status](const QString &message, bool interrupted = false) {
-        if (!message.isEmpty()) emit Send_TextBrowser_NewMessage(message);
-        status(interrupted ? "Interrupted" : "Failed");
-        emit Send_progressbar_Add();
-    };
-    if (!backendClient) {
-        fail(tr("Unable to inspect APNG or custom resolution: ") + source);
-        return;
+    QJsonObject devices;
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+        devices.insert("waifu2x", GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan));
     }
-    const int engineIndex = ui->comboBox_Engine_GIF->currentIndex();
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+        devices.insert("converter", GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter));
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+        devices.insert("srmd", GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan));
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+        devices.insert("realsr", GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan));
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+        devices.insert("realesrgan", GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN));
+    }
+    {
+        QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+        devices.insert("realcugan", GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN));
+    }
+    const double scale = ui->doubleSpinBox_ScaleRatio_gif->value();
+    return {
+        {"kind", isApng ? "apng" : "gif"}, {"phase", isFromImageList ? 0 : 1},
+        {"row", rowNum}, {"source", source},
+        {"id", QStringLiteral("%1-%2").arg(isApng ? "apng" : "gif",
+            QUuid::createUuid().toString(QUuid::WithoutBraces))},
+        {"choices", QJsonObject{
+            {"engine_index", engineIndex},
+            {"widgets", GifEngineSettings::captureWidgets(ui, engineIndex)},
+            {"device_controls", CaffeSettings::capture(ui)},
+            {"scale", scale}, {"scale_label", QString("%1").arg(scale)},
+            {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
+            {"realcugan_denoise", ui->comboBox_Denoise_RealCUGAN->currentIndex()},
+            {"realcugan_variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
+            {"realcugan_gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
+            {"realcugan_tile", QString::number(ui->spinBox_retry->value())},
+            {"output_path_enabled", ui->checkBox_OutPath_isEnabled->isChecked()},
+            {"always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
+            {"threads", ui->spinBox_ThreadNum_gif_internal->value()},
+            {"aspect_mode", int(CustRes_AspectRatioMode)},
+            {"disable_resize", ui->checkBox_DisableResize_gif->isChecked()},
+            {"optimize", ui->checkBox_OptGIF->isChecked()},
+            {"requested_retry", ui->spinBox_retry->value()}, {"forced_retry", ForceRetryCount},
+            {"show_progress", ui->checkBox_ShowInterPro->isChecked()}, {"timeout_ms", 3600000}
+        }},
+        {"devices", devices}, {"finish", StillImageOutcomeOptions()},
+        {"resolution", QJsonObject{{"fullpath", source}}}
+    };
+}
+
+QJsonObject MainWindow::ApngChoices(int rowNum, bool isFromImageList, int engineIndex, QString *error)
+{
+    const QString source = isFromImageList ? Table_model_image->item(rowNum, 2)->text()
+                                           : Table_model_gif->item(rowNum, 2)->text();
+    if (!backendClient) {
+        *error = tr("Unable to inspect APNG or custom resolution: ") + source;
+        return {};
+    }
     const EngineIdentity::Record identity =
         EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex);
     QJsonObject settings = GifEngineSettings::read(ui, engineIndex, identity);
@@ -41,16 +88,16 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         {"aspect_mode", static_cast<int>(CustRes_AspectRatioMode)}};
     const QJsonObject gifPlan = MediaPlanning::gifPlan(backendClient, animationPlan);
     if (gifPlan.isEmpty()) {
-        fail(tr("The selected APNG engine is unavailable on Linux."));
-        return;
+        *error = tr("The selected APNG engine is unavailable on Linux.");
+        return {};
     }
     const QString engine = gifPlan.value("engine").toString();
     const QString deviceSource = gifPlan.value("device_source").toString();
     const bool realcugan = gifPlan.value("realcugan").toBool();
     const auto resolution = CustRes_lookup(source);
     if (resolution.status == ResolutionLookup::Status::Error) {
-        fail(tr("Unable to inspect APNG or custom resolution: ") + source);
-        return;
+        *error = tr("Unable to inspect APNG or custom resolution: ") + source;
+        return {};
     }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
     const double requested = ui->doubleSpinBox_ScaleRatio_gif->value();
@@ -63,10 +110,10 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         // The core owns the converter row rules and their notice codes.
         const QJsonObject control = DeviceControl::converter(backendClient, rows);
         if (control.isEmpty() || control.value("notice").toString() != QStringLiteral("none")) {
-            fail(control.value("notice").toString() == QStringLiteral("no_device")
+            *error = control.value("notice").toString() == QStringLiteral("no_device")
                 ? tr("No Converter processor is enabled.")
-                : tr("Invalid Converter processor settings."));
-            return;
+                : tr("Invalid Converter processor settings.");
+            return {};
         }
         QJsonArray devices;
         for (const QJsonValue &value : control.value("devices").toArray()) {
@@ -120,7 +167,6 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     }
     const QString id = QStringLiteral("apng-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
-    const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
     const QJsonObject finishPolicy{
         {"delete_original", ui->checkBox_DelOriginal->isChecked()},
         {"replace_original", ui->checkBox_ReplaceOriginalFile->isChecked()},
@@ -147,6 +193,32 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         request.insert(QStringLiteral("engine_settings"), settings);
     else
         request.insert(QStringLiteral("realcugan_options"), realcuganOptions);
+    return request;
+}
+
+void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
+{
+    CurrentFileProgressScope progressScope(this);
+    const QString source = isFromImageList ? Table_model_image->item(rowNum, 2)->text()
+                                           : Table_model_gif->item(rowNum, 2)->text();
+    const auto status = [this, rowNum, isFromImageList](const QString &value) {
+        if (isFromImageList) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(rowNum, value);
+        else emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, value);
+    };
+    status("Processing");
+    const auto fail = [this, &status](const QString &message, bool interrupted = false) {
+        if (!message.isEmpty()) emit Send_TextBrowser_NewMessage(message);
+        status(interrupted ? "Interrupted" : "Failed");
+        emit Send_progressbar_Add();
+    };
+    QString error;
+    const QJsonObject request = ApngChoices(rowNum, isFromImageList,
+        ui->comboBox_Engine_GIF->currentIndex(), &error);
+    if (request.isEmpty()) { fail(error); return; }
+    const QString id = request.value("id").toString();
+    const int timeout = 3600000;
+    const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
+    const QJsonObject finishPolicy = request.value("finish").toObject();
     if (isFromImageList) {
         QMutexLocker lock(&animationRetryMutex);
         animationRetryJob = id;

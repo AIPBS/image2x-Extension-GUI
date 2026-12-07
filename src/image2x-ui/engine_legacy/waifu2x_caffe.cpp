@@ -121,7 +121,7 @@ void MainWindow::on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished()
 void MainWindow::on_pushButton_VerifyGPUsConfig_Waifu2xCaffe_clicked()
 {
     on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished();
-    DeviceControl::verify(backendClient, this, QStringLiteral("caffe"),
+    DeviceControl::verify(backendClient, ui->lineEdit_MultiGPUInfo_Waifu2xCaffe, QStringLiteral("caffe"),
         ui->lineEdit_MultiGPUInfo_Waifu2xCaffe->text(), [this](const QJsonObject &data) {
         if (!data.value("rows").isArray()) {
             QMessageBox::warning(this, tr("Error"), tr("Unable to verify GPU configuration."));

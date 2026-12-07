@@ -198,7 +198,7 @@ void MainWindow::on_comboBox_Engine_VFI_currentIndexChanged(int)
 
 void MainWindow::on_pushButton_Verify_MultiGPU_VFI_clicked()
 {
-    DeviceControl::verify(backendClient, this, QStringLiteral("interpolation"),
+    DeviceControl::verify(backendClient, ui->lineEdit_MultiGPU_IDs_VFI, QStringLiteral("interpolation"),
         ui->lineEdit_MultiGPU_IDs_VFI->text(), [this](const QJsonObject &data) {
         if (!data.value("ids").isArray()) {
             QMessageBox::warning(this, tr("Error"), tr("Unable to verify GPU configuration."));

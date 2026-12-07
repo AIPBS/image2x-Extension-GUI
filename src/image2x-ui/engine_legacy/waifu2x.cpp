@@ -22,16 +22,21 @@
 #include "ui_mainwindow.h"
 #include "engine_identity.h"
 #include "gif_engine_settings.h"
+#include "queue_startup.h"
+#include <QPointer>
 #include <QUuid>
 #include <QHash>
 #include <functional>
 #include <memory>
+#include <cmath>
+#include <limits>
 
-static QJsonObject queueDriverRequest(BackendClient *backend, QJsonObject request, int timeoutMs = 3000)
+static QJsonObject queueDriverRequest(BackendClient *backend, QJsonObject request, int timeoutMs = 3000,
+                                      const std::atomic_bool *abort = nullptr)
 {
     request.insert(QStringLiteral("type"), QStringLiteral("queue_driver"));
     request.insert(QStringLiteral("id"), QStringLiteral("queue-driver"));
-    return backend->runRequestBlocking(request, timeoutMs);
+    return backend->runRequestBlocking(request, timeoutMs, nullptr, abort);
 }
 
 namespace {
@@ -160,51 +165,72 @@ QStringList startIssueText(const QJsonObject &issue)
 */
 void MainWindow::on_pushButton_Start_clicked()
 {
-    //======================================
-    //      判断文件列表是否全部处理完成
-    //======================================
-    QJsonArray statuses;
-    QJsonArray paths[3];
-    QJsonArray phaseCounts;
+    const quint64 epoch = ++queueEpoch;
     const QList<QStandardItemModel *> queueModels{Table_model_image, Table_model_gif, Table_model_video};
-    for (int phase = 0; phase < queueModels.size(); ++phase)
-    {
-        const QStandardItemModel *model = queueModels.at(phase);
-        phaseCounts.append(model->rowCount());
-        for (int row = 0; row < model->rowCount(); ++row)
-        {
-            statuses.append(model->index(row, 1).data().toString());
-            paths[phase].append(model->index(row, 2).data().toString());
-        }
+    const QJsonObject snapshot = QueueStartup::capture(this, ui, queueModels);
+    queueBackendLost.store(false);
+    waifu2x_STOP = false;
+    queueRunAbort = std::make_shared<std::atomic_bool>(false);
+    const auto abort = queueRunAbort;
+    queueActive.store(true);
+    queueStarting = true;
+    ui->groupBox_FileList->setEnabled(false);
+    ui->groupBox_Engine->setEnabled(false);
+    setAcceptDrops(false);
+    pushButton_Start_setEnabled_self(0);
+    pushButton_Stop_setEnabled_self(1);
+    auto *watcher = new QFutureWatcher<QJsonObject>();
+    const QPointer<MainWindow> owner(this);
+    connect(watcher, &QFutureWatcher<QJsonObject>::finished, watcher,
+        [owner, watcher, snapshot, epoch, abort] {
+            const QJsonObject result = watcher->result();
+            watcher->deleteLater();
+            if (owner) owner->FinishQueueStartup(snapshot, result, epoch, abort);
+        });
+    queueStartupFuture = QueueStartup::begin(backendClient, snapshot, QString::number(epoch), abort);
+    watcher->setFuture(queueStartupFuture);
+}
+
+void MainWindow::FinishQueueStartup(const QJsonObject &snapshot, const QJsonObject &result,
+                                    quint64 epoch, std::shared_ptr<std::atomic_bool> abort)
+{
+    if (queueEpoch.load() != epoch || queueBackendLost.load() || isAlreadyClosed) return;
+    queueStarting = false;
+    ui->groupBox_FileList->setEnabled(true);
+    ui->groupBox_Engine->setEnabled(true);
+    const auto failStart = [this, abort] {
+        abort->store(true);
+        queueActive.store(false);
+        setAcceptDrops(true);
+        pushButton_Start_setEnabled_self(1);
+        pushButton_Stop_setEnabled_self(0);
+    };
+    const auto discard = [this, epoch] {
+        QtConcurrent::run([this, epoch] {
+            backendClient->runRequestBlocking({
+                {"type", "queue_driver"}, {"id", "queue-discard"},
+                {"action", "discard"}, {"target_queue_id", QString::number(epoch)}}, 30000);
+        });
+    };
+    if (result.value("cancelled").toBool() || abort->load()) {
+        if (!result.value("cancelled").toBool()) discard();
+        failStart();
+        emit Send_TextBrowser_NewMessage(tr("Processing of files has stopped."));
+        return;
     }
-    const int animationEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
-    const QJsonObject animationSettings = GifEngineSettings::read(ui, animationEngineIndex,
-        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), animationEngineIndex));
-    const QJsonObject planResponse = queueDriverRequest(backendClient, {
-        {QStringLiteral("action"), QStringLiteral("start")},
-        {QStringLiteral("limit"), ui->spinBox_ThreadNum_image->value()},
-        {QStringLiteral("statuses"), statuses},
-        {QStringLiteral("reprocess_finished"), ui->checkBox_ReProcFinFiles->isChecked()},
-        {QStringLiteral("phase_counts"), phaseCounts},
-        {QStringLiteral("paths"), QJsonArray{paths[0], paths[1], paths[2]}},
-        {QStringLiteral("output"), QJsonObject{
-            {QStringLiteral("enabled"), ui->checkBox_OutPath_isEnabled->isChecked()},
-            {QStringLiteral("path"), ui->lineEdit_outputPath->text()}}},
-        {QStringLiteral("preparation"), QJsonObject{
-            {QStringLiteral("auto_skip"), ui->checkBox_AutoSkip_CustomRes->isChecked()},
-            {QStringLiteral("video_only"), ui->checkBox_FrameInterpolationOnly_Video->isChecked()},
-            {QStringLiteral("video_ratio"), ui->doubleSpinBox_ScaleRatio_video->value()},
-            {QStringLiteral("video_segment"), ui->checkBox_ProcessVideoBySegment->isChecked()},
-            {QStringLiteral("image_engine"), ui->comboBox_Engine_Image->currentIndex()},
-            {QStringLiteral("video_engine"), ui->comboBox_Engine_Video->currentIndex()},
-            {QStringLiteral("animation_engine"), animationSettings.value(QStringLiteral("engine"))},
-            {QStringLiteral("animation_model"), animationSettings.value(QStringLiteral("model"))}
-        }}
-    }, 30000);
+    if (result.contains("error")) {
+        failStart();
+        emit Send_TextBrowser_NewMessage(tr("Unable to start file queue: ") + result.value("error").toString());
+        return;
+    }
+    const QList<QStandardItemModel *> queueModels{Table_model_image, Table_model_gif, Table_model_video};
+    const QJsonArray statuses = snapshot.value("queue").toObject().value("statuses").toArray();
+    const QJsonObject planResponse = result.value("queue_response").toObject();
     const QJsonObject plan = planResponse.value(QStringLiteral("data")).toObject();
     const QJsonArray phases = plan.value(QStringLiteral("phases")).toArray();
     if (!planResponse.value(QStringLiteral("ok")).toBool())
     {
+        failStart();
         emit Send_TextBrowser_NewMessage(tr("Unable to start file queue: ")
             + plan.value(QStringLiteral("message")).toString());
         return;
@@ -213,6 +239,7 @@ void MainWindow::on_pushButton_Start_clicked()
     const QJsonArray issues = plan.value(QStringLiteral("issues")).toArray();
     if (!issues.isEmpty())
     {
+        failStart();
         const QStringList texts = startIssueText(issues.first().toObject());
         QMessageBox *message = new QMessageBox();
         message->setWindowTitle(tr("Error"));
@@ -225,8 +252,10 @@ void MainWindow::on_pushButton_Start_clicked()
     }
     if (!plan.value(QStringLiteral("initial_count")).isDouble()
         || plan.value(QStringLiteral("progress_max")).toInt(-1) != statuses.size()
-        || phases.size() != 3)
+        || phases.size() != 3 || result.value("invalid_work_list").toBool())
     {
+        discard();
+        failStart();
         emit Send_TextBrowser_NewMessage(tr("Unable to start file queue: ")
             + plan.value(QStringLiteral("message")).toString());
         return;
@@ -239,7 +268,8 @@ void MainWindow::on_pushButton_Start_clicked()
         if (!phases.at(phase).isArray()
             || phases.at(phase).toArray().size() != queueModels.at(phase)->rowCount())
         {
-            queueDriverRequest(backendClient, {{QStringLiteral("action"), QStringLiteral("reset")}});
+            discard();
+            failStart();
             emit Send_TextBrowser_NewMessage(tr("Unable to start file queue: invalid work list."));
             return;
         }
@@ -247,17 +277,25 @@ void MainWindow::on_pushButton_Start_clicked()
     }
     queueProgressMax = plan.value(QStringLiteral("progress_max")).toInt();
     const bool noEligibleFiles = plan.value(QStringLiteral("initial_count")).toInt() == 0;
-    bool scheduledVideo = false;
-    for (const QJsonValue &entry : queuePhases[2])
-        scheduledVideo = scheduledVideo || entry.toObject().value(QStringLiteral("run")).toBool();
-    if (!ValidateRuntimeDependencies(scheduledVideo, animationSettings))
-    {
-        queueDriverRequest(backendClient, {{QStringLiteral("action"), QStringLiteral("reset")}});
+    const QJsonObject preflight = result.value("preflight_response").toObject();
+    const QJsonObject preflightData = preflight.value("data").toObject();
+    if (result.value("scan_failed").toBool())
+        emit Send_TextBrowser_NewMessage(tr("Unable to inspect APNG format."));
+    if (!preflight.value("ok").toBool()
+        || preflight.value("event").toString() != QStringLiteral("runtime_preflight")
+        || !preflightData.value("allowed").isBool()
+        || !preflightData.value("allowed").toBool()) {
+        discard();
+        failStart();
+        QString message = preflightData.value("message").toString();
+        if (message.isEmpty()) message = tr("The runtime preflight could not be completed.");
+        emit Send_TextBrowser_NewMessage(message);
+        QMessageBox::warning(this, preflightData.value("title").toString(tr("Linux runtime missing")), message);
         return;
     }
     if(noEligibleFiles)
     {
-        queueDriverRequest(backendClient, {{QStringLiteral("action"), QStringLiteral("reset")}});
+        failStart();
         QMessageBox *MSG = new QMessageBox();
         MSG->setWindowTitle(tr("Error"));
         MSG->setText(tr("Unable to start processing files: All files in Files list are Finished or Deleted.\n\nTip: You can enable [Re-process finished files] if you wanna re-process finished files."));
@@ -267,10 +305,24 @@ void MainWindow::on_pushButton_Start_clicked()
         return;
     }
     //正式开始处理列表内的文件
-    if (!Table_ChangeAllStatusToWaiting())
-    {
-        queueDriverRequest(backendClient, {{QStringLiteral("action"), QStringLiteral("reset")}});
+    const QJsonArray waiting = plan.value("statuses").toArray();
+    bool validWaiting = waiting.size() == statuses.size();
+    for (const QJsonValue &status : waiting) validWaiting = validWaiting && status.isString();
+    if (!validWaiting) {
+        discard();
+        failStart();
+        emit Send_TextBrowser_NewMessage(tr("Unable to reset file queue: invalid response."));
         return;
+    }
+    {
+        QMutexLocker lock(&QMutex_Table_ChangeAllStatusToWaiting);
+        ui_tableViews_setUpdatesEnabled(false);
+        int index = 0;
+        for (QStandardItemModel *model : queueModels) {
+            for (int row = 0; row < model->rowCount(); ++row)
+                model->setItem(row, 1, new QStandardItem(waiting.at(index++).toString()));
+        }
+        ui_tableViews_setUpdatesEnabled(true);
     }
     //============== 判断是否需要隐藏ETA和剩余时间 ================
     if(Table_model_gif->rowCount()!=0||Table_model_video->rowCount()!=0)
@@ -284,7 +336,10 @@ void MainWindow::on_pushButton_Start_clicked()
         ui->label_ETA->setVisible(1);
     }
     //============== 数值初始化 ==================
-    waifu2x_STOP = false;
+    {
+        QMutexLocker lock(&queueRowsMutex);
+        queueStartedRows.clear();
+    }
     backendClient->setImageJobsStopped(false);
     Progressbar_MaxVal = 0;
 
@@ -313,6 +368,7 @@ void MainWindow::on_pushButton_Start_clicked()
     OutputSettingsArea_setEnabled(false);
     ui->pushButton_ClearList->setEnabled(0);
     ui->pushButton_RemoveItem->setEnabled(0);
+    // The GIF selector is a child of this group, so its routing identity stays fixed.
     ui->groupBox_Engine->setEnabled(0);
     ui->groupBox_ScaleRaton_DenoiseLevel->setEnabled(0);
     ui->checkBox_OptGIF->setEnabled(0);
@@ -334,7 +390,10 @@ void MainWindow::on_pushButton_Start_clicked()
     ui->comboBox_ImageStyle->setEnabled(0);
     ui->checkBox_PreProcessImage->setEnabled(0);
     ui->checkBox_AlwaysPreProcessAlphaPNG->setEnabled(0);
-    on_lineEdit_GPUs_Anime4k_editingFinished();
+    const QString capturedAnime = snapshot.value("animation").toObject()
+        .value("device_choices").toObject().value("anime_device_text").toString();
+    if (ui->lineEdit_GPUs_Anime4k->text() == capturedAnime && result.value("anime_device_text").isString())
+        ui->lineEdit_GPUs_Anime4k->setText(result.value("anime_device_text").toString());
     on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished();
     ui->checkBox_ReplaceOriginalFile->setEnabled(0);
     ui->groupBox_CustRes->setEnabled(0);
@@ -346,73 +405,38 @@ void MainWindow::on_pushButton_Start_clicked()
     //==========
     ui->comboBox_ImageStyle_Waifu2xCaffe->setEnabled(0);
     //==========
-    Waifu2xMain = QtConcurrent::run(this, &MainWindow::Waifu2xMainThread);//启动waifu2x 主线程
+    Waifu2xMain = QtConcurrent::run(this, &MainWindow::Waifu2xMainThread, queueEpoch.load(), queueRunAbort);
 }
 /*
 主调度线程
 */
-int MainWindow::Waifu2xMainThread()
+int MainWindow::Waifu2xMainThread(quint64 epoch, std::shared_ptr<std::atomic_bool> abort)
 {
+    if (queueEpoch.load() != epoch) return 0;
     //在table中的状态修改完成前一直block,防止偶发的多线程错误
     QMutex_Table_ChangeAllStatusToWaiting.lock();
     QMutex_Table_ChangeAllStatusToWaiting.unlock();
     //=======================
     Progressbar_MaxVal = queueProgressMax;
     emit Send_PrograssBar_Range_min_max(0, Progressbar_MaxVal);
-    QList<QFuture<void>> imageFutures;
-    const auto driverFailure = std::make_shared<std::atomic_bool>(false);
-    // Single-row workers the queue can name. The queue decides which one a row
-    // runs and whether it holds a counted thread slot.
-    const QHash<QString, std::function<void(int, int)>> workerHandlers{
-        {QStringLiteral("waifu2x-ncnn-vulkan-image"), [this](int row, int) { Waifu2x_NCNN_Vulkan_Image(row, false); }},
-        {QStringLiteral("waifu2x-converter-image"), [this](int row, int) { Waifu2x_Converter_Image(row, false); }},
-        {QStringLiteral("srmd-ncnn-vulkan-image"), [this](int row, int) { SRMD_NCNN_Vulkan_Image(row, false); }},
-        {QStringLiteral("anime4k-image"), [this](int row, int) { Anime4k_Image(row, false); }},
-        {QStringLiteral("waifu2x-caffe-image"), [this](int row, int) { Waifu2x_Caffe_Image(row, false); }},
-        {QStringLiteral("realsr-ncnn-vulkan-image"), [this](int row, int) { Realsr_NCNN_Vulkan_Image(row, false); }},
-        {QStringLiteral("srmd-cuda-image"), [this](int row, int) { SRMD_CUDA_Image(row, false); }},
-        {QStringLiteral("realesrgan-ncnn-vulkan-image"), [this](int row, int) { RealESRGAN_NCNN_Vulkan_Image(row, false); }},
-        {QStringLiteral("realcugan-ncnn-vulkan-image"), [this](int row, int) { RealCUGAN_NCNN_Vulkan_Image(row, false); }},
-        {QStringLiteral("apng-image"), [this](int row, int) { APNG_Main(row, true); }},
-        {QStringLiteral("apng-animation"), [this](int row, int) { APNG_Main(row, false); }},
-        {QStringLiteral("realcugan-ncnn-vulkan-gif"), [this](int row, int) { RealCUGAN_NCNN_Vulkan_GIF(row); }},
-        {QStringLiteral("video-interpolation"), [this](int row, int) { Video_Interpolation(row); }},
-        {QStringLiteral("video-waifu-srmd-segmented"), [this](int row, int engine) { Video_WaifuSrmd_Segmented(row, engine); }},
-        {QStringLiteral("video-waifu-srmd-whole"), [this](int row, int engine) { Video_WaifuSrmd_Whole(row, engine); }},
-        {QStringLiteral("video-real-ncnn"), [this](int row, int) { Video_RealNCNN(row); }},
-    };
-    auto reportRow = [this, driverFailure](int phase, int row, const QString &outcome) {
-        const QJsonObject response = queueDriverRequest(backendClient, {
-            {QStringLiteral("action"), QStringLiteral("result")},
-            {QStringLiteral("phase"), phase},
-            {QStringLiteral("row"), row},
-            {QStringLiteral("outcome"), outcome},
-            {QStringLiteral("stop"), waifu2x_STOP.load()}
-        });
-        if (response.value(QStringLiteral("ok")).toBool())
-            return;
-        driverFailure->store(true);
-        emit Send_TextBrowser_NewMessage(tr("File queue failed: ")
-            + response.value(QStringLiteral("data")).toObject()
-                  .value(QStringLiteral("message")).toString());
-    };
     auto resetQueue = [&]() {
         const QJsonObject reset = queueDriverRequest(backendClient,
-            {{QStringLiteral("action"), QStringLiteral("reset")}});
+            {{QStringLiteral("action"), QStringLiteral("reset")}}, 2147483647, abort.get());
         if (!reset.value(QStringLiteral("ok")).toBool())
             emit Send_TextBrowser_NewMessage(tr("Unable to reset file queue: ")
                 + reset.value(QStringLiteral("data")).toObject()
                       .value(QStringLiteral("message")).toString());
     };
     auto abortQueue = [&]() {
-        // Workers retain their slot until the model call has returned.
-        for (QFuture<void> &worker : imageFutures)
-            worker.waitForFinished();
-        imageFutures.clear();
+        if (queueEpoch.load() != epoch) return;
         resetQueue();
-        QMetaObject::invokeMethod(this, [this] { Waifu2x_Finished_manual(); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, epoch] {
+            if (queueEpoch.load() == epoch) Waifu2x_Finished_manual();
+        }, Qt::QueuedConnection);
     };
-    auto applyStatus = [this](const QJsonObject &event) {
+    auto applyStatus = [this, epoch](const QJsonObject &event) {
+        QMetaObject::invokeMethod(this, [this, event, epoch] {
+        if (queueEpoch.load() != epoch) return;
         const int phase = event.value(QStringLiteral("phase")).toInt();
         const int row = event.value(QStringLiteral("row")).toInt();
         const QString status = event.value(QStringLiteral("status")).toString();
@@ -432,6 +456,7 @@ int MainWindow::Waifu2xMainThread()
                 + (item ? item->text() : QString()) + QStringLiteral(" ") + diagnostic);
         }
         if (event.value(QStringLiteral("progress")).toBool()) emit Send_progressbar_Add();
+        }, Qt::QueuedConnection);
     };
     auto applyNotice = [this](const QJsonObject &event) {
         const RuntimeGuidance guidance = [this](const QString &engine) {
@@ -447,67 +472,39 @@ int MainWindow::Waifu2xMainThread()
         }
         return false;
     };
-    auto claimRow = [&](int phase, int row, QJsonObject *claimed) {
-        // 1 = run this worker, 0 = move on to the next event
-        while (true)
-        {
-            const QJsonObject response = queueDriverRequest(backendClient, {
-                {QStringLiteral("action"), QStringLiteral("run")},
-                {QStringLiteral("phase"), phase},
-                {QStringLiteral("row"), row},
-                {QStringLiteral("stop"), waifu2x_STOP.load()}
-            }, 3605000);
-            const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-            if (!response.value(QStringLiteral("ok")).toBool())
-            {
-                emit Send_TextBrowser_NewMessage(tr("File queue failed: ")
-                    + data.value(QStringLiteral("message")).toString());
-                // The loop head then aborts the queue.
-                driverFailure->store(true);
-                return 0;
-            }
-            // The queue decides whether the row is runnable, already handled by
-            // its own preparation, or still waiting for a free worker slot.
-            const QString state = data.value(QStringLiteral("state")).toString();
-            if (state == QStringLiteral("run"))
-            {
-                *claimed = data;
-                return 1;
-            }
-            if (state != QStringLiteral("wait")) return 0;
-            Delay_msec_sleep(250);
-        }
-    };
-    auto dispatchRow = [&](int phase, int row, const QJsonObject &claimed) {
-        const auto handler =
-            workerHandlers.value(claimed.value(QStringLiteral("worker")).toString());
-        if (!handler) return false;
-        if (claimed.value(QStringLiteral("parallel")).toBool())
-        {
-            // The queue counts this worker's slot until the engine returns.
-            imageFutures.append(QtConcurrent::run([this, handler, phase, row, reportRow] {
-                handler(row, 0);
-                reportRow(phase, row, QStringLiteral("finished"));
-            }));
-            return true;
-        }
-        // The exclusive worker holds the queue until it returns.
-        handler(row, claimed.value(QStringLiteral("engine")).toInt(-1));
-        reportRow(phase, row, QStringLiteral("finished"));
-        return true;
-    };
+    CurrentFileProgressScope progressScope(this);
+    QJsonObject activeJob;
+    QString activeName;
+    QString activeSource;
+    QString shownStage;
+    QString reportedStage;
+    bool showProgress = false;
+    bool showingProgress = false;
+    bool uhdReported = false;
+    bool progressWarning = false;
+    int shownTotal = -1;
+    qint64 shownVideoSeconds = -1;
+    qint64 shownVideoDuration = -1;
+    int queuePhase = 0;
+    QHash<quint64, bool> progressChoices;
     while (true)
     {
-        if (driverFailure->load())
-        {
-            abortQueue();
-            return 0;
+        if (queueBackendLost.load() || queueEpoch.load() != epoch) return 0;
+        QJsonObject animation;
+        if (queuePhase < 2 && !waifu2x_STOP.load() && !QProcess_stop.load()) {
+            QMetaObject::invokeMethod(this, [&] {
+                if (queueEpoch.load() != epoch) return;
+                animation = QueueAnimationSnapshot();
+            }, Qt::BlockingQueuedConnection);
+            if (queueEpoch.load() != epoch) return 0;
         }
         const QJsonObject response = queueDriverRequest(backendClient, {
-            {QStringLiteral("action"), QStringLiteral("poll")},
-            {QStringLiteral("stop"), waifu2x_STOP.load()}
-        });
+            {QStringLiteral("action"), QStringLiteral("advance")},
+            {QStringLiteral("stop"), waifu2x_STOP.load() || QProcess_stop.load()},
+            {QStringLiteral("animation"), animation.isEmpty() ? QJsonValue() : QJsonValue(animation)}
+        }, 3605000, abort.get());
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (queueEpoch.load() != epoch) return 0;
         if (!response.value(QStringLiteral("ok")).toBool()
             || !data.value(QStringLiteral("events")).isArray())
         {
@@ -518,11 +515,14 @@ int MainWindow::Waifu2xMainThread()
         }
         for (const QJsonValue &entry : data.value(QStringLiteral("events")).toArray())
         {
+            if (queueEpoch.load() != epoch) return 0;
             const QJsonObject event = entry.toObject();
             const QString kind = event.value(QStringLiteral("kind")).toString();
             if (kind == QStringLiteral("progress"))
             {
-                emit Send_progressbar_Add();
+                QMetaObject::invokeMethod(this, [this, epoch] {
+                    if (queueEpoch.load() == epoch) emit Send_progressbar_Add();
+                }, Qt::QueuedConnection);
             }
             else if (kind == QStringLiteral("status"))
             {
@@ -531,7 +531,11 @@ int MainWindow::Waifu2xMainThread()
             else if (kind == QStringLiteral("phase"))
             {
                 // The queue owns the force-retry window.
-                isForceRetryEnabled = event.value(QStringLiteral("force_retry")).toBool();
+                queuePhase = event.value(QStringLiteral("phase")).toInt();
+                const bool enabled = event.value(QStringLiteral("force_retry")).toBool();
+                QMetaObject::invokeMethod(this, [this, epoch, enabled] {
+                    if (queueEpoch.load() == epoch) isForceRetryEnabled = enabled;
+                }, Qt::QueuedConnection);
             }
             else if (kind == QStringLiteral("notice"))
             {
@@ -542,18 +546,102 @@ int MainWindow::Waifu2xMainThread()
                     return 0;
                 }
             }
-            else if (kind == QStringLiteral("dispatch"))
+            else if (kind == QStringLiteral("choices"))
             {
                 const int phase = event.value(QStringLiteral("phase")).toInt();
                 const int row = event.value(QStringLiteral("row")).toInt();
-                QJsonObject claimed;
-                if (claimRow(phase, row, &claimed) == 0) continue;
-                if (!dispatchRow(phase, row, claimed))
-                {
-                    emit Send_TextBrowser_NewMessage(tr("File queue returned an invalid response."));
+                const int engine = event.value(QStringLiteral("engine")).toInt(-1);
+                const int animationIndex = event.value(QStringLiteral("animation_index")).toInt(-1);
+                const QString worker = event.value(QStringLiteral("worker")).toString();
+                QJsonObject job;
+                QString error;
+                bool progressChoice = false;
+                const bool invoked = QMetaObject::invokeMethod(this, [&] {
+                    if (queueEpoch.load() == epoch) {
+                        job = QueueJobChoices(worker, phase, row, engine, animationIndex, &error);
+                        progressChoice = ui->checkBox_ShowInterPro->isChecked();
+                    }
+                }, Qt::BlockingQueuedConnection);
+                if (queueEpoch.load() != epoch) return 0;
+                if (!invoked) error = tr("Unable to prepare the queued file.");
+                if (job.isEmpty() && error.isEmpty()) error = tr("Unable to prepare the queued file.");
+                if (!job.isEmpty() && !job.contains("id")) {
+                    const QString prefix = phase == 2 ? QStringLiteral("video")
+                        : phase == 1 ? QStringLiteral("gif") : QStringLiteral("image");
+                    job.insert("id", prefix + "-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+                }
+                const quint64 key = (quint64(phase) << 32) | quint32(row);
+                if (!job.isEmpty()) {
+                    QMutexLocker lock(&queueRowsMutex);
+                    if (queueEpoch.load() == epoch) queueStartedRows.insert(key);
+                }
+                const QJsonObject submitted = queueDriverRequest(backendClient, job.isEmpty()
+                    ? QJsonObject{{"action", "reject"}, {"phase", phase}, {"row", row},
+                                  {"message", error}}
+                    : QJsonObject{{"action", "submit"}, {"phase", phase}, {"row", row},
+                                  {"job", job},
+                                  {"stop", waifu2x_STOP.load() || QProcess_stop.load()}}, 3000, abort.get());
+                if (queueEpoch.load() != epoch) return 0;
+                if (!submitted.value("ok").toBool()) {
+                    emit Send_TextBrowser_NewMessage(tr("File queue failed: ")
+                        + submitted.value("data").toObject().value("message").toString());
                     abortQueue();
                     return 0;
                 }
+                if (!submitted.value("data").toObject().value("started").toBool()) {
+                    QMutexLocker lock(&queueRowsMutex);
+                    queueStartedRows.remove(key);
+                }
+                if (submitted.value("data").toObject().value("started").toBool())
+                {
+                    progressChoices.insert(key, progressChoice);
+                }
+            }
+            else if (kind == QStringLiteral("job_started"))
+            {
+                const int phase = event.value("phase").toInt();
+                const QString worker = event.value("worker").toString();
+                if (phase != 0 || worker == QStringLiteral("apng-image")) {
+                    activeJob = event;
+                    const int row = event.value("row").toInt();
+                    QMetaObject::invokeMethod(this, [&] {
+                        const QStandardItemModel *model = phase == 0 ? Table_model_image
+                            : phase == 1 ? Table_model_gif : Table_model_video;
+                        const QStandardItem *item = model->item(row, 2);
+                        activeSource = item ? item->text() : QString();
+                        activeName = QFileInfo(activeSource).fileName();
+                    }, Qt::BlockingQueuedConnection);
+                    showProgress = progressChoices.value((quint64(phase) << 32) | quint32(row));
+                    shownStage.clear();
+                    reportedStage.clear();
+                    shownTotal = -1;
+                    shownVideoSeconds = -1;
+                    shownVideoDuration = -1;
+                    uhdReported = false;
+                    progressWarning = false;
+                }
+            }
+            else if (kind == QStringLiteral("job_result"))
+            {
+                QJsonObject displayEvent = event;
+                displayEvent.insert("uhd_reported", uhdReported);
+                progressChoices.remove((quint64(event.value("phase").toInt()) << 32)
+                    | quint32(event.value("row").toInt()));
+                if (event.value("response").toObject().value("id") == activeJob.value("job_id")) {
+                    if (showingProgress) ReportCurrentFileStop();
+                    showingProgress = false;
+                    activeJob = {};
+                }
+                QMetaObject::invokeMethod(this, [this, displayEvent, epoch] {
+                    if (queueEpoch.load() != epoch) return;
+                    const quint64 key = (quint64(displayEvent.value("phase").toInt()) << 32)
+                        | quint32(displayEvent.value("row").toInt());
+                    {
+                        QMutexLocker lock(&queueRowsMutex);
+                        queueStartedRows.remove(key);
+                    }
+                    DisplayQueueJobResult(displayEvent);
+                }, Qt::BlockingQueuedConnection);
             }
             else if (kind == QStringLiteral("stop"))
             {
@@ -561,7 +649,9 @@ int MainWindow::Waifu2xMainThread()
             }
             else if (kind == QStringLiteral("abort"))
             {
-                QMetaObject::invokeMethod(this, [this] { Waifu2x_Finished_manual(); }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(this, [this, epoch] {
+                    if (queueEpoch.load() == epoch) Waifu2x_Finished_manual();
+                }, Qt::QueuedConnection);
                 return 0;
             }
             else if (kind == QStringLiteral("finish"))
@@ -569,8 +659,8 @@ int MainWindow::Waifu2xMainThread()
                 // The queue settles the finish against a stop that raced the poll.
                 const QJsonObject settled = queueDriverRequest(backendClient, {
                     {QStringLiteral("action"), QStringLiteral("settle")},
-                    {QStringLiteral("stop"), waifu2x_STOP.load()}
-                });
+                    {QStringLiteral("stop"), waifu2x_STOP.load() || QProcess_stop.load()}
+                }, 3000, abort.get());
                 const QJsonObject settledData = settled.value(QStringLiteral("data")).toObject();
                 if (!settled.value(QStringLiteral("ok")).toBool())
                 {
@@ -579,10 +669,15 @@ int MainWindow::Waifu2xMainThread()
                     abortQueue();
                     return 0;
                 }
-                isForceRetryEnabled = settledData.value(QStringLiteral("force_retry")).toBool();
+                const bool enabled = settledData.value(QStringLiteral("force_retry")).toBool();
+                QMetaObject::invokeMethod(this, [this, epoch, enabled] {
+                    if (queueEpoch.load() == epoch) isForceRetryEnabled = enabled;
+                }, Qt::QueuedConnection);
                 if (settledData.value(QStringLiteral("finished")).toBool())
                 {
-                    QMetaObject::invokeMethod(this, [this] { Waifu2x_Finished(); }, Qt::QueuedConnection);
+                    QMetaObject::invokeMethod(this, [this, epoch] {
+                        if (queueEpoch.load() == epoch) Waifu2x_Finished();
+                    }, Qt::QueuedConnection);
                 }
                 return 0;
             }
@@ -642,6 +737,8 @@ void MainWindow::Waifu2x_Finished()
 */
 void MainWindow::Waifu2x_Finished_manual()
 {
+    queueActive.store(false);
+    if (queueRunAbort) queueRunAbort->store(true);
     backendClient->invalidateProgressEstimates();
     currentFileGeneration = ++currentFileIssued;
     currentFileSelected = 0;
@@ -652,7 +749,8 @@ void MainWindow::Waifu2x_Finished_manual()
     ui->groupBox_FrameInterpolation->setEnabled(1);
     ui->pushButton_BrowserFile->setEnabled(1);
     ui->comboBox_ImageSaveFormat->setEnabled(1);
-    on_comboBox_ImageSaveFormat_currentIndexChanged(1);
+    if (!queueBackendLost.load() || !widgetPolicyTable.isEmpty())
+        on_comboBox_ImageSaveFormat_currentIndexChanged(1);
     emit Send_Table_EnableSorting(1);//启用文件列表的排序功能
     RemoveFile_FilesList_QAction_FileList->setEnabled(1);
     Apply_CustRes_QAction_FileList->setEnabled(1);
@@ -683,10 +781,14 @@ void MainWindow::Waifu2x_Finished_manual()
     {
         ui->spinBox_SegmentDuration->setEnabled(1);
     }
-    on_comboBox_model_vulkan_currentIndexChanged(0);
-    isWaifu2xCaffeEnabled();//判断是否启用caffe图片风格combobox
-    CurrentFileProgress_ForceStop();
-    backendClient->allowCurrentProgressRecovery();
+    if (!queueBackendLost.load() || !widgetPolicyTable.isEmpty()) {
+        on_comboBox_model_vulkan_currentIndexChanged(0);
+        isWaifu2xCaffeEnabled();
+    }
+    if (!queueBackendLost.load()) {
+        CurrentFileProgress_ForceStop();
+        backendClient->allowCurrentProgressRecovery();
+    }
     ui->checkBox_PreProcessImage->setEnabled(1);
     ui->checkBox_AlwaysPreProcessAlphaPNG->setEnabled(1);
     checkBox_ReplaceOriginalFile_setEnabled_True_Self();
@@ -705,7 +807,7 @@ void MainWindow::Waifu2x_Finished_manual()
     isForceRetryEnabled=true;
     isSuccessiveFailuresDetected_VFI=false;
     //================= 生成处理报告 =================
-    ShowFileProcessSummary();
+    if (!queueBackendLost.load()) ShowFileProcessSummary();
     //================= 打开输出文件夹 ====================
     if(ui->checkBox_AutoOpenOutputPath->isChecked()==true && ui->checkBox_OutPath_isEnabled->isChecked()==true)OpenOutputFolder();
     //======================

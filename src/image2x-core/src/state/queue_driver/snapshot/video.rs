@@ -19,14 +19,21 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| format!("invalid video choices: {error}"))
 }
 
-fn upscale_choices(choices: &mut Map<String, Value>, devices: &Map<String, Value>) -> Result<(), String> {
-    let raw = devices.get("device_choices").ok_or("missing video device choices")?;
+fn upscale_choices(
+    choices: &mut Map<String, Value>,
+    devices: &Map<String, Value>,
+) -> Result<(), String> {
+    let raw = devices
+        .get("device_choices")
+        .ok_or("missing video device choices")?;
     let parsed: device_choices::Choices = decode(raw.clone())?;
     let selected = device_choices::plan(&parsed);
     let caffe = selected["caffe"]["settings"].clone();
     let anime = selected["anime"]["settings"].clone();
     let identity = engine_identity::select(Workload::Gif, 3).ok_or("anime")?;
-    let widgets = choices.remove("anime_widgets").ok_or("missing Anime4K widgets")?;
+    let widgets = choices
+        .remove("anime_widgets")
+        .ok_or("missing Anime4K widgets")?;
     let animation = if widgets.as_object().is_some_and(|values| !values.is_empty()) {
         gif::settings::plan(&json!({
             "engine_index": 3,
@@ -44,7 +51,10 @@ fn upscale_choices(choices: &mut Map<String, Value>, devices: &Map<String, Value
     choices.insert("anime".into(), animation);
     choices.insert("anime_devices".into(), raw["anime_device_text"].clone());
     for name in ["devices_waifu", "devices_converter", "devices_srmd"] {
-        choices.insert(name.into(), devices.get(name).cloned().ok_or("missing video devices")?);
+        choices.insert(
+            name.into(),
+            devices.get(name).cloned().ok_or("missing video devices")?,
+        );
     }
     Ok(())
 }
@@ -64,8 +74,13 @@ pub(crate) fn plan_video(
     if snapshot["row"].as_u64() != u64::try_from(row).ok() {
         return Err("video row does not match its snapshot".into());
     }
-    let timeout = snapshot["timeout_ms"].as_u64().ok_or("missing video timeout")?;
-    let completion = snapshot.get("completion").cloned().ok_or("missing video completion")?;
+    let timeout = snapshot["timeout_ms"]
+        .as_u64()
+        .ok_or("missing video timeout")?;
+    let completion = snapshot
+        .get("completion")
+        .cloned()
+        .ok_or("missing video completion")?;
     let mut interpolation = object(snapshot, "interpolation")?;
     interpolation.insert("queue_row".into(), json!(row));
 
@@ -77,7 +92,10 @@ pub(crate) fn plan_video(
                 upscale_choices(&mut choices, &devices)?;
             } else {
                 for name in ["devices_realsr", "devices_realesrgan"] {
-                    choices.insert(name.into(), devices.get(name).cloned().ok_or("missing video devices")?);
+                    choices.insert(
+                        name.into(),
+                        devices.get(name).cloned().ok_or("missing video devices")?,
+                    );
                 }
             }
             let (width, height) = resolution.unwrap_or((0, 0));
@@ -96,7 +114,9 @@ pub(crate) fn plan_video(
         }
         "video_interpolation" => {
             let completion: video::plan::completion::Completion = decode(completion)?;
-            let values = interpolation.remove("values").ok_or("missing interpolation choices")?;
+            let values = interpolation
+                .remove("values")
+                .ok_or("missing interpolation choices")?;
             let input: video::plan::interpolation::InterpolationPlan = decode(values)?;
             let mut request = video::plan::completion::request(&completion);
             request["interpolation"] = video::plan::interpolation::plan(&input);
@@ -106,14 +126,22 @@ pub(crate) fn plan_video(
         _ => return Err("invalid video kind".into()),
     };
     let fields = job.as_object_mut().ok_or("invalid planned video job")?;
-    fields.insert("type".into(), json!(match kind {
-        "video_upscale" => "video_upscale",
-        "video_real" => "process_video_real",
-        _ => "process_video_interpolation",
-    }));
+    fields.insert(
+        "type".into(),
+        json!(match kind {
+            "video_upscale" => "video_upscale",
+            "video_real" => "process_video_real",
+            _ => "process_video_interpolation",
+        }),
+    );
     fields.insert("id".into(), json!(id));
     fields.insert(
-        if kind == "video_real" { "input_path" } else { "source" }.into(),
+        if kind == "video_real" {
+            "input_path"
+        } else {
+            "source"
+        }
+        .into(),
         json!(source),
     );
     fields.insert("timeout_ms".into(), json!(timeout));

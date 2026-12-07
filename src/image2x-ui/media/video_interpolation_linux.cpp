@@ -137,7 +137,7 @@ int MainWindow::Video_Interpolation(int row)
         return 0;
     }
     if (response.value("event").toString() != "video_interpolation_result" || accepted
-        || output.isEmpty() || !QFileInfo(output).isFile()
+        || !data.value("status").isString() || !data.value("output_path").isString() || output.isEmpty()
         || (status != "Finished" && status != "Finished, original file deleted")) {
         fail(tr("The video outcome could not be confirmed; inspect the output before retrying."), false);
         return 0;

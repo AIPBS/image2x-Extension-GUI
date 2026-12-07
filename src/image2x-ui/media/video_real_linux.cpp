@@ -204,8 +204,9 @@ int MainWindow::Video_RealNCNN(int row)
         return 0;
     }
     if (response.value("event").toString() != "video_real_result"
-        || accepted || (status != "Finished" && status != "Finished, original file deleted")
-        || output.isEmpty() || !QFileInfo(output).isFile()) {
+        || accepted || !data.value("status").isString()
+        || (status != "Finished" && status != "Finished, original file deleted")
+        || !data.value("output_path").isString() || output.isEmpty()) {
         fail(tr("The video outcome could not be confirmed; inspect the output before retrying."));
         return 0;
     }

@@ -19,4 +19,5 @@ pub(crate) mod prepare;
 pub(crate) mod real;
 pub(crate) mod scale;
 pub(crate) mod segment;
+pub(crate) mod terminal;
 pub(crate) mod upscale;

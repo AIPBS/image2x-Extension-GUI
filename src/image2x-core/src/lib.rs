@@ -86,7 +86,10 @@ fn video_response(
     use std::sync::Arc;
     let notice = Arc::new(AtomicBool::new(false));
     match run(&id, Arc::clone(&notice)) {
-        Ok(data) => Response::ok(id, event, data),
+        Ok(mut data) => {
+            video::terminal::classify(&mut data);
+            Response::ok(id, event, data)
+        }
         Err(message) => {
             let mut response = Response::error(id, message);
             if notice.load(Ordering::Acquire) {

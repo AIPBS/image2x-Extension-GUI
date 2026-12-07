@@ -9,6 +9,7 @@
   answers from the core's own slot table.
 
 ### Changed
+- Let the Rust core classify completed video outcomes.
 - Move still-picture processing and final output handling into the Rust core.
 - Move saved-list snapshot validation and restore decisions into the Rust core.
 - Move the frame-interpolation engine rows and the image save-format quality

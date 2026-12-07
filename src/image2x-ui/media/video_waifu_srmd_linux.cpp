@@ -232,7 +232,8 @@ int MainWindow::Video_WaifuSrmd_Whole(int rowNum, int engineIndex)
         return 0;
     }
     if (response.value("event").toString() != "video_upscale_result"
-        || accepted || output.isEmpty() || !QFileInfo(output).isFile()
+        || accepted || !data.value("status").isString()
+        || !data.value("output_path").isString() || output.isEmpty()
         || (status != "Finished" && status != "Finished, original file deleted")) {
         fail(tr("The video outcome could not be confirmed; inspect the output before retrying."), false);
         return 0;

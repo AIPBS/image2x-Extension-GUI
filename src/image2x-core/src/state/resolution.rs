@@ -47,6 +47,9 @@ pub enum Request {
         revision: u64,
         paths: Vec<String>,
     },
+    Reconcile {
+        original_operation_id: String,
+    },
     Clear,
     TemporarySet {
         owner: String,
@@ -179,7 +182,7 @@ pub fn execute(
     };
     let temporary = matches!(
         request,
-        Request::TemporarySet { .. } | Request::TemporaryRemove { .. }
+        Request::TemporarySet { .. } | Request::TemporaryRemove { .. } | Request::Reconcile { .. }
     );
     let previous = (!temporary).then(|| state.records.clone());
     let mut next = state.clone();
@@ -359,6 +362,60 @@ fn apply(state: &mut State, request: Request) -> Result<Value, String> {
                 .records
                 .retain(|record| !paths.contains(record.fullpath.as_str()));
             state.revision = next;
+        }
+        Request::Reconcile {
+            original_operation_id,
+        } => {
+            let (operation, result) = state
+                .operations
+                .get(&original_operation_id)
+                .cloned()
+                .ok_or("resolution operation outcome is unavailable")?;
+            if result.get("applied").and_then(Value::as_bool) != Some(true) {
+                return Ok(json!({"revision": state.revision, "reconciled": true,
+                                 "original_applied": false}));
+            }
+            match operation.get("action").and_then(Value::as_str) {
+                Some("temporary_remove") => {}
+                Some("temporary_set") => {
+                    let owner = operation
+                        .get("owner")
+                        .and_then(Value::as_str)
+                        .ok_or("invalid temporary resolution outcome")?;
+                    let fullpath = operation
+                        .get("record")
+                        .and_then(|record| record.get("fullpath"))
+                        .and_then(Value::as_str)
+                        .ok_or("invalid temporary resolution outcome")?;
+                    let key = state
+                        .temporary
+                        .iter()
+                        .find(|(_, (current, record))| {
+                            current == owner && record.fullpath == fullpath
+                        })
+                        .map(|(key, _)| key.clone())
+                        .ok_or("temporary resolution outcome is unavailable")?;
+                    state.temporary.remove(&key);
+                }
+                Some(_) => {
+                    if result.get("revision").and_then(Value::as_u64) != Some(state.revision) {
+                        return Err("resolution state changed".into());
+                    }
+                    let records: Vec<Record> = serde_json::from_value(
+                        result
+                            .get("previous_records")
+                            .cloned()
+                            .ok_or("resolution rollback data is unavailable")?,
+                    )
+                    .map_err(|_| "invalid resolution rollback data")?;
+                    state.revision = state
+                        .revision
+                        .checked_add(1)
+                        .ok_or("resolution revision overflow")?;
+                    state.records = records;
+                }
+                None => return Err("invalid resolution operation outcome".into()),
+            }
         }
         Request::Clear => {
             let next = state

@@ -10,8 +10,8 @@
 //! The driver owns work-list order, preparation, worker leases and job execution.
 //! Qt supplies choices for each claimed row and renders the resulting events.
 
-use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
@@ -100,8 +100,12 @@ pub enum DriverRequest {
         #[serde(default)]
         target_queue_id: Option<String>,
     },
-    Stop { target_queue_id: String },
-    Discard { target_queue_id: String },
+    Stop {
+        target_queue_id: String,
+    },
+    Discard {
+        target_queue_id: String,
+    },
     Reset,
 }
 
@@ -330,7 +334,9 @@ fn start(request: Start<'_>) -> Result<Value, String> {
             return Err(message);
         }
         release_temporary(driver)?;
-        let latest_epoch = epoch.unwrap_or(driver.latest_epoch).max(driver.latest_epoch);
+        let latest_epoch = epoch
+            .unwrap_or(driver.latest_epoch)
+            .max(driver.latest_epoch);
         *driver = Driver {
             mode: Mode::Advance,
             paths: paths.to_vec(),
@@ -558,11 +564,14 @@ fn run(phase: usize, row: usize, stop: bool) -> Result<Value, String> {
                 driver.pending = None;
                 driver.prepared = None;
                 driver.temporary = work.temporary.clone();
-                driver.workers.insert((phase, row), worker::Reservation {
-                    worker: work.worker,
-                    id: None,
-                    cancelled: false,
-                });
+                driver.workers.insert(
+                    (phase, row),
+                    worker::Reservation {
+                        worker: work.worker,
+                        id: None,
+                        cancelled: false,
+                    },
+                );
                 driver.mode = Mode::Advance;
                 Ok(json!({
                     "state": "run",
@@ -703,7 +712,7 @@ pub(crate) fn reset_for(queue_id: Option<&str>) -> Result<Value, String> {
             prepare::remove_temporary(&temporary)
                 .map_err(|detail| format!("temporary resolution removal failed: {detail}"))?;
         }
-        Ok(json!({}))
+        Ok(())
     })?;
     Ok(json!({}))
 }
@@ -712,7 +721,11 @@ pub fn execute(request: DriverRequest, application_directory: &Path) -> Result<V
     execute_scoped(request, application_directory, None)
 }
 
-pub(crate) fn execute_scoped(request: DriverRequest, application_directory: &Path, queue_id: Option<String>) -> Result<Value, String> {
+pub(crate) fn execute_scoped(
+    request: DriverRequest,
+    application_directory: &Path,
+    queue_id: Option<String>,
+) -> Result<Value, String> {
     match request {
         DriverRequest::Start {
             limit,
@@ -736,8 +749,17 @@ pub(crate) fn execute_scoped(request: DriverRequest, application_directory: &Pat
         DriverRequest::Poll { stop } => poll(stop),
         DriverRequest::Advance { stop, animation } => worker::advance(stop, animation),
         DriverRequest::Run { phase, row, stop } => run(phase, row, stop),
-        DriverRequest::Submit { phase, row, job, stop } => worker::submit(phase, row, job, stop),
-        DriverRequest::Reject { phase, row, message } => worker::reject(phase, row, message),
+        DriverRequest::Submit {
+            phase,
+            row,
+            job,
+            stop,
+        } => worker::submit(phase, row, job, stop),
+        DriverRequest::Reject {
+            phase,
+            row,
+            message,
+        } => worker::reject(phase, row, message),
         DriverRequest::Result {
             phase,
             row,
@@ -746,8 +768,11 @@ pub(crate) fn execute_scoped(request: DriverRequest, application_directory: &Pat
         } => report(phase, row, outcome, stop),
         DriverRequest::Settle { stop } => settle(stop),
         DriverRequest::Watch { confirmed } => Ok(json!({"stopped": confirmed || drained()?})),
-        DriverRequest::ForceRetry { animation_job, stop, target_queue_id } =>
-            retry::force_retry(animation_job, stop, target_queue_id.as_deref()),
+        DriverRequest::ForceRetry {
+            animation_job,
+            stop,
+            target_queue_id,
+        } => retry::force_retry(animation_job, stop, target_queue_id.as_deref()),
         DriverRequest::Stop { target_queue_id } => worker::request_stop(Some(&target_queue_id)),
         DriverRequest::Discard { target_queue_id } => reset_for(Some(&target_queue_id)),
         DriverRequest::Reset => reset(),

@@ -1,8 +1,8 @@
 //! Prepare a queue and its runtime preflight from a captured UI snapshot.
 
-use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|error| error.to_string())
@@ -26,19 +26,23 @@ pub(crate) fn run(
         return Ok(json!({"cancelled": true}));
     }
     let animation = &inputs["animation"];
-    let identity = animation["index"].as_u64()
+    let identity = animation["index"]
+        .as_u64()
         .and_then(|index| usize::try_from(index).ok())
-        .and_then(|index| crate::runtime::engine_identity::select(
-            crate::runtime::engine_identity::Workload::Gif, index,
-        ))
+        .and_then(|index| {
+            crate::runtime::engine_identity::select(
+                crate::runtime::engine_identity::Workload::Gif,
+                index,
+            )
+        })
         .map(|identity| json!({"engine": identity.engine, "model": identity.model}))
         .unwrap_or_else(|| json!({}));
     let mut settings = json!({});
     if animation["row_available"].as_bool() == Some(true) {
-        let devices = decode::<crate::engines::still::device_choices::Choices>(
-            &animation["device_choices"],
-        ).map(|choices| crate::engines::still::device_choices::plan(&choices))
-            .unwrap_or_else(|_| json!({}));
+        let devices =
+            decode::<crate::engines::still::device_choices::Choices>(&animation["device_choices"])
+                .map(|choices| crate::engines::still::device_choices::plan(&choices))
+                .unwrap_or_else(|_| json!({}));
         settings = crate::media::gif::settings::plan(&json!({
             "engine_index": animation["index"],
             "engine": identity["engine"].as_str().unwrap_or(""),
@@ -46,7 +50,8 @@ pub(crate) fn run(
             "widgets": animation["widgets"],
             "caffe": devices["caffe"]["settings"],
             "anime": devices["anime"]["settings"]
-        })).unwrap_or_else(|_| json!({}));
+        }))
+        .unwrap_or_else(|_| json!({}));
     }
     if cancelled() {
         return Ok(json!({"cancelled": true}));
@@ -56,7 +61,8 @@ pub(crate) fn run(
     queue["preparation"]["animation_engine"] = json!(settings["engine"].as_str().unwrap_or(""));
     queue["preparation"]["animation_model"] = json!(settings["model"].as_str().unwrap_or(""));
     let queue = decode::<crate::state::queue_driver::DriverRequest>(&queue)?;
-    let queue_data = crate::state::queue_driver::execute_scoped(queue, application, queue_id.clone())?;
+    let queue_data =
+        crate::state::queue_driver::execute_scoped(queue, application, queue_id.clone())?;
     let queue_response = json!({"ok": true, "event": "queue_driver", "data": queue_data});
     if cancelled() {
         reset(queue_id.as_deref())?;
@@ -73,27 +79,33 @@ pub(crate) fn run(
         reset(queue_id.as_deref())?;
         return Err("invalid work list".into());
     };
-    if phases.len() != 3 || phases[0].as_array().map(Vec::len) != Some(images.len())
+    if phases.len() != 3
+        || phases[0].as_array().map(Vec::len) != Some(images.len())
         || phases[1].as_array().map(Vec::len) != Some(gifs.len())
         || !phases[2].is_array()
     {
         reset(queue_id.as_deref())?;
         return Ok(json!({"queue_response": queue_response, "invalid_work_list": true}));
     }
-    let video = phases[2].as_array().is_some_and(|rows| rows.iter()
-        .any(|row| row["run"].as_bool() == Some(true)));
+    let video = phases[2]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["run"].as_bool() == Some(true)));
     let rows = |source: &[Value], phase: usize| -> Vec<Value> {
-        source.iter().zip(phases[phase].as_array().into_iter().flatten())
+        source
+            .iter()
+            .zip(phases[phase].as_array().into_iter().flatten())
             .map(|(row, work)| {
                 let mut row = row.clone();
                 row["run"] = work["run"].clone();
                 row
-            }).collect()
+            })
+            .collect()
     };
     let interpolation = decode::<crate::media::video::plan::interpolation::InterpolationPlan>(
         &inputs["interpolation"],
-    ).map(|plan| crate::media::video::plan::interpolation::plan(&plan))
-        .unwrap_or_else(|_| json!({}));
+    )
+    .map(|plan| crate::media::video::plan::interpolation::plan(&plan))
+    .unwrap_or_else(|_| json!({}));
     let mut runtime = inputs["runtime"].clone();
     runtime["gif"] = json!({
         "enabled": video, "rows": rows(gifs, 1),
@@ -102,7 +114,8 @@ pub(crate) fn run(
         "model": settings["model"].as_str().unwrap_or("")
     });
     runtime["video"]["enabled"] = json!(video);
-    runtime["video"]["interpolation_engine"] = json!(interpolation["engine"].as_str().unwrap_or(""));
+    runtime["video"]["interpolation_engine"] =
+        json!(interpolation["engine"].as_str().unwrap_or(""));
     runtime["video"]["interpolation_model"] = json!(interpolation["model"].as_str().unwrap_or(""));
     if images.is_empty() {
         runtime["image"]["has_still"] = json!(false);
@@ -110,11 +123,17 @@ pub(crate) fn run(
         object.remove("image");
     }
     let preflight = |runtime: &Value| -> Result<Value, String> {
-        Ok(crate::runtime::preflight::run(application, decode(runtime)?))
+        Ok(crate::runtime::preflight::run(
+            application,
+            decode(runtime)?,
+        ))
     };
     let mut result = match preflight(&runtime) {
         Ok(result) => result,
-        Err(error) => { reset(queue_id.as_deref())?; return Err(error); }
+        Err(error) => {
+            reset(queue_id.as_deref())?;
+            return Err(error);
+        }
     };
     if cancelled() {
         reset(queue_id.as_deref())?;
@@ -131,7 +150,10 @@ pub(crate) fn run(
             "enabled": video, "rows": rows(images, 0)
         })) {
             Ok(request) => request,
-            Err(error) => { reset(queue_id.as_deref())?; return Err(error); }
+            Err(error) => {
+                reset(queue_id.as_deref())?;
+                return Err(error);
+            }
         };
         let scan = match crate::media::apng::scan::scan_cancellable(&request, || cancelled()) {
             Ok(scan) => scan,
@@ -150,7 +172,10 @@ pub(crate) fn run(
         runtime["image"] = image;
         result = match preflight(&runtime) {
             Ok(result) => result,
-            Err(error) => { reset(queue_id.as_deref())?; return Err(error); }
+            Err(error) => {
+                reset(queue_id.as_deref())?;
+                return Err(error);
+            }
         };
         if cancelled() {
             reset(queue_id.as_deref())?;
@@ -160,8 +185,7 @@ pub(crate) fn run(
             reset(queue_id.as_deref())?;
         }
     }
-    if result["allowed"].as_bool() == Some(true)
-        && queue_data["initial_count"].as_u64() == Some(0)
+    if result["allowed"].as_bool() == Some(true) && queue_data["initial_count"].as_u64() == Some(0)
     {
         reset(queue_id.as_deref())?;
     }

@@ -394,7 +394,6 @@ void MainWindow::FinishQueueStartup(const QJsonObject &snapshot, const QJsonObje
         .value("device_choices").toObject().value("anime_device_text").toString();
     if (ui->lineEdit_GPUs_Anime4k->text() == capturedAnime && result.value("anime_device_text").isString())
         ui->lineEdit_GPUs_Anime4k->setText(result.value("anime_device_text").toString());
-    on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished();
     ui->checkBox_ReplaceOriginalFile->setEnabled(0);
     ui->groupBox_CustRes->setEnabled(0);
     ui->checkBox_DisableResize_gif->setEnabled(0);

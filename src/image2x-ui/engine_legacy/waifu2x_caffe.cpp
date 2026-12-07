@@ -97,10 +97,6 @@ void MainWindow::on_comboBox_ProcessMode_Waifu2xCaffe_currentIndexChanged(int)
 }
 //读取多显卡设定
 
-void MainWindow::on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished()
-{
-}
-
 void MainWindow::on_pushButton_VerifyGPUsConfig_Waifu2xCaffe_clicked()
 {
     DeviceControl::verify(backendClient, ui->lineEdit_MultiGPUInfo_Waifu2xCaffe, QStringLiteral("caffe"),

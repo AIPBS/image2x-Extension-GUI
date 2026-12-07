@@ -846,7 +846,6 @@ private slots:
 
     void on_lineEdit_GPUs_Anime4k_editingFinished();
 
-    void on_lineEdit_MultiGPUInfo_Waifu2xCaffe_editingFinished();
 
     void on_pushButton_VerifyGPUsConfig_Anime4k_clicked();
 

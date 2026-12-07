@@ -29,7 +29,7 @@ fn selected_key(model: &Value, entries: &Value, values: &Value) -> Result<String
     }
     let entries = entries.as_object().ok_or("invalid model entries")?;
     let key = if model["select_fallback"] == "last" {
-        entries.keys().last()
+        entries.keys().next_back()
     } else {
         entries.keys().next()
     };

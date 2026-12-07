@@ -418,17 +418,23 @@ fn finish(phase: usize, row: usize, response: Value) -> Result<(), String> {
         && classified
         && matches!(status, "Finished" | "Finished, original file deleted")
         && data["output_path"].as_str().is_some_and(|path| !path.is_empty());
-    let row_status = if cancelled {
-        "Interrupted"
+    let row_outcome = if cancelled {
+        "cancelled"
     } else if success {
-        status
+        "finished"
     } else {
-        "Failed"
+        "failed"
+    };
+    let row_status = match row_outcome {
+        "cancelled" => "Interrupted",
+        "finished" => status,
+        _ => "Failed",
     };
     with_driver(|driver| {
         driver.events.push(json!({"kind":"job_result", "phase":phase,
             "row":row, "response":response, "stopped":stopped, "cancelled":cancelled,
-            "worker":worker, "job_id":job_id, "row_status":row_status}));
+            "worker":worker, "job_id":job_id, "row_outcome":row_outcome,
+            "row_status":row_status}));
         Ok(())
     })?;
     // Release only after the job call has returned, even for failure or stop.

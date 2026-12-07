@@ -46,11 +46,28 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
     const bool cancelled = event.value("cancelled").toBool();
     const QString jobId = event.value("job_id").toString();
     const bool idMatches = !jobId.isEmpty() && response.value("id").toString() == jobId;
+    QString expectedEvent;
+    if (worker == "waifu2x-ncnn-vulkan-image") expectedEvent = "waifu2x_image_result";
+    else if (worker == "anime4k-image" || worker == "waifu2x-converter-image") expectedEvent = "anime4k_still_result";
+    else if (worker == "srmd-ncnn-vulkan-image" || worker == "srmd-cuda-image" || worker == "waifu2x-caffe-image") expectedEvent = "srmd_image_result";
+    else if (worker == "realsr-ncnn-vulkan-image" || worker == "realcugan-ncnn-vulkan-image") expectedEvent = "real_image_result";
+    else if (worker == "realesrgan-ncnn-vulkan-image") expectedEvent = "realesrgan_still_result";
+    else if (worker == "apng-image" || worker == "apng-animation") expectedEvent = "apng_result";
+    else if (worker == "realcugan-ncnn-vulkan-gif") expectedEvent = "gif_result";
+    else if (worker == "video-real-ncnn") expectedEvent = "video_real_result";
+    else if (worker == "video-interpolation") expectedEvent = "video_interpolation_result";
+    else if (worker == "video-waifu-srmd-whole" || worker == "video-waifu-srmd-segmented") expectedEvent = "video_upscale_result";
+    const bool correctEvent = !expectedEvent.isEmpty()
+        && response.value("event").toString() == expectedEvent;
     if (!event.value("uhd_reported").toBool() && data.value("automatic_uhd").toBool())
         emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     const bool picture = phase == 0 && worker != QStringLiteral("apng-image");
-    if (picture && response.value("ok").toBool() && correctEvent && idMatches
-        && data.value("succeeded").toBool()) {
+    const QString rowStatus = event.value("row_status").toString();
+    const QString rowOutcome = event.value("row_outcome").toString();
+    const bool finished = rowOutcome == QStringLiteral("finished");
+    const bool interrupted = rowOutcome == QStringLiteral("cancelled");
+    bool pictureDiagnosticReported = false;
+    if (picture && finished && response.value("ok").toBool() && correctEvent && idMatches) {
         const QString original = Table_model_image->item(row, 2)->text();
         if (data.value("alpha_reprocessed").toBool() || data.value("retried_alpha").toBool()) {
             const QString prefix = tr("Since the Alpha channel in the resulting image is lost, this image will be reprocessed to fix it:[") + original;
@@ -60,44 +77,48 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
                 ? tr("].\nIf the reprocessing happens a lot, you should consider enable [Always pre-process images with Alpha Channel] in [Additional settings].")
                 : QStringLiteral("].")));
         }
-        DisplayStillImageOutcome(row, data);
-        return;
     }
-    if (picture) {
-        if (cancelled && (worker == "anime4k-image" || worker == "waifu2x-converter-image")) {
-            emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(row, "Interrupted");
-            return;
-        }
+    if (picture && !interrupted) {
         QString diagnostic = data.value("diagnostic").toString();
         if (diagnostic.isEmpty()) diagnostic = data.value("message").toString();
         QString message;
-        if (data.value("code").toString() == QStringLiteral("custom_resolution")) {
+        if (finished && !diagnostic.isEmpty()) {
+            message = diagnostic;
+        } else if (!diagnostic.isEmpty()
+                   && data.value("code").toString() == QStringLiteral("custom_resolution")) {
             const bool read = worker == "realsr-ncnn-vulkan-image"
                 || worker == "srmd-ncnn-vulkan-image" || worker == "srmd-cuda-image"
                 || worker == "waifu2x-caffe-image";
             message = (read ? tr("Unable to read custom resolution: ")
                             : tr("Unable to inspect custom resolution: ")) + diagnostic;
-        } else if (data.value("code").toString() == QStringLiteral("distinct_gpu_ids")) {
+        } else if (!diagnostic.isEmpty()
+                   && data.value("code").toString() == QStringLiteral("distinct_gpu_ids")) {
             message = tr("Enter distinct numeric Real-CUGAN GPU IDs.");
-        } else if (diagnostic == QStringLiteral("Invalid Converter block size.")) {
+        } else if (!diagnostic.isEmpty() && diagnostic == QStringLiteral("Invalid Converter block size.")) {
             message = tr("Invalid Converter block size.");
-        } else if (diagnostic == QStringLiteral("Invalid Converter processor.")) {
+        } else if (!diagnostic.isEmpty() && diagnostic == QStringLiteral("Invalid Converter processor.")) {
             message = tr("Invalid Converter processor.");
-        } else if (diagnostic == QStringLiteral("No Converter processor is enabled.")) {
+        } else if (!diagnostic.isEmpty() && diagnostic == QStringLiteral("No Converter processor is enabled.")) {
             message = tr("No Converter processor is enabled.");
-        } else if (diagnostic == QStringLiteral("Invalid Caffe GPU settings.")) {
+        } else if (!diagnostic.isEmpty() && diagnostic == QStringLiteral("Invalid Caffe GPU settings.")) {
             message = tr("Invalid Caffe GPU settings.");
-        } else if (diagnostic == QStringLiteral("Invalid Caffe model or processor.")) {
+        } else if (!diagnostic.isEmpty() && diagnostic == QStringLiteral("Invalid Caffe model or processor.")) {
             message = tr("Invalid Caffe model or processor.");
-        } else if (worker == "realesrgan-ncnn-vulkan-image") {
+        } else if (!diagnostic.isEmpty() && worker == "realesrgan-ncnn-vulkan-image") {
             message = tr("Unable to process the image: ") + diagnostic;
-        } else if (worker == "anime4k-image" || worker == "waifu2x-converter-image") {
+        } else if (!diagnostic.isEmpty()
+                   && (worker == "anime4k-image" || worker == "waifu2x-converter-image")) {
             message = tr("Unable to scale the picture.") + " " + diagnostic;
-        } else {
+        } else if (!diagnostic.isEmpty()) {
             message = tr("Unable to scale the picture: ") + diagnostic;
         }
-        Image_ProcessingFailed(row, message);
-        return;
+        if (!message.isEmpty()) {
+            if (!finished && !interrupted)
+                message += tr(" The original file was retained: ")
+                    + Table_model_image->item(row, 2)->text();
+            emit Send_TextBrowser_NewMessage(message);
+            pictureDiagnosticReported = true;
+        }
     }
     for (const QString &field : {QStringLiteral("warning"), QStringLiteral("audio_warning"),
                                   QStringLiteral("recovery_notice")}) {
@@ -152,9 +173,6 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
                             || diagnostic == QStringLiteral("Invalid GIF engine settings."))) {
         diagnostic = tr("Invalid GIF engine settings.");
     }
-    const QString rowStatus = event.value("row_status").toString();
-    const bool finished = rowStatus == QStringLiteral("Finished")
-        || rowStatus == QStringLiteral("Finished, original file deleted");
     if (phase == 2 && cancelled)
         emit Send_TextBrowser_NewMessage(tr("Stop was accepted; see the diagnostic for cleanup and retained data."));
     if (phase == 2 && response.value("ok").toBool() && !finished)
@@ -168,7 +186,10 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
         else if (phase == 2) diagnostic = tr("Video processing failed.");
         else diagnostic = tr("Unable to scale the picture.");
     }
-    if (!diagnostic.isEmpty()) {
+    if (picture && !finished && !interrupted && !diagnostic.isEmpty())
+        diagnostic += tr(" The original file was retained: ")
+            + Table_model_image->item(row, 2)->text();
+    if (!diagnostic.isEmpty() && !pictureDiagnosticReported) {
         if (finished && worker.startsWith("apng-")) {
             const QStandardItemModel *model = phase == 0 ? Table_model_image : Table_model_gif;
             const QStandardItem *item = model->item(row, 2);
@@ -181,5 +202,7 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
     if (phase == 0) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(row, rendered);
     else if (phase == 1) emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(row, rendered);
     else emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(row, rendered);
-    if (!(interrupted && phase == 2)) emit Send_progressbar_Add();
+    if (!(interrupted && (phase == 2
+            || (picture && (worker == "anime4k-image" || worker == "waifu2x-converter-image")))))
+        emit Send_progressbar_Add();
 }

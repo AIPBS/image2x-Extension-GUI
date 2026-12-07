@@ -78,13 +78,40 @@ MainWindow::MainWindow(QWidget *parent)
             finishCleanupUnknown = true;
             emit Send_TextBrowser_NewMessage(tr("The finish-action backend stopped; guarded cleanup was requested."));
         }
-        if (!isAlreadyClosed && Waifu2xMain.isRunning()) {
-            if (!waifu2x_STOP) {
-                emit Send_TextBrowser_NewMessage(tr("The backend stopped; the active queue was interrupted."));
-                on_pushButton_Stop_clicked();
+        if (!isAlreadyClosed && queueActive.exchange(false)) {
+            if (queueRunAbort) queueRunAbort->store(true);
+            queueStarting = false;
+            ui->groupBox_FileList->setEnabled(true);
+            queueBackendLost.store(true);
+            ++queueEpoch;
+            waifu2x_STOP = true;
+            backendClient->setImageJobsStopped(true);
+            backendClient->invalidateProgressEstimates();
+            currentFileGeneration = ++currentFileIssued;
+            currentFileSelected = 0;
+            currentFileQueuedItems.clear();
+            ui->groupBox_CurrentFile->setVisible(false);
+            isStart_CurrentFile = false;
+            QSet<quint64> started;
+            {
+                QMutexLocker lock(&queueRowsMutex);
+                started = queueStartedRows;
+                queueStartedRows.clear();
             }
+            int phase = 0;
+            for (QStandardItemModel *model : {Table_model_image, Table_model_gif, Table_model_video}) {
+                for (int row = 0; row < model->rowCount(); ++row) {
+                    QStandardItem *status = model->item(row, 1);
+                    const quint64 key = (quint64(phase) << 32) | quint32(row);
+                    if (status && (started.contains(key) || status->text() == QStringLiteral("Processing")))
+                        status->setText(QStringLiteral("Interrupted"));
+                }
+                ++phase;
+            }
+            emit Send_TextBrowser_NewMessage(tr("The backend stopped; the active queue was interrupted."));
+            Waifu2x_Finished_manual();
             QTimer::singleShot(0, this, [this] {
-                if (!isAlreadyClosed && !backendClient->restartForRecovery())
+                if (!isAlreadyClosed && !backendClient->restartAsync())
                     emit Send_TextBrowser_NewMessage(tr("Unable to restart the backend."));
             });
         }
@@ -355,6 +382,7 @@ MainWindow::~MainWindow()
     // Detection workers own their request until the backend confirms completion.
     for (QFuture<int> &worker : gpuDetectionFutures) worker.waitForFinished();
     inputDiscoveryStop.store(true);
+    if (queueStarting && queueRunAbort) queueRunAbort->store(true);
     // The discovery worker retains the backend until its bounded request completes.
     inputDiscoveryFuture.waitForFinished();
     // The worker uses the backend until its bounded request returns.
@@ -459,6 +487,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 int MainWindow::Auto_Save_Settings_Watchdog(bool)
 {
+    queueStartupFuture.waitForFinished();
     Waifu2xMain.waitForFinished();
     //====
     // 确保关闭窗口后应用真正退出(而非卡在无按钮的Closing对话框)。
@@ -562,6 +591,13 @@ void MainWindow::on_pushButton_ClearList_clicked()
 */
 void MainWindow::on_pushButton_Stop_clicked()
 {
+    if (queueStarting) {
+        waifu2x_STOP = true;
+        if (queueRunAbort) queueRunAbort->store(true);
+        pushButton_Stop_setEnabled_self(0);
+        emit TextBrowser_NewMessage(tr("Trying to stop, please wait..."));
+        return;
+    }
     if(Waifu2xMain.isRunning()==false)return;
     backendClient->invalidateProgressEstimates();
     currentFileGeneration = ++currentFileIssued;
@@ -570,31 +606,43 @@ void MainWindow::on_pushButton_Stop_clicked()
     pushButton_Stop_setEnabled_self(0);//隐藏stop button
     waifu2x_STOP = true;
     backendClient->setImageJobsStopped(true);
+    const auto abort = queueRunAbort;
+    const quint64 stopEpoch = queueEpoch.load();
+    QtConcurrent::run([this, abort, stopEpoch] {
+        backendClient->runRequestBlocking({
+            {"type", "queue_driver"}, {"id", "queue-stop"}, {"action", "stop"},
+            {"target_queue_id", QString::number(stopEpoch)}},
+            3000, nullptr, abort.get());
+    });
     emit TextBrowser_NewMessage(tr("Trying to stop, please wait..."));
-    QtConcurrent::run(this, &MainWindow::Wait_waifu2x_stop);
+    QtConcurrent::run(this, &MainWindow::Wait_waifu2x_stop, queueEpoch.load(), Waifu2xMain, queueRunAbort);
 }
 /*
 等待处理线程完全停止
 */
-void MainWindow::Wait_waifu2x_stop()
+void MainWindow::Wait_waifu2x_stop(quint64 epoch, QFuture<int> worker,
+                                  std::shared_ptr<std::atomic_bool> abort)
 {
     while(true)
     {
+        if (queueBackendLost.load() || queueEpoch.load() != epoch) return;
         const QJsonObject response = backendClient->runRequestBlocking({
             {QStringLiteral("type"), QStringLiteral("queue_driver")},
             {QStringLiteral("id"), QStringLiteral("stop-watch")},
             {QStringLiteral("action"), QStringLiteral("watch")}
-        }, 3000);
+        }, 3000, nullptr, abort.get());
         const QJsonObject data = response.value(QStringLiteral("data")).toObject();
+        if (queueBackendLost.load() || queueEpoch.load() != epoch) return;
         if (response.value(QStringLiteral("ok")).toBool()
             && response.value(QStringLiteral("event")).toString() == QStringLiteral("queue_driver")
             && data.value(QStringLiteral("stopped")).isBool()
             && data.value(QStringLiteral("stopped")).toBool())
         {
-            Waifu2xMain.waitForFinished();
+            worker.waitForFinished();
+            if (queueBackendLost.load() || queueEpoch.load() != epoch) return;
             while(true)
             {
-                if(Waifu2xMain.isRunning()==false)break;
+                if(!worker.isRunning())break;
                 Delay_msec_sleep(300);
             }
             emit TextBrowser_NewMessage(tr("Processing of files has stopped."));
@@ -603,7 +651,7 @@ void MainWindow::Wait_waifu2x_stop()
         }
         Delay_msec_sleep(300);
     }
-    emit Send_Waifu2x_Finished_manual();
+    if (queueEpoch.load() == epoch) emit Send_Waifu2x_Finished_manual();
 }
 /*
 从tableview移除item
@@ -1529,60 +1577,63 @@ void MainWindow::on_pushButton_ForceRetry_clicked()
         QMutexLocker lock(&animationRetryMutex);
         animationJob = animationRetryJob;
     }
-    if (!animationJob.isEmpty()) {
-        if (waifu2x_STOP || QProcess_stop || !isForceRetryEnabled) return;
-        const QString id = QStringLiteral("animation-retry-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const QJsonObject result = backendClient->runRequestBlocking({
-            {"type", "animation_force_retry"}, {"id", id}, {"job_id", animationJob}}, 3000);
-        if (result.value("id").toString() != id || !result.value("ok").toBool()
-            || result.value("event").toString() != QStringLiteral("animation_force_retry")
-            || !result.value("data").toObject().value("accepted").toBool()) {
+    const QString requestId = QStringLiteral("image-retry-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const quint64 epoch = queueEpoch.load();
+    const auto abort = queueRunAbort;
+    const QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("queue_driver")},
+        {QStringLiteral("id"), requestId},
+        {QStringLiteral("action"), QStringLiteral("force_retry")},
+        {QStringLiteral("animation_job"), animationJob},
+        {QStringLiteral("stop"), waifu2x_STOP.load() || QProcess_stop},
+        {QStringLiteral("target_queue_id"), QString::number(epoch)}
+    };
+    ui->pushButton_ForceRetry->setEnabled(false);
+    QtConcurrent::run([this, request, requestId, epoch, abort] {
+        const QJsonObject result = backendClient->runRequestBlocking(request, 3000, nullptr, abort.get());
+        QMetaObject::invokeMethod(this, [this, result, requestId, epoch] {
+            if (queueEpoch.load() != epoch) return;
+            FinishQueueForceRetry(result, requestId);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::FinishQueueForceRetry(const QJsonObject &result, const QString &requestId)
+{
+    const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+    const QString family = data.value(QStringLiteral("family")).toString();
+    if (result.value(QStringLiteral("id")).toString() != requestId
+        || !result.value(QStringLiteral("ok")).toBool()
+        || result.value(QStringLiteral("event")).toString() != QStringLiteral("queue_driver")
+        || !data.value(QStringLiteral("allowed")).isBool()) {
+        ui->pushButton_ForceRetry->setEnabled(true);
+        emit Send_TextBrowser_NewMessage(tr("Unable to plan forced retry: ")
+            + data.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (!data.value(QStringLiteral("allowed")).toBool()) {
+        ui->pushButton_ForceRetry->setEnabled(true);
+        emit Send_TextBrowser_NewMessage(tr("Force retry is disabled when processing Video or GIF."));
+        return;
+    }
+    if (data.value(QStringLiteral("animation")).toBool()) {
+        ui->pushButton_ForceRetry->setEnabled(true);
+        if (!data.value(QStringLiteral("accepted")).toBool()) {
             emit Send_TextBrowser_NewMessage(tr("Unable to confirm animation force retry."));
             return;
         }
         emit Send_TextBrowser_NewMessage(tr("Force retry."));
         return;
     }
-    const QJsonObject response = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("queue_progress")},
-        {QStringLiteral("id"), QStringLiteral("force-retry")},
-        {QStringLiteral("action"), QStringLiteral("force_retry")},
-        {QStringLiteral("enabled"), isForceRetryEnabled},
-        {QStringLiteral("attempts"), ForceRetryCount}
-    }, 3000);
-    const QJsonObject retry = response.value(QStringLiteral("data")).toObject();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || !retry.value(QStringLiteral("allowed")).isBool()
-        || !retry.value(QStringLiteral("attempts")).isDouble())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Unable to plan forced retry: ")
-            + retry.value(QStringLiteral("message")).toString());
-        return;
-    }
-    if (!retry.value(QStringLiteral("allowed")).toBool())
-    {
-        emit Send_TextBrowser_NewMessage(tr("Force retry is disabled when processing Video or GIF."));
-        return;
-    }
-    //==========
-    ui->pushButton_ForceRetry->setEnabled(0);
-    //========
-    ForceRetryCount = retry.value(QStringLiteral("attempts")).toInt();
-    const QString requestId = QStringLiteral("image-retry-%1")
-        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QJsonObject result = backendClient->runRequestBlocking({
-        {QStringLiteral("type"), QStringLiteral("image_force_retry")},
-        {QStringLiteral("id"), requestId},
-        {QStringLiteral("engine_index"), ui->comboBox_Engine_Image->currentIndex()}
-    }, 3000);
-    const QJsonObject data = result.value(QStringLiteral("data")).toObject();
-    const QString family = data.value(QStringLiteral("family")).toString();
     const bool confirmed = result.value(QStringLiteral("id")).toString() == requestId
         && result.value(QStringLiteral("ok")).toBool()
-        && result.value(QStringLiteral("event")).toString() == QStringLiteral("image_force_retry")
         && data.value(QStringLiteral("jobs")).isDouble()
+        && data.value(QStringLiteral("attempts")).isDouble()
         && !family.isEmpty();
+    if (data.value(QStringLiteral("attempts")).isDouble())
+        ForceRetryCount = data.value(QStringLiteral("attempts")).toInt();
+    ui->pushButton_ForceRetry->setEnabled(0);
     if (family == QStringLiteral("deferred"))
     {
         if (!confirmed)

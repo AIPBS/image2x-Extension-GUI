@@ -384,19 +384,59 @@ fn run(
 }
 
 fn finish(phase: usize, row: usize, response: Value) -> Result<(), String> {
-    let stopped = with_driver(|driver| {
+    let (stopped, cancelled, worker, job_id) = with_driver(|driver| {
         let worker = driver.workers.get(&(phase, row));
         let cancelled = worker.is_some_and(|worker| worker.cancelled);
         let name = worker.map(|worker| worker.worker).unwrap_or_default();
         let job_id = worker.and_then(|worker| worker.id.as_deref());
-        driver
-            .events
-            .push(json!({"kind":"job_result", "phase":phase,
-            "row":row, "response":response, "stopped":driver.stopped,
-            "cancelled":cancelled, "worker":name, "job_id":job_id}));
-        Ok(driver.stopped)
+        Ok((driver.stopped, cancelled, name, job_id.map(str::to_owned)))
+    })?;
+    let data = response.get("data").unwrap_or(&Value::Null);
+    let status = data.get("status").and_then(Value::as_str).unwrap_or("");
+    let expected_event = match worker {
+        "waifu2x-ncnn-vulkan-image" => "waifu2x_image_result",
+        "anime4k-image" | "waifu2x-converter-image" => "anime4k_still_result",
+        "srmd-ncnn-vulkan-image" | "srmd-cuda-image" | "waifu2x-caffe-image" => "srmd_image_result",
+        "realsr-ncnn-vulkan-image" | "realcugan-ncnn-vulkan-image" => "real_image_result",
+        "realesrgan-ncnn-vulkan-image" => "realesrgan_still_result",
+        "apng-image" | "apng-animation" => "apng_result",
+        "realcugan-ncnn-vulkan-gif" => "gif_result",
+        "video-real-ncnn" => "video_real_result",
+        "video-interpolation" => "video_interpolation_result",
+        "video-waifu-srmd-whole" | "video-waifu-srmd-segmented" => "video_upscale_result",
+        _ => "",
+    };
+    let classification = data.get("classification");
+    let classified = classification.is_none()
+        || (classification.is_some_and(Value::is_object)
+            && classification["success"].as_bool() == Some(true)
+            && classification["status"].as_str() == Some(status));
+    let success = response["ok"].as_bool() == Some(true)
+        && response["event"].as_str() == Some(expected_event)
+        && !expected_event.is_empty()
+        && response["id"].as_str() == job_id.as_deref()
+        && classified
+        && matches!(status, "Finished" | "Finished, original file deleted")
+        && data["output_path"].as_str().is_some_and(|path| !path.is_empty());
+    let row_status = if cancelled {
+        "Interrupted"
+    } else if success {
+        status
+    } else {
+        "Failed"
+    };
+    with_driver(|driver| {
+        driver.events.push(json!({"kind":"job_result", "phase":phase,
+            "row":row, "response":response, "stopped":stopped, "cancelled":cancelled,
+            "worker":worker, "job_id":job_id, "row_status":row_status}));
+        Ok(())
     })?;
     // Release only after the job call has returned, even for failure or stop.
-    report(phase, row, RowOutcome::Finished, stopped)?;
+    report(
+        phase,
+        row,
+        if cancelled { RowOutcome::Cancelled } else if success { RowOutcome::Finished } else { RowOutcome::Failed },
+        stopped,
+    )?;
     Ok(())
 }

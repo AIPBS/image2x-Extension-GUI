@@ -46,18 +46,6 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
     const bool cancelled = event.value("cancelled").toBool();
     const QString jobId = event.value("job_id").toString();
     const bool idMatches = !jobId.isEmpty() && response.value("id").toString() == jobId;
-    QString expectedEvent;
-    if (worker == "waifu2x-ncnn-vulkan-image") expectedEvent = "waifu2x_image_result";
-    else if (worker == "anime4k-image" || worker == "waifu2x-converter-image") expectedEvent = "anime4k_still_result";
-    else if (worker == "srmd-ncnn-vulkan-image" || worker == "srmd-cuda-image" || worker == "waifu2x-caffe-image") expectedEvent = "srmd_image_result";
-    else if (worker == "realsr-ncnn-vulkan-image" || worker == "realcugan-ncnn-vulkan-image") expectedEvent = "real_image_result";
-    else if (worker == "realesrgan-ncnn-vulkan-image") expectedEvent = "realesrgan_still_result";
-    else if (worker == "apng-image" || worker == "apng-animation") expectedEvent = "apng_result";
-    else if (worker == "realcugan-ncnn-vulkan-gif") expectedEvent = "gif_result";
-    else if (worker == "video-real-ncnn") expectedEvent = "video_real_result";
-    else if (worker == "video-interpolation") expectedEvent = "video_interpolation_result";
-    else if (worker == "video-waifu-srmd-whole" || worker == "video-waifu-srmd-segmented") expectedEvent = "video_upscale_result";
-    const bool correctEvent = !expectedEvent.isEmpty() && response.value("event").toString() == expectedEvent;
     if (!event.value("uhd_reported").toBool() && data.value("automatic_uhd").toBool())
         emit Send_TextBrowser_NewMessage(tr("UHD input detected, UHD Mode is automatically enabled."));
     const bool picture = phase == 0 && worker != QStringLiteral("apng-image");
@@ -164,17 +152,9 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
                             || diagnostic == QStringLiteral("Invalid GIF engine settings."))) {
         diagnostic = tr("Invalid GIF engine settings.");
     }
-    const QString status = data.value("status").toString();
-    const QJsonValue classification = data.value("classification");
-    const bool classified = classification.isUndefined()
-        || (classification.isObject()
-            && classification.toObject().value("success").toBool()
-            && classification.toObject().value("status").toString() == status);
-    const bool finished = response.value("ok").toBool() && correctEvent && idMatches && !cancelled
-        && classified
-        && (status == QStringLiteral("Finished")
-            || status == QStringLiteral("Finished, original file deleted"))
-        && !data.value("output_path").toString().isEmpty();
+    const QString rowStatus = event.value("row_status").toString();
+    const bool finished = rowStatus == QStringLiteral("Finished")
+        || rowStatus == QStringLiteral("Finished, original file deleted");
     if (phase == 2 && cancelled)
         emit Send_TextBrowser_NewMessage(tr("Stop was accepted; see the diagnostic for cleanup and retained data."));
     if (phase == 2 && response.value("ok").toBool() && !finished)
@@ -197,9 +177,7 @@ void MainWindow::DisplayQueueJobResult(const QJsonObject &event)
             emit Send_TextBrowser_NewMessage(diagnostic);
         }
     }
-    const bool interrupted = cancelled;
-    const QString rendered = finished ? status : interrupted ? QStringLiteral("Interrupted")
-                                                      : QStringLiteral("Failed");
+    const QString rendered = rowStatus;
     if (phase == 0) emit Send_Table_image_ChangeStatus_rowNumInt_statusQString(row, rendered);
     else if (phase == 1) emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(row, rendered);
     else emit Send_Table_video_ChangeStatus_rowNumInt_statusQString(row, rendered);

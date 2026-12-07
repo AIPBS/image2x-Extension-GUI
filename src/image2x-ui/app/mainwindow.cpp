@@ -353,7 +353,7 @@ MainWindow::MainWindow(QWidget *parent)
     //=====================================
     Set_Font_fixed();//固定字体
     //=====================================
-    QtConcurrent::run(this, &MainWindow::DeleteErrorLog_Waifu2xCaffe);//删除Waifu2xCaffe生成的错误日志
+    DeleteErrorLog_Waifu2xCaffe();
     QtConcurrent::run(this, &MainWindow::Del_TempBatFile);//删除bat文件缓存
     AutoUpdate = QtConcurrent::run(this, &MainWindow::CheckUpadte_Auto);//自动检查更新线程
     SystemShutDown_isAutoShutDown();//上次是否自动关机

@@ -70,6 +70,9 @@ pub enum FileOperation {
     ListDirectory {
         path: String,
     },
+    DeleteCaffeErrorLogs {
+        path: String,
+    },
     Trash {
         path: String,
     },
@@ -240,6 +243,14 @@ pub fn execute(operation: &FileOperation) -> io::Result<Value> {
         }
         FileOperation::ListDirectory { path } => {
             return Ok(json!({"names": crate::files::discovery::list_directory(path)?}));
+        }
+        FileOperation::DeleteCaffeErrorLogs { path } => {
+            for entry in fs::read_dir(checked_path(path)?)? {
+                let entry = entry?;
+                if entry.path().to_string_lossy().contains("error_log_") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
         }
         FileOperation::Trash { path } => {
             let path = checked_path(path)?;

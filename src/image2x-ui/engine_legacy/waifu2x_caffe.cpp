@@ -44,22 +44,15 @@ bool MainWindow::isWaifu2xCaffeEnabled()
 */
 void MainWindow::DeleteErrorLog_Waifu2xCaffe()
 {
-    QStringList FileNameList;
-    if (!file_getFileNames_in_Folder_nofilter(Current_Path, &FileNameList))
+    if (!backendClient)
         return;
-    QString Full_Path_File = "";
-    if(!FileNameList.isEmpty())
-    {
-        for(int i = 0; i < FileNameList.size(); i++)
-        {
-            QString tmp = FileNameList.at(i);
-            Full_Path_File = Current_Path + "/" + tmp;
-            if(Full_Path_File.contains("error_log_"))
-            {
-                QFile::remove(Full_Path_File);
-            }
-        }
-    }
+    const QJsonObject request{
+        {QStringLiteral("type"), QStringLiteral("file_operation")},
+        {QStringLiteral("id"), QStringLiteral("caffe-error-logs")},
+        {QStringLiteral("operation"), QStringLiteral("delete_caffe_error_logs")},
+        {QStringLiteral("path"), Current_Path}
+    };
+    backendClient->runRequestBlocking(request, 120000);
 }
 
 void MainWindow::on_checkBox_EnableMultiGPU_Waifu2xCaffe_stateChanged(int)

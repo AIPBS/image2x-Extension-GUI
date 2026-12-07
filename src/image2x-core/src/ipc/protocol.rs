@@ -125,8 +125,11 @@ pub const CAPABILITIES: &[&str] = &[
     "image_force_retry",
     "widget_policy",
     "device_control",
+    "device_choices",
+    "still_slot_choices",
     "anime4k_devices",
     "gif_plan",
+    "animation_settings",
     "caffe_selection",
     "video_upscale_plan",
     "video_real_plan",
@@ -154,6 +157,8 @@ pub fn transport_budget() -> Value {
             "capabilities": 3000,
             "engine_identity": 3000,
             "device_control": 3000,
+            "device_choices": 3000,
+            "still_slot_choices": 3000,
             "anime4k_devices": 3000,
             "animation_gpu_selection": 3000,
             "queue_frame_retries": 3000,
@@ -165,6 +170,7 @@ pub fn transport_budget() -> Value {
             "video_output_options": 5000,
             "realcugan_media_options": 5000,
             "gif_plan": 5000,
+            "animation_settings": 5000,
             "caffe_selection": 5000,
             "apng_geometry": 5000,
             "apng_scan": 30000,
@@ -226,6 +232,8 @@ pub struct FrameJob {
 pub struct GifRequest {
     #[serde(default)]
     pub gpu_on_demand: bool,
+    #[serde(default, deserialize_with = "crate::engines::selection::deserialize_snapshot")]
+    pub gpu_devices: Option<Vec<crate::engines::selection::Gpu>>,
     pub input_path: String,
     #[serde(default = "default_gif_engine")]
     pub engine: String,
@@ -248,12 +256,25 @@ pub struct GifRequest {
     pub height: u32,
     pub disable_resize: bool,
     pub optimize: bool,
+    #[serde(default)]
     pub retry_count: u32,
     pub timeout_ms: u64,
     #[serde(default)]
     pub engine_settings: Option<GifEngineSettings>,
     #[serde(default)]
     pub requested_scale: Option<f64>,
+    #[serde(default)]
+    pub scale_label: Option<String>,
+    #[serde(default)]
+    pub naming_denoise: Option<i32>,
+    #[serde(default)]
+    pub requested_retry: Option<i64>,
+    #[serde(default)]
+    pub forced_retry: Option<i64>,
+    #[serde(default)]
+    pub animation_plan: Option<crate::media::gif::plan::Request>,
+    #[serde(default)]
+    pub realcugan_options: Option<crate::engines::still::real::realcugan::MediaOptions>,
     #[serde(default)]
     pub custom_width: Option<u32>,
     #[serde(default)]
@@ -314,6 +335,16 @@ impl std::fmt::Debug for GifEngineSettings {
 }
 
 impl GifRequest {
+    pub(crate) fn retries(&self) -> Result<u32, String> {
+        match (self.requested_retry, self.forced_retry) {
+            (None, None) => Ok(self.retry_count),
+            (Some(requested), Some(forced)) => u32::try_from(
+                crate::media::retry::retry_count(requested, forced)
+            ).map_err(|_| "invalid animation retry count".into()),
+            _ => Err("invalid animation retry count".into()),
+        }
+    }
+
     pub(crate) fn uses_gpu_exchange(&self) -> bool {
         self.engine_settings
             .as_ref()
@@ -963,10 +994,24 @@ pub enum Request {
         #[serde(flatten)]
         request: crate::engines::still::devices::Request,
     },
+    DeviceChoices {
+        id: String,
+        #[serde(flatten)]
+        choices: crate::engines::still::device_choices::Choices,
+    },
+    StillSlotChoices {
+        id: String,
+        #[serde(flatten)]
+        choices: crate::engines::still::slot_choices::Choices,
+    },
     GifPlan {
         id: String,
         #[serde(flatten)]
         request: crate::media::gif::plan::Request,
+    },
+    AnimationSettings {
+        id: String,
+        request: Value,
     },
     CaffeSelection {
         id: String,

@@ -19,3 +19,5 @@ pub(crate) mod realesrgan;
 pub(crate) mod retry;
 pub(crate) mod srmd;
 pub(crate) mod waifu2x;
+pub(crate) mod device_choices;
+pub(crate) mod slot_choices;

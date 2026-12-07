@@ -13,3 +13,4 @@ pub(crate) mod media;
 pub(crate) mod plan;
 pub(crate) mod policy;
 pub(crate) mod progress;
+pub(crate) mod settings;

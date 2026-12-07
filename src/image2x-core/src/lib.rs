@@ -622,13 +622,19 @@ pub fn handle_line_with_disconnect(
         },
         Request::ProcessGif { id, job } => {
             match gif::job::run_request(application_directory, &id, &job) {
-                Ok(data) => Response::ok(id, "gif_result", data),
+                Ok(mut data) => {
+                    animation::flow::classify_result("gif", &mut data, job.finish.as_ref().or(Some(&job.disposition)));
+                    Response::ok(id, "gif_result", data)
+                },
                 Err(message) => Response::error(id, message),
             }
         }
         Request::ProcessApng { id, job } => {
             match apng::job::run_request(application_directory, &id, &job) {
-                Ok(data) => Response::ok(id, "apng_result", data),
+                Ok(mut data) => {
+                    animation::flow::classify_result("apng", &mut data, job.finish.as_ref());
+                    Response::ok(id, "apng_result", data)
+                },
                 Err(message) => Response::error(id, message),
             }
         }
@@ -993,8 +999,21 @@ pub fn handle_line_with_disconnect(
                 Err(message) => Response::error(id, message),
             }
         }
+        Request::DeviceChoices { id, choices } => Response::ok(
+            id, "device_choices", engines::still::device_choices::plan(&choices),
+        ),
+        Request::StillSlotChoices { id, choices } => {
+            match engines::still::slot_choices::plan(&choices) {
+                Ok(data) => Response::ok(id, "still_slot_choices", data),
+                Err(message) => Response::error(id, message),
+            }
+        }
         Request::GifPlan { id, request } => match gif::plan::plan(&request) {
             Ok(data) => Response::ok(id, "gif_plan", serde_json::to_value(data)?),
+            Err(message) => Response::error(id, message),
+        },
+        Request::AnimationSettings { id, request } => match gif::settings::plan(&request) {
+            Ok(data) => Response::ok(id, "animation_settings", data),
             Err(message) => Response::error(id, message),
         },
         Request::CaffeSelection { id, selection } => {

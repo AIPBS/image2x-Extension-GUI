@@ -414,6 +414,22 @@ fn finish_status(destructive: bool) -> &'static str {
     }
 }
 
+/// Classify a completed whole-job response without changing legacy result fields.
+pub(crate) fn classify_result(kind: &str, value: &mut Value, finish: Option<&crate::ipc::protocol::GifFinish>) {
+    let Some(status) = value.get("status").and_then(Value::as_str) else {
+        return;
+    };
+    let valid_status = if kind == "apng" {
+        finish.is_some_and(|policy| status == finish_status(policy.delete_original || policy.replace_original))
+    } else {
+        status == finish_status(false) || status == finish_status(true)
+    };
+    let success = valid_status && value.get("output_path").and_then(Value::as_str)
+        .is_some_and(|output| !output.is_empty());
+    let classification = json!({"success": success, "status": if success { status } else { "Failed" }});
+    value["classification"] = classification;
+}
+
 #[cfg(test)]
 mod tests {
     use super::{disposal, Disposal};
@@ -471,5 +487,14 @@ mod tests {
             answer["status"],
             serde_json::json!("Finished, original file deleted")
         );
+    }
+
+    #[test]
+    fn terminal_classification_retains_existing_result_fields() {
+        let mut result = serde_json::json!({"status":"Finished", "output_path":""});
+        super::classify_result("gif", &mut result, None);
+        assert_eq!(result["status"], "Finished");
+        assert_eq!(result["classification"]["success"], false);
+        assert_eq!(result["classification"]["status"], "Failed");
     }
 }

@@ -16,6 +16,13 @@ fn enabled() -> bool {
     true
 }
 
+/// Omission selects the legacy exchange; a supplied snapshot must be an array.
+pub(crate) fn deserialize_snapshot<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Gpu>>, D::Error> {
+    Vec::<Gpu>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Request {
     #[serde(default = "default_engine")]
@@ -41,17 +48,16 @@ fn cursors() -> &'static Mutex<HashMap<String, usize>> {
 }
 
 pub fn select(request: Request) -> Result<Selected, String> {
-    let cursor = cursors()
+    // Hold the cursor lock only for selection, never while an engine runs.
+    let mut cursors = cursors()
         .lock()
-        .map_err(|_| "GPU cursors are poisoned")?
+        .map_err(|_| "GPU cursors are poisoned")?;
+    let cursor = cursors
         .get(&request.engine)
         .copied()
         .unwrap_or(0);
     let selected = select_at(&request.engine, &request.gpus, cursor)?;
-    cursors()
-        .lock()
-        .map_err(|_| "GPU cursors are poisoned")?
-        .insert(request.engine, selected.next_cursor);
+    cursors.insert(request.engine, selected.next_cursor);
     Ok(selected)
 }
 

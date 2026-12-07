@@ -6,26 +6,8 @@
 #include "gif_engine_settings.h"
 #include "gpu_selection_request.h"
 #include "media_planning_request.h"
-#include <QDebug>
 #include <QJsonArray>
 #include <QUuid>
-
-namespace {
-// The core answers every animation flow action; this only carries the request.
-QJsonObject animationFlow(BackendClient *backend, QJsonObject request)
-{
-    request.insert(QStringLiteral("type"), QStringLiteral("animation_flow"));
-    request.insert(QStringLiteral("id"),
-        QStringLiteral("animation-flow-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
-    const QJsonObject response = backend->runRequestBlocking(
-        request, backend->requestDeadline(QStringLiteral("animation_flow")));
-    if (!response.value(QStringLiteral("ok")).toBool())
-        qWarning().noquote() << "Animation workflow:"
-            << response.value(QStringLiteral("data")).toObject()
-                   .value(QStringLiteral("message")).toString();
-    return response;
-}
-}
 
 void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
 {
@@ -50,62 +32,28 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
     const EngineIdentity::Record identity =
         EngineIdentity::resolve(backendClient, QStringLiteral("gif"), engineIndex);
     QJsonObject settings = GifEngineSettings::read(ui, engineIndex, identity);
-    const QJsonObject gifPlan = MediaPlanning::gifPlan(backendClient, {
+    const QJsonObject animationPlan{
         {"engine", settings.value("engine")}, {"model", settings.value("model")},
         {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
         {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
         {"realcugan_denoise", ui->comboBox_Denoise_RealCUGAN->currentIndex()},
         {"gpu_on_demand", settings.value("gpu_on_demand").toBool()},
-        {"aspect_mode", static_cast<int>(CustRes_AspectRatioMode)}});
+        {"aspect_mode", static_cast<int>(CustRes_AspectRatioMode)}};
+    const QJsonObject gifPlan = MediaPlanning::gifPlan(backendClient, animationPlan);
     if (gifPlan.isEmpty()) {
         fail(tr("The selected APNG engine is unavailable on Linux."));
         return;
     }
     const QString engine = gifPlan.value("engine").toString();
-    const QString model = gifPlan.value("model").toString();
+    const QString deviceSource = gifPlan.value("device_source").toString();
+    const bool realcugan = gifPlan.value("realcugan").toBool();
     const auto resolution = CustRes_lookup(source);
-    const auto sourceSize = Image_Gif_Read_Resolution(source);
-    if (resolution.status == ResolutionLookup::Status::Error || !sourceSize) {
+    if (resolution.status == ResolutionLookup::Status::Error) {
         fail(tr("Unable to inspect APNG or custom resolution: ") + source);
         return;
     }
     const bool custom = resolution.status == ResolutionLookup::Status::Found;
     const double requested = ui->doubleSpinBox_ScaleRatio_gif->value();
-    const int originalWidth = sourceSize->value("width");
-    const int originalHeight = sourceSize->value("height");
-    QString geometryDiagnostic;
-    const QJsonObject geometry = MediaPlanning::apngGeometry(backendClient, originalWidth,
-        originalHeight, requested,
-        custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue(),
-        custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue(),
-        &geometryDiagnostic);
-    if (geometry.isEmpty()) {
-        fail(tr("Invalid APNG output dimensions: ") + source);
-        return;
-    }
-    const int scale = geometry.value("scale").toInt();
-    const bool resize = geometry.value("resize_mode").toString() == QStringLiteral("exact");
-    const int width = geometry.value("width").toInt();
-    const int height = geometry.value("height").toInt();
-    const QJsonObject plan = animationFlow(backendClient, {
-        {"action", "plan"}, {"source", source}, {"scale", requested},
-        {"scale_label", QString("%1").arg(requested)}, {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
-        {"custom_width", custom ? QJsonValue(width) : QJsonValue()},
-        {"custom_height", custom ? QJsonValue(height) : QJsonValue()}});
-    if (!plan.value("ok").toBool()) {
-        fail(tr("Unable to plan APNG processing: ") + plan.value("data").toObject().value("message").toString());
-        return;
-    }
-    const QJsonObject data = plan.value("data").toObject();
-    const QString workspace = data.value("workspace").toString();
-    const QString output = data.value("result").toString();
-    const auto cleanup = [this, source, workspace] {
-        const QJsonObject result = animationFlow(backendClient, {
-            {"action", "cleanup"}, {"source", source}, {"workspace", workspace}});
-        if (!result.value("ok").toBool())
-            emit Send_TextBrowser_NewMessage(tr("Unable to remove APNG workspace: ")
-                + result.value("data").toObject().value("message").toString());
-    };
     if (gifPlan.value("converter_devices_required").toBool()) {
         QJsonArray rows;
         {
@@ -115,7 +63,6 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         // The core owns the converter row rules and their notice codes.
         const QJsonObject control = DeviceControl::converter(backendClient, rows);
         if (control.isEmpty() || control.value("notice").toString() != QStringLiteral("none")) {
-            cleanup();
             fail(control.value("notice").toString() == QStringLiteral("no_device")
                 ? tr("No Converter processor is enabled.")
                 : tr("Invalid Converter processor settings."));
@@ -131,37 +78,45 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         settings.insert("gpu_on_demand", false);
     }
     const bool gpuOnDemand = gifPlan.value("gpu_on_demand").toBool();
-    QStringList options;
-    if (gifPlan.value("realcugan").toBool()) {
+    QJsonArray gpuDevices;
+    if (gpuOnDemand) {
+        if (deviceSource == "waifu2x") {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
+            gpuDevices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
+        } else if (deviceSource == "converter") {
+            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
+            gpuDevices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
+        } else if (deviceSource == "anime4k") {
+            gpuDevices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
+        } else if (deviceSource == "srmd") {
+            QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
+            gpuDevices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
+        } else if (deviceSource == "realsr") {
+            QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
+            gpuDevices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
+        } else if (deviceSource == "realesrgan") {
+            QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
+            gpuDevices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
+        } else if (deviceSource == "realcugan") {
+            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
+            gpuDevices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
+        }
+    }
+    QJsonObject realcuganOptions;
+    if (realcugan) {
         QJsonArray devices;
         {
             QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
             devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
         }
-        QString diagnostic;
-        const QJsonObject plan = MediaPlanning::realcuganOptions(backendClient, {
+        realcuganOptions = {
             {"multi_gpu", gpuOnDemand},
             {"gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
             {"tile", QString::number(ui->spinBox_retry->value())},
             {"threads", ui->spinBox_ThreadNum_gif_internal->value()},
             {"tta", gpuOnDemand},
             {"variant", ui->comboBox_ModelVariant_RealCUGAN->currentIndex()},
-            {"devices", devices}}, &diagnostic);
-        if (plan.isEmpty()) {
-            cleanup();
-            fail(tr("No Real-CUGAN GPU is enabled."));
-            return;
-        }
-        const QJsonArray composed = plan.value("options").toArray();
-        for (const QJsonValue &option : composed) options.append(option.toString());
-    }
-    QString retryDiagnostic;
-    const QJsonObject retry = MediaPlanning::retryCount(backendClient,
-        ui->spinBox_retry->value(), ForceRetryCount, &retryDiagnostic);
-    if (retry.isEmpty()) {
-        cleanup();
-        fail(tr("Unable to plan APNG processing: ") + retryDiagnostic);
-        return;
+            {"devices", devices}};
     }
     const QString id = QStringLiteral("apng-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeout = 3600000;
@@ -175,96 +130,34 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         {"keep_name", ui->checkBox_OutPath_KeepOriginalFileName->isChecked()},
         {"keep_parent", ui->checkBox_KeepParentFolder->isChecked()},
         {"overwrite", ui->checkBox_OutPath_Overwrite->isChecked()}};
-    // The core classifies the raw finish flags before this request can touch a file.
-    QJsonObject classification = finishPolicy;
-    classification.insert(QStringLiteral("action"), QStringLiteral("classify"));
-    const QJsonObject destruction = animationFlow(backendClient, classification);
-    const QJsonObject destructionData = destruction.value(QStringLiteral("data")).toObject();
-    if (!destruction.value(QStringLiteral("ok")).toBool()
-        || !destructionData.value(QStringLiteral("destructive")).isBool()
-        || !destructionData.value(QStringLiteral("status")).isString()) {
-        cleanup();
-        fail(tr("Unable to classify APNG completion: ")
-            + destructionData.value(QStringLiteral("message")).toString());
-        return;
-    }
-    const QString finishedStatus = destructionData.value(QStringLiteral("status")).toString();
     QJsonObject request{
-        {"type", "process_apng"}, {"id", id}, {"input_path", source}, {"output_path", output},
-        {"engine", engine}, {"scale", scale}, {"always_use_2x", settings.value("always_use_2x")},
-        {"denoise", gifPlan.value("denoise")}, {"model", model},
-        {"options", QJsonArray::fromStringList(options)}, {"resize_mode", resize ? "exact" : "none"},
-        {"width", width}, {"height", height}, {"disable_resize", false}, {"optimize", false},
-        {"retry_count", retry.value("retry_count")},
-        {"timeout_ms", timeout}, {"gpu_on_demand", gpuOnDemand},
+        {"type", "process_apng"}, {"id", id}, {"input_path", source},
+        {"requested_scale", requested}, {"scale_label", QString("%1").arg(requested)},
+        {"naming_denoise", ui->spinBox_DenoiseLevel_gif->value()},
+        {"custom_width", custom ? QJsonValue(resolution.record.value("width").toInt()) : QJsonValue()},
+        {"custom_height", custom ? QJsonValue(resolution.record.value("height").toInt()) : QJsonValue()},
+        {"engine", engine}, {"always_use_2x", settings.value("always_use_2x")},
+        {"denoise", ui->spinBox_DenoiseLevel_gif->value()},
+        {"model", settings.value("model")}, {"animation_plan", animationPlan},
+        {"disable_resize", false}, {"optimize", false},
+        {"requested_retry", ui->spinBox_retry->value()}, {"forced_retry", ForceRetryCount},
+        {"timeout_ms", timeout}, {"gpu_on_demand", gpuOnDemand}, {"gpu_devices", gpuDevices},
         {"finish", finishPolicy}};
     if (gifPlan.value("include_engine_settings").toBool())
         request.insert(QStringLiteral("engine_settings"), settings);
+    else
+        request.insert(QStringLiteral("realcugan_options"), realcuganOptions);
     if (isFromImageList) {
         QMutexLocker lock(&animationRetryMutex);
         animationRetryJob = id;
     }
     bool cancellationAccepted = false;
     bool stopObserved = false;
-    QMap<qint64, QPair<QString, QString>> allocations;
     int displayedPass = -1;
     const QJsonObject response = CancellableRequest::run(backendClient, request, timeout + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &stopObserved, &cancellationAccepted,
-        [this, id, source, engine, gpuOnDemand, showProgress, &allocations, &displayedPass] {
+        [this, id, source, showProgress, &displayedPass] {
             if (waifu2x_STOP || QProcess_stop) return;
-            if (gpuOnDemand) {
-                const QJsonObject poll = backendClient->runRequestBlocking({
-                    {"type", "srmd_gpu_poll"}, {"id", "animation-gpu-poll"}, {"target_id", id}}, 1000);
-                const QJsonObject data = poll.value("data").toObject();
-                const QJsonValue stageValue = data.value("stage"), generationValue = data.value("generation");
-                const int stage = stageValue.toInt(-1);
-                const double generation = generationValue.toDouble(-1);
-                if (poll.value("ok").toBool() && poll.value("event").toString() == "srmd_gpu_poll"
-                    && stageValue.isDouble() && stage >= 0 && stageValue.toDouble() == stage
-                    && generationValue.isDouble() && generation >= 1 && generation <= 9007199254740991.0
-                    && double(qint64(generation)) == generation) {
-                    const qint64 key = qint64(generation);
-                    if (waifu2x_STOP || QProcess_stop) return;
-                    if (!allocations.contains(key)) {
-                        QJsonArray devices;
-                        if (engine == "waifu2x-ncnn-vulkan") {
-                            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xNCNNVulkan);
-                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xNCNNVulkan);
-                        } else if (engine == "waifu2x-converter") {
-                            QMutexLocker lock(&MultiGPU_QMutex_Waifu2xConverter);
-                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_Waifu2xConverter);
-                        } else if (engine == "anime4k") {
-                            devices = Anime4kDevices::platforms(backendClient, ui->lineEdit_GPUs_Anime4k->text());
-                        } else if (engine == "srmd-ncnn-vulkan") {
-                            QMutexLocker lock(&MultiGPU_QMutex_SrmdNcnnVulkan);
-                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_SrmdNcnnVulkan);
-                        } else if (engine == "realsr-ncnn-vulkan") {
-                            QMutexLocker lock(&MultiGPU_QMutex_RealsrNcnnVulkan);
-                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealsrNcnnVulkan);
-                        } else if (engine == "realesrgan-ncnn-vulkan") {
-                            QMutexLocker lock(&MultiGPU_QMutex_RealESRGAN_NCNN_Vulkan);
-                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealESRGAN);
-                        } else if (engine == "realcugan-ncnn-vulkan") {
-                            QMutexLocker lock(&MultiGPU_QMutex_RealCUGAN_NCNN_Vulkan);
-                            devices = GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN);
-                        }
-                        QString gpu, tile, selectionError;
-                        if (!GpuSelection::next(backendClient, engine, devices, &gpu, &tile,
-                                                &selectionError)) {
-                            emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected APNG engine."));
-                            backendClient->cancelFramesBlocking(id);
-                            return;
-                        }
-                        allocations.insert(key, qMakePair(gpu, tile));
-                    }
-                    const auto selected = allocations.value(key);
-                    if (waifu2x_STOP || QProcess_stop) return;
-                    backendClient->runRequestBlocking({
-                        {"type", "srmd_gpu_supply"}, {"id", "animation-gpu-supply"}, {"target_id", id},
-                        {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
-                        {"tile", selected.second}}, 1000);
-                }
-            }
             if (!showProgress || waifu2x_STOP || QProcess_stop) return;
             const QJsonObject poll = backendClient->runRequestBlocking({
                 {"type", "apng_progress"}, {"id", "apng-progress"}, {"target_id", id}}, 1000);
@@ -286,15 +179,27 @@ void MainWindow::APNG_Main(int rowNum, bool isFromImageList)
         if (animationRetryJob == id) animationRetryJob.clear();
     }
     if (displayedPass >= 0) ReportCurrentFileStop();
-    cleanup();
     const QJsonObject outcome = response.value("data").toObject();
+    const QJsonValue classification = outcome.value("classification");
+    const QJsonObject result = classification.toObject();
     const QString finalStatus = outcome.value("status").toString();
-    const QString finalOutput = outcome.value("output_path").toString();
+    const QString output = outcome.value("output_path").toString();
+    const QString expectedStatus = finishPolicy.value("delete_original").toBool()
+        || finishPolicy.value("replace_original").toBool()
+        ? QStringLiteral("Finished, original file deleted") : QStringLiteral("Finished");
+    const bool validFields = outcome.value("status").isString()
+        && finalStatus == expectedStatus && outcome.value("output_path").isString()
+        && !output.isEmpty();
+    const bool classifiedSuccess = classification.isUndefined() ? validFields && QFileInfo(output).isFile()
+        : validFields && classification.isObject() && result.value("success").isBool()
+            && result.value("success").toBool() && result.value("status").isString()
+            && result.value("status").toString() == finalStatus;
     if (!response.value("ok").toBool() || response.value("event").toString() != "apng_result"
-        || cancellationAccepted || finalStatus != finishedStatus
-        || finalOutput.isEmpty() || !QFileInfo(finalOutput).isFile()) {
-        fail(outcome.value("message").toString(tr("APNG processing failed.")),
-             cancellationAccepted);
+        || cancellationAccepted || !classifiedSuccess) {
+        QString message = outcome.value("message").toString(tr("APNG processing failed."));
+        if (message == QStringLiteral("no enabled Real-CUGAN GPU"))
+            message = tr("No Real-CUGAN GPU is enabled.");
+        fail(message, cancellationAccepted);
         return;
     }
     if (!outcome.value("message").toString().isEmpty())

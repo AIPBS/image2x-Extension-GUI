@@ -94,7 +94,7 @@ pub(crate) fn scale(
             tta,
             always_use_2x,
             threads,
-            retry_count: request.retry_count,
+            retry_count: request.retries()?,
             force_retry_count: 0,
             caffe: request
                 .engine_settings

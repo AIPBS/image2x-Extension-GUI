@@ -69,7 +69,12 @@ pub(crate) fn run_request(
     };
     let cancellation = Cancellation::register(id)?;
     let gpu_lease = if request.uses_gpu_exchange() {
-        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
+        Some(match &request.gpu_devices {
+            Some(devices) => crate::engines::still::srmd::gpu::Lease::selected(
+                id, &request.engine, devices.clone(),
+            ),
+            None => crate::engines::still::srmd::gpu::Lease::register(id)?,
+        })
     } else {
         None
     };

@@ -74,6 +74,8 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         ? QJsonValue(QJsonArray{resolution.record.value("width").toInt(), resolution.record.value("height").toInt()})
         : QJsonValue(QJsonValue::Null);
     const bool multiGpu = ui->checkBox_RealCUGAN_ImageMultiGPU->isChecked();
+    const QString gpuIds = ui->lineEdit_RealCUGAN_ImageGPUIds->text();
+    const QString gpuTile = QString::number(ui->spinBox_TileSize_RealCUGAN->value());
     const QString format = ui->comboBox_ImageSaveFormat->currentText();
     const QString requestId = QStringLiteral("real-image-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const QJsonObject request{
@@ -86,50 +88,18 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_Image(int rowNum,bool ReProcess_MissingAlp
         {"always_use_2x", ui->checkBox_AlwaysUse2x_RealCUGAN->isChecked()},
         {"tta", ui->checkBox_TTA_RealCUGAN->isChecked()}, {"multi_gpu", multiGpu},
         {"gpu", ui->comboBox_GPUID_RealCUGAN->currentText()},
-        {"gpu_ids", multiGpu ? QJsonValue(ui->lineEdit_RealCUGAN_ImageGPUIds->text()) : QJsonValue()},
-        {"tile", QString::number(ui->spinBox_TileSize_RealCUGAN->value())}, {"timeout_ms", 120000},
+        {"gpu_ids", multiGpu ? QJsonValue(gpuIds) : QJsonValue()},
+        {"devices", multiGpu ? QJsonArray{QJsonObject{
+            {"id", gpuIds}, {"tile", gpuTile},
+            {"enabled", true}}} : QJsonArray()},
+        {"tile", gpuTile}, {"timeout_ms", 120000},
         {"configured_retry_count", ui->spinBox_retry->value()},
         {"force_retry_count", ForceRetryCount},
-        {"aspect", Image_AspectMode()}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
+        {"aspect", int(CustRes_AspectRatioMode)}, {"format", format}, {"quality", ui->spinBox_ImageQualityLevel->value()},
         {"auto_alpha", ui->checkBox_AutoDetectAlphaChannel->isChecked()},
         {"check_alpha", !ReProcess_MissingAlphaChannel}
     };
-    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647,
-        [this, multiGpu, allocations = QMap<qint64, QPair<QString, QString>>()](const QString &jobId) mutable {
-            if (!multiGpu) return;
-            const QJsonObject polled = backendClient->runRequestBlocking({
-                {"type", "srmd_gpu_poll"}, {"id", "real-gpu-poll"}, {"target_id", jobId}}, 1000);
-            if (!polled.value("ok").toBool() || polled.value("event").toString() != "srmd_gpu_poll") return;
-            const QJsonObject data = polled.value("data").toObject();
-            const QJsonValue stageValue = data.value("stage");
-            const QJsonValue generationValue = data.value("generation");
-            const int stage = stageValue.toInt(-1);
-            const double generation = generationValue.toDouble(-1);
-            if (!stageValue.isDouble() || stage < 0 || double(stage) != stageValue.toDouble()
-                || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
-                || double(qint64(generation)) != generation) return;
-            const qint64 key = qint64(generation);
-            if (!allocations.contains(key)) {
-                const QJsonValue devicesValue = data.value("devices");
-                const QJsonValue tileValue = data.value("tile");
-                if (!devicesValue.isArray() || !tileValue.isString() || devicesValue.toArray().isEmpty()) return;
-                QJsonArray devices;
-                for (const QJsonValue &device : devicesValue.toArray()) {
-                    if (!device.isString() || device.toString().isEmpty()) return;
-                    devices.append(QJsonObject{{"id", device.toString()}, {"tile", tileValue.toString()},
-                                               {"enabled", true}});
-                }
-                QString gpu, tile, selectionError;
-                if (!GpuSelection::next(backendClient, QStringLiteral("realcugan-ncnn-vulkan"), devices,
-                                        &gpu, &tile, &selectionError)) return;
-                allocations.insert(key, qMakePair(gpu, tile));
-            }
-            const auto selected = allocations.value(key);
-            backendClient->runRequestBlocking({
-                {"type", "srmd_gpu_supply"}, {"id", "real-gpu-supply"}, {"target_id", jobId},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
-                {"tile", selected.second}}, 1000);
-        });
+    const QJsonObject response = backendClient->runWaifuImageBlocking(request, 2147483647, {});
     const QJsonObject data = response.value("data").toObject();
     if (response.value("id").toString() != requestId || !response.value("ok").toBool()
         || response.value("event").toString() != QStringLiteral("real_image_result") || !data.value("succeeded").toBool()) {
@@ -273,14 +243,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
             return GpuSelection::devices(GPUIDs_List_MultiGPU_RealCUGAN); }},
     };
     const QString sourceName = gifPlan.value("device_source").toString();
-    QString retryDiagnostic;
-    const QJsonObject retry = MediaPlanning::retryCount(backendClient,
-        ui->spinBox_retry->value(), ForceRetryCount, &retryDiagnostic);
-    if (retry.isEmpty()) {
-        emit Send_TextBrowser_NewMessage(tr("Invalid GIF engine settings."));
-        emit Send_Table_gif_ChangeStatus_rowNumInt_statusQString(rowNum, "Failed");
-        emit Send_progressbar_Add();
-        return 0;
+    QJsonArray gpuDevices;
+    if (gpuOnDemand) {
+        if (const DeviceSource source = deviceSources.value(sourceName))
+            gpuDevices = source();
     }
     const QString id = QStringLiteral("gif-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const int timeoutMs = 3600000;
@@ -299,8 +265,10 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         {QStringLiteral("options"), QJsonArray::fromStringList(options)},
         {QStringLiteral("disable_resize"), ui->checkBox_DisableResize_gif->isChecked()},
         {QStringLiteral("optimize"), ui->checkBox_OptGIF->isChecked()},
-        {QStringLiteral("retry_count"), retry.value("retry_count")},
+        {QStringLiteral("requested_retry"), ui->spinBox_retry->value()},
+        {QStringLiteral("forced_retry"), ForceRetryCount},
         {QStringLiteral("gpu_on_demand"), gpuOnDemand},
+        {QStringLiteral("gpu_devices"), gpuDevices},
         {QStringLiteral("timeout_ms"), timeoutMs},
         {QStringLiteral("delete_original"), ui->checkBox_DelOriginal->isChecked()},
         {QStringLiteral("replace_original"), ui->checkBox_ReplaceOriginalFile->isChecked()},
@@ -314,48 +282,12 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
     if (gifPlan.value("include_engine_settings").toBool())
         request.insert(QStringLiteral("engine_settings"), settings);
     bool cancelled = false, cancellationAccepted = false;
-    QMap<qint64, QPair<QString, QString>> allocations;
     const bool showProgress = ui->checkBox_ShowInterPro->isChecked();
     int displayedPass = -1;
     const QJsonObject response = CancellableRequest::run(
         backendClient, request, timeoutMs + 5000, id,
         [this] { return waifu2x_STOP || QProcess_stop; }, &cancelled, &cancellationAccepted,
-        [this, &id, source, engine, sourceName, deviceSources, gpuOnDemand, showProgress, &allocations, &displayedPass] {
-          const auto supplyGpu = [&] {
-            if (!gpuOnDemand) return;
-            const QJsonObject poll = backendClient->runRequestBlocking({
-                {"type", "srmd_gpu_poll"}, {"id", "gif-gpu-poll"}, {"target_id", id}}, 1000);
-            const QJsonObject data = poll.value("data").toObject();
-            const QJsonValue stageValue = data.value("stage");
-            const QJsonValue generationValue = data.value("generation");
-            const int stage = stageValue.toInt(-1);
-            const double generation = generationValue.toDouble(-1);
-            if (!poll.value("ok").toBool() || poll.value("event").toString() != "srmd_gpu_poll"
-                || !stageValue.isDouble() || stage < 0 || double(stage) != stageValue.toDouble()
-                || !generationValue.isDouble() || generation < 1 || generation > 9007199254740991.0
-                || double(qint64(generation)) != generation) return;
-            const qint64 key = qint64(generation);
-            if (!allocations.contains(key)) {
-                QJsonArray devices;
-                if (const DeviceSource deviceSource = deviceSources.value(sourceName))
-                    devices = deviceSource();
-                QString gpu, tile, selectionError;
-                if (!GpuSelection::next(backendClient, engine, devices, &gpu, &tile, &selectionError)
-                    || gpu.isEmpty() || tile.isEmpty()) {
-                    emit Send_TextBrowser_NewMessage(tr("No enabled GPU is available for the selected GIF engine."));
-                    backendClient->cancelFramesBlocking(id);
-                    return;
-                }
-                allocations.insert(key, qMakePair(gpu, tile));
-            }
-            const auto selected = allocations.value(key);
-            if (waifu2x_STOP || QProcess_stop) return;
-            backendClient->runRequestBlocking({
-                {"type", "srmd_gpu_supply"}, {"id", "gif-gpu-supply"}, {"target_id", id},
-                {"stage", stage}, {"generation", generation}, {"gpu", selected.first},
-                {"tile", selected.second}}, 1000);
-          };
-          supplyGpu();
+        [this, &id, source, showProgress, &displayedPass] {
           if (!showProgress || waifu2x_STOP || QProcess_stop) return;
           const QJsonObject progress = backendClient->runRequestBlocking({
               {"type", "gif_progress"}, {"id", "gif-progress"}, {"target_id", id}}, 1000);
@@ -375,14 +307,19 @@ int MainWindow::RealCUGAN_NCNN_Vulkan_GIF(int rowNum)
         });
     if (displayedPass >= 0) ReportCurrentFileStop();
     const QJsonObject data = response.value(QStringLiteral("data")).toObject();
-    const QString status = data.value(QStringLiteral("status")).toString();
-    const QString output = data.value(QStringLiteral("output_path")).toString();
-    if (!response.value(QStringLiteral("ok")).toBool()
-        || response.value(QStringLiteral("event")).toString() != QStringLiteral("gif_result")
-        || (status != QStringLiteral("Finished")
-            && status != QStringLiteral("Finished, original file deleted"))
-        || output.isEmpty() || !QFileInfo(output).isFile()
-        || cancellationAccepted)
+    const QString status = data.value("status").toString();
+    const QString output = data.value("output_path").toString();
+    const QJsonValue classification = data.value("classification");
+    const QJsonObject result = classification.toObject();
+    const bool validFields = data.value("status").isString()
+        && (status == "Finished" || status == "Finished, original file deleted")
+        && data.value("output_path").isString() && !output.isEmpty();
+    const bool classifiedSuccess = classification.isUndefined() ? validFields && QFileInfo(output).isFile()
+        : validFields && classification.isObject() && result.value("success").isBool()
+            && result.value("success").toBool() && result.value("status").isString()
+            && result.value("status").toString() == status;
+    if (!response.value("ok").toBool() || response.value("event").toString() != "gif_result"
+        || !classifiedSuccess || cancellationAccepted)
     {
         QString diagnostic = data.value(QStringLiteral("diagnostic")).toString();
         if (diagnostic.isEmpty()) diagnostic = data.value(QStringLiteral("message")).toString();

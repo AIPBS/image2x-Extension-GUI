@@ -9,6 +9,10 @@
   answers from the core's own slot table.
 
 ### Changed
+- Move processing choices and live picture and animation device allocation into
+  the Rust core, retaining compatibility with earlier allocation requests.
+- Move animated PNG planning and completion handling into the Rust core, and
+  reuse start-time animation settings for runtime preflight.
 - Preserve picture processing errors when cleanup also fails.
 - Let the Rust core classify completed video outcomes.
 - Move still-picture processing and final output handling into the Rust core.

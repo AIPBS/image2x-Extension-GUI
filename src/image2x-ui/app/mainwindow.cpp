@@ -1901,7 +1901,7 @@ static QJsonObject scanAnimatedPngs(BackendClient *client, bool enabled,
     return data;
 }
 
-bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
+bool MainWindow::ValidateRuntimeDependencies(bool validateVideo, const QJsonObject &gifSettings)
 {
     QJsonArray gifRows;
     for (int row = 0; row < Table_model_gif->rowCount(); ++row)
@@ -1912,10 +1912,6 @@ bool MainWindow::ValidateRuntimeDependencies(bool validateVideo)
             {QStringLiteral("run"),
              queuePhases[1].at(row).toObject().value(QStringLiteral("run")).toBool()}});
     }
-    const int gifEngineIndex = ui->comboBox_Engine_GIF->currentIndex();
-    const QJsonObject gifSettings = GifEngineSettings::read(ui, gifEngineIndex,
-        EngineIdentity::resolve(backendClient, QStringLiteral("gif"), gifEngineIndex));
-
     // Every selector whose value feeds a model record name travels as a raw fact.
     const auto selection = [this](int engineIndex) {
         return QJsonObject{

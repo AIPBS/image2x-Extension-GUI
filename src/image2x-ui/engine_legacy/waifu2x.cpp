@@ -250,7 +250,7 @@ void MainWindow::on_pushButton_Start_clicked()
     bool scheduledVideo = false;
     for (const QJsonValue &entry : queuePhases[2])
         scheduledVideo = scheduledVideo || entry.toObject().value(QStringLiteral("run")).toBool();
-    if (!ValidateRuntimeDependencies(scheduledVideo))
+    if (!ValidateRuntimeDependencies(scheduledVideo, animationSettings))
     {
         queueDriverRequest(backendClient, {{QStringLiteral("action"), QStringLiteral("reset")}});
         return;

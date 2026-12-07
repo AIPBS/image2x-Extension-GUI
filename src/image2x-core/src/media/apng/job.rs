@@ -264,14 +264,28 @@ fn publish(source: &Path, destination: &Path, cancel: &Cancellation) -> Result<(
 }
 
 pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Result<Value, String> {
-    if job.timeout_ms == 0 || job.retry_count > 100 {
+    let plan = job.animation_plan.as_ref().map(crate::media::gif::plan::plan).transpose()?;
+    let engine_name = plan.as_ref().map_or(job.engine.as_str(), |plan| plan.engine.as_str());
+    let gpu_on_demand = plan.as_ref().map_or_else(|| job.uses_gpu_exchange(), |plan| plan.gpu_on_demand);
+    let denoise = plan.as_ref().map_or(job.denoise, |plan| plan.denoise);
+    let model_name = plan.as_ref().map_or(job.model.as_str(), |plan| plan.model.as_str());
+    let planned_options = match (&plan, &job.realcugan_options) {
+        (Some(plan), Some(options)) if plan.realcugan => {
+            Some(crate::engines::still::real::realcugan::media_options(options)?.options)
+        }
+        (Some(plan), _) if plan.realcugan => return Err("invalid Real-CUGAN options".into()),
+        _ => None,
+    };
+    let options = planned_options.as_deref().unwrap_or(&job.options);
+    let retry_count = job.retries()?;
+    if job.timeout_ms == 0 || retry_count > 100 {
         return Err("invalid APNG timeout or retry count".into());
     }
     if job.engine_settings.is_none() {
-        validate_options(&job.options)?;
+        validate_options(options)?;
     }
     if !matches!(
-        job.engine.as_str(),
+        engine_name,
         "waifu2x-ncnn-vulkan"
             | "srmd-ncnn-vulkan"
             | "srmd-cuda"
@@ -284,10 +298,10 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
     ) {
         return Err("unsupported APNG engine".into());
     }
-    if job.engine == "realcugan-ncnn-vulkan" && !(-1..=3).contains(&job.denoise) {
+    if engine_name == "realcugan-ncnn-vulkan" && !(-1..=3).contains(&denoise) {
         return Err("invalid Real-CUGAN denoise".into());
     }
-    if job.resize_mode != "none"
+    if job.requested_scale.is_none() && job.resize_mode != "none"
         && (job.resize_mode != "exact" || job.width == 0 || job.height == 0)
     {
         return Err("invalid APNG resize settings".into());
@@ -309,6 +323,34 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
         }
         Ok(())
     })?;
+    let (scale, resize_mode, output_width, output_height, output_path) =
+        if let Some(requested_scale) = job.requested_scale {
+            let layout = crate::media::apng::geometry::plan(&crate::media::apng::geometry::Request {
+                source_width: i64::from(metadata.width),
+                source_height: i64::from(metadata.height),
+                requested_scale,
+                custom_width: job.custom_width.map(i64::from),
+                custom_height: job.custom_height.map(i64::from),
+            })?;
+            let label = job.scale_label.as_deref().ok_or("APNG scale label is missing")?;
+            if label.contains(['/', '\\']) {
+                return Err("invalid animation scale".into());
+            }
+            let input = std::path::absolute(&job.input_path).map_err(|e| format!("APNG source: {e}"))?;
+            let filename = input.file_name().and_then(|name| name.to_str())
+                .ok_or("animation filename is invalid")?;
+            let (base, ext) = filename.rsplit_once('.').unwrap_or(("", ""));
+            let suffix = if job.custom_width.is_some() {
+                format!("{}x{}", layout.width, layout.height)
+            } else {
+                format!("{label}x")
+            };
+            let output = input.parent().ok_or("animation directory missing")?
+                .join(format!("{base}_{suffix}_{}n_W2xEX.{ext}", job.naming_denoise.unwrap_or(job.denoise)));
+            (layout.scale, layout.resize_mode, layout.width, layout.height, output)
+        } else {
+            (job.scale, job.resize_mode.clone(), job.width, job.height, PathBuf::from(&job.output_path))
+        };
     let work = Workspace {
         path: workspace()?,
         retain: Cell::new(false),
@@ -378,7 +420,8 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
                 Some(settings.tile.to_string()),
                 Some(settings.threads.clone()),
                 settings.tta,
-                settings.model.clone(),
+                plan.as_ref()
+                    .map_or_else(|| settings.model.clone(), |plan| plan.model.clone()),
                 settings.always_use_2x,
             )
         } else {
@@ -386,7 +429,7 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
             let mut tile = None;
             let mut threads = None;
             let mut tta = false;
-            let mut options = job.options.iter();
+            let mut options = options.iter();
             while let Some(option) = options.next() {
                 match option.as_str() {
                     "-x" => tta = true,
@@ -401,11 +444,11 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
                 tile,
                 threads,
                 tta,
-                job.model.clone(),
+                model_name.to_owned(),
                 job.always_use_2x,
             )
         };
-    if job.uses_gpu_exchange() {
+    if gpu_on_demand {
         if let Some(value) = threads.as_mut() {
             let parts: Vec<_> = value.split(':').collect();
             if parts.len() == 3 {
@@ -418,25 +461,30 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
             }
         }
     }
-    let exchange = if job.uses_gpu_exchange() {
-        Some(crate::engines::still::srmd::gpu::Lease::register(id)?)
+    let exchange = if gpu_on_demand {
+        Some(match &job.gpu_devices {
+            Some(devices) => crate::engines::still::srmd::gpu::Lease::selected(
+                id, engine_name, devices.clone(),
+            ),
+            None => crate::engines::still::srmd::gpu::Lease::register(id)?,
+        })
     } else {
         None
     };
     let progress = crate::media::apng::progress::Lease::register(id, frame_count)?;
     let engine = EngineRequest {
         id: id.to_owned(),
-        engine: job.engine.clone(),
+        engine: engine_name.to_owned(),
         input: input.clone(),
         workspace: work.path.clone(),
         expected_frames: frame_count,
-        scale: job.scale,
-        denoise: job.denoise,
+        scale,
+        denoise,
         model,
         tta,
         always_use_2x,
         threads,
-        retry_count: job.retry_count,
+        retry_count,
         force_retry_count: 0,
         caffe: job
             .engine_settings
@@ -505,12 +553,12 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
     };
     input = result.frames;
     let scale = result.scale;
-    let target = if job.resize_mode == "exact" {
-        Some((job.width, job.height))
-    } else if scale != job.scale {
+    let target = if resize_mode == "exact" {
+        Some((output_width, output_height))
+    } else if scale != engine.scale {
         Some((
-            width.checked_mul(job.scale).ok_or("width overflow")?,
-            height.checked_mul(job.scale).ok_or("height overflow")?,
+            width.checked_mul(engine.scale).ok_or("width overflow")?,
+            height.checked_mul(engine.scale).ok_or("height overflow")?,
         ))
     } else {
         None
@@ -570,16 +618,16 @@ pub(crate) fn run_request(application: &Path, id: &str, job: &GifRequest) -> Res
     {
         return Err("assembled APNG metadata differs".into());
     }
-    publish(&assembled, Path::new(&job.output_path), &cancel)?;
+    publish(&assembled, &output_path, &cancel)?;
     let mut outcome = match job.finish.as_ref() {
         Some(policy) => crate::media::gif::policy::finish(
             id,
             Path::new(&job.input_path),
-            Path::new(&job.output_path),
+            &output_path,
             Some(policy),
         )
-        .map_err(|error| format!("{error}; published APNG was at {}", job.output_path)),
-        None => Ok(json!({"output_path": job.output_path})),
+        .map_err(|error| format!("{error}; published APNG was at {}", output_path.display())),
+        None => Ok(json!({"output_path": output_path})),
     }?;
     if metadata.dropped_metadata {
         outcome["message"] = json!("Some APNG color or image metadata was not retained.");

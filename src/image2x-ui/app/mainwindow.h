@@ -196,7 +196,7 @@ public:
     void ShowFileProcessSummary();//展示文件处理总结报告
     QString OutPutFolder_main="";//总输出文件夹
     int Waifu2xMainThread();//waifu2x总线程,负责读取文件列表,调度waifu2x放大线程
-    bool ValidateRuntimeDependencies(bool validateVideo);
+    bool ValidateRuntimeDependencies(bool validateVideo, const QJsonObject &gifSettings);
     QString SrmdCudaRuntimeGuidance() const;
     QString EngineRuntimeGuidance(const QString &engine) const;
     bool isForceRetryEnabled=true;

@@ -200,7 +200,6 @@ public:
     int Waifu2xMainThread(quint64 epoch, std::shared_ptr<std::atomic_bool> abort);
     void FinishQueueStartup(const QJsonObject &snapshot, const QJsonObject &result,
                             quint64 epoch, std::shared_ptr<std::atomic_bool> abort);
-    bool ValidateRuntimeDependencies(bool validateVideo, const QJsonObject &gifSettings);
     QString SrmdCudaRuntimeGuidance() const;
     QString EngineRuntimeGuidance(const QString &engine) const;
     bool isForceRetryEnabled=true;

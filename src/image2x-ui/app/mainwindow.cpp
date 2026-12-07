@@ -1042,7 +1042,7 @@ void MainWindow::on_pushButton_ReadFileList_clicked()
     //========
     if(QFile::exists(Table_FileList_ini))
     {
-        queueRestoreBaseline = Table_QueueFingerprint(Table_FileList_ini);
+        queueRestoreBaseline = Table_QueueSnapshot(Table_FileList_ini);
         if (queueRestoreBaseline.isEmpty()) {
             emit Send_TextBrowser_NewMessage(tr("Unable to inspect the file list."));
             return;

@@ -109,8 +109,8 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QJsonArray
         fail(tr("Not enough memory to load the file list."));
         return;
     }
-    const QByteArray fingerprint = Table_QueueFingerprint(path);
-    if (fingerprint.isEmpty() || fingerprint != queueRestoreBaseline) {
+    const QJsonObject current = Table_QueueSnapshot(path);
+    if (current.isEmpty()) {
         fail(tr("The file list changed while loading."));
         return;
     }
@@ -146,8 +146,9 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QJsonArray
         attached = false;
     }
     if (attached) {
-        attached = CustRes_mutate({{"action", "restore"}, {"revision", state.value("revision")},
-                                   {"records", resolutions}}, &stateError);
+        attached = CustRes_mutate({{"action", "restore_queue"}, {"revision", state.value("revision")},
+                                   {"records", resolutions}, {"rows", rows},
+                                   {"baseline", queueRestoreBaseline}, {"current", current}}, &stateError);
     }
     if (!attached) {
         for (int i = 0; i < 3; ++i) {
@@ -158,7 +159,9 @@ void MainWindow::Table_StageLoadedQueue(const QJsonArray &rows, const QJsonArray
             views[i]->verticalScrollBar()->setValue(vertical[i]);
         }
         ui_tableViews_setUpdatesEnabled(true);
-        fail(stateError.isEmpty() ? tr("Unable to attach the file list.") : stateError);
+        fail(stateError.isEmpty() ? tr("Unable to attach the file list.")
+            : stateError == QStringLiteral("The file list changed while loading.")
+                ? tr("The file list changed while loading.") : stateError);
         return;
     }
     Table_model_image = models[0].release();

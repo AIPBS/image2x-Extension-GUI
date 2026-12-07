@@ -33,6 +33,13 @@ pub enum Request {
         revision: u64,
         records: Vec<Record>,
     },
+    RestoreQueue {
+        revision: u64,
+        records: Vec<Record>,
+        rows: Value,
+        baseline: Value,
+        current: Value,
+    },
     Remove {
         fullpath: String,
     },
@@ -312,6 +319,25 @@ fn apply(state: &mut State, request: Request) -> Result<Value, String> {
             state.records = records;
             state.revision = next;
         }
+        Request::RestoreQueue { revision, records, rows, baseline, current } => {
+            if baseline != current {
+                return Err("The file list changed while loading.".into());
+            }
+            if revision != state.revision
+                || current.get("revision").and_then(Value::as_u64) != Some(state.revision)
+                || current.get("session").and_then(Value::as_str) != Some(state.session.as_str())
+            {
+                return Err("resolution state changed".into());
+            }
+            let tables: Vec<Vec<crate::state::queue::SavedRow>> = serde_json::from_value(
+                current.get("tables").cloned().ok_or("invalid file list")?
+            ).map_err(|_| "invalid file list")?;
+            crate::state::queue::validate_displays(&tables, &state.records)?;
+            crate::state::queue::validate_restore(&rows, &records)?;
+            let next = state.revision.checked_add(1).ok_or("resolution revision overflow")?;
+            state.records = records;
+            state.revision = next;
+        }
         Request::Remove { fullpath } => {
             let next = state
                 .revision
@@ -344,4 +370,57 @@ fn apply(state: &mut State, request: Request) -> Result<Value, String> {
         }
     }
     Ok(json!({"revision": state.revision}))
+}
+
+#[cfg(test)]
+mod queue_restore_tests {
+    use super::{apply, Record, Request, State};
+    use serde_json::{json, Value};
+
+    fn request(baseline: Value, current: Value, rows: Value) -> Request {
+        Request::RestoreQueue {
+            revision: 0,
+            records: vec![Record {
+                fullpath: "new.png".into(),
+                width: "30".into(),
+                height: "40".into(),
+            }],
+            rows,
+            baseline,
+            current,
+        }
+    }
+
+    #[test]
+    fn restore_commits_only_matching_unchanged_queue_and_sizes() {
+        let old = Record {
+            fullpath: "old.png".into(),
+            width: "10".into(),
+            height: "20".into(),
+        };
+        let mut state = State {
+            session: "session".into(),
+            records: vec![old],
+            ..State::default()
+        };
+        let baseline = json!({
+            "path": "list.ini", "session": "session", "revision": 0,
+            "tables": [[{"name":"old.png", "status":"Waiting", "path":"old.png",
+                "resolution":"10x20", "width":"", "height":""}], [], []]
+        });
+        let rows = json!([{"kind":"image", "index":0, "failed":false,
+            "has_resolution":true, "name":"new.png", "status":"Waiting",
+            "path":"new.png", "resolution":"30x40", "width":"30", "height":"40"}]);
+        let mut changed = baseline.clone();
+        changed["tables"][0][0]["status"] = json!("Processing");
+        assert!(apply(&mut state, request(baseline.clone(), changed, rows.clone())).is_err());
+        let mut invalid = rows.clone();
+        invalid[0]["width"] = json!("31");
+        assert!(apply(&mut state, request(baseline.clone(), baseline.clone(), invalid)).is_err());
+        assert_eq!(state.revision, 0);
+        assert_eq!(state.records[0].fullpath, "old.png");
+        assert!(apply(&mut state, request(baseline.clone(), baseline, rows)).is_ok());
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.records[0].fullpath, "new.png");
+    }
 }

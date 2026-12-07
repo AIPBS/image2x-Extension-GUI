@@ -177,13 +177,12 @@ public:
 
     int Table_Save_Current_Table_Filelist(QString Table_FileList_ini);//保存当前文件列表(包括table
     QJsonObject Table_QueueSnapshot(const QString &path);
-    QByteArray Table_QueueFingerprint(const QString &path);
 
     int Table_Read_Saved_Table_Filelist(QString path, quint64 generation);
     void Table_StageLoadedQueue(const QJsonArray &rows, const QJsonArray &resolutions, const QString &path);
     quint64 queueRestoreGeneration = 0;
     bool queueRestorePending = false;
-    QByteArray queueRestoreBaseline;
+    QJsonObject queueRestoreBaseline;
     QElapsedTimer queueRestoreTimer;
     QList<QFuture<int>> queueRestoreFutures;
     QList<bool> queueRestoreControls;

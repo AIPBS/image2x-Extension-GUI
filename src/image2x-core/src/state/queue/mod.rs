@@ -81,6 +81,64 @@ pub struct SavedRow {
     pub width: String,
 }
 
+/// Check that the displayed resolutions still match the permanent records.
+pub fn validate_displays(
+    tables: &[Vec<SavedRow>],
+    records: &[crate::state::resolution::Record],
+) -> Result<(), String> {
+    let mut first = std::collections::HashMap::new();
+    for record in records {
+        first.entry(&record.fullpath).or_insert(record);
+    }
+    for row in tables.iter().flatten() {
+        let expected = first.get(&row.path).map_or_else(String::new, |record| {
+            format!("{}x{}", record.width, record.height)
+        });
+        if row.resolution != expected {
+            return Err("Custom resolution display is out of date.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod saved_display_tests {
+    use super::{validate_displays, validate_restore, SavedRow};
+    use crate::state::resolution::Record;
+
+    #[test]
+    fn display_uses_first_permanent_record_for_each_path() {
+        let records = vec![
+            Record { fullpath: "image.png".into(), width: "10".into(), height: "20".into() },
+            Record { fullpath: "image.png".into(), width: "30".into(), height: "40".into() },
+        ];
+        let row = |resolution: &str| SavedRow {
+            name: "image.png".into(), status: "Waiting".into(), path: "image.png".into(),
+            resolution: resolution.into(), height: String::new(), width: String::new(),
+        };
+        assert!(validate_displays(&[vec![row("10x20")]], &records).is_ok());
+        assert!(validate_displays(&[vec![row("30x40")]], &records).is_err());
+        assert!(validate_displays(&[vec![row("")]], &[]).is_ok());
+    }
+
+    #[test]
+    fn staged_restore_requires_matching_rows_and_resolutions() {
+        let rows = serde_json::json!([{
+            "kind": "image", "index": 0, "failed": false, "has_resolution": true,
+            "name": "image.png", "status": "Waiting", "path": "image.png",
+            "resolution": "10x20", "width": "10", "height": "20"
+        }]);
+        let records = vec![Record {
+            fullpath: "image.png".into(), width: "10".into(), height: "20".into()
+        }];
+        assert!(validate_restore(&rows, &records).is_ok());
+        assert!(validate_restore(&rows, &[]).is_err());
+        let mut invalid = rows.clone();
+        invalid[0]["index"] = serde_json::json!(1);
+        assert!(validate_restore(&invalid, &records).is_err());
+    }
+}
+
 #[derive(Serialize)]
 pub struct RestoreRow {
     pub kind: &'static str,
@@ -120,6 +178,33 @@ pub fn restore(tables: Vec<Vec<SavedRow>>) -> Result<Vec<RestoreRow>, String> {
         }
     }
     Ok(result)
+}
+
+/// Verify that a staged restore still represents the decoded saved list.
+pub fn validate_restore(rows: &serde_json::Value, records: &[crate::state::resolution::Record]) -> Result<(), String> {
+    let entries = rows.as_array().ok_or("invalid saved file list")?;
+    let mut tables: Vec<Vec<SavedRow>> = vec![Vec::new(), Vec::new(), Vec::new()];
+    for entry in entries {
+        let kind = match entry.get("kind").and_then(serde_json::Value::as_str) {
+            Some("image") => 0,
+            Some("gif") => 1,
+            Some("video") => 2,
+            _ => return Err("invalid saved file list".into()),
+        };
+        tables[kind].push(serde_json::from_value(entry.clone())
+            .map_err(|_| "invalid saved file list")?);
+    }
+    let restored = restore(tables)?;
+    if serde_json::to_value(&restored).map_err(|error| error.to_string())? != *rows {
+        return Err("invalid saved file list".into());
+    }
+    let expected: Vec<serde_json::Value> = restored.iter().filter(|row| row.has_resolution)
+        .map(|row| serde_json::json!({"fullpath": row.row.path, "height": row.row.height, "width": row.row.width}))
+        .collect();
+    if serde_json::to_value(records).map_err(|error| error.to_string())? != serde_json::json!(expected) {
+        return Err("invalid custom resolution response".into());
+    }
+    Ok(())
 }
 
 pub fn waiting_statuses(statuses: &[String], reprocess_finished: bool) -> Vec<String> {

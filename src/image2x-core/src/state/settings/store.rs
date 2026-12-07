@@ -40,6 +40,11 @@ pub enum StorageRequest {
     LoadQueue {
         path: String,
     },
+    ValidateQueueSnapshot {
+        tables: Vec<Vec<crate::state::queue::SavedRow>>,
+        session: String,
+        revision: u64,
+    },
     SaveIni {
         path: String,
         values: IniMap,
@@ -243,6 +248,12 @@ pub fn execute(request: &StorageRequest) -> io::Result<Value> {
                                   "height": row.row.height.as_str(), "width": row.row.width.as_str()}))
                 .collect();
             Ok(json!({"rows": rows, "resolutions": resolutions}))
+        }
+        StorageRequest::ValidateQueueSnapshot { tables, session, revision } => {
+            crate::state::resolution::with_permanent(session, *revision, |records| {
+                crate::state::queue::validate_displays(tables, records)?;
+                Ok(json!({}))
+            }).map_err(io::Error::other)
         }
         StorageRequest::SaveIni { path, values, utf8 } => {
             let bytes = qt_ini::write(values, *utf8)?;

@@ -20,8 +20,6 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QJsonArray>
-#include <QJsonDocument>
-#include <QCryptographicHash>
 #include <QWaitCondition>
 #include <QThread>
 #include <QUuid>
@@ -428,24 +426,33 @@ QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)
         for (int i = 0; i < model->rowCount(); ++i)
         {
             const QString path = model->index(i, 2).data().toString();
-            const QJsonObject record = firstResolution.value(path).toObject();
-            const QString resolution = record.isEmpty() ? QString()
-                : record.value("width").toString() + "x" + record.value("height").toString();
-            if (model->index(i, 3).data().toString() != resolution) {
-                emit Send_TextBrowser_NewMessage(tr("Unable to save the file list: ")
-                    + tr("Custom resolution display is out of date."));
-                return {};
-            }
             rows.append(QJsonObject{
                 {QStringLiteral("name"), model->index(i, 0).data().toString()},
                 {QStringLiteral("status"), model->index(i, 1).data().toString()},
                 {QStringLiteral("path"), path},
-                {QStringLiteral("resolution"), resolution},
+                {QStringLiteral("resolution"), model->index(i, 3).data().toString()},
                 {QStringLiteral("height"), QString()},
                 {QStringLiteral("width"), QString()}
             });
         }
         tables.append(rows);
+    }
+    const QJsonObject validation = backendClient->runRequestBlocking({
+        {QStringLiteral("type"), QStringLiteral("storage")},
+        {QStringLiteral("id"), QStringLiteral("validate-queue-snapshot")},
+        {QStringLiteral("operation"), QStringLiteral("validate_queue_snapshot")},
+        {QStringLiteral("tables"), tables},
+        {QStringLiteral("session"), state.value("session")},
+        {QStringLiteral("revision"), state.value("revision")}
+    }, 30000);
+    if (validation.value("id").toString() != QStringLiteral("validate-queue-snapshot")
+        || !validation.value("ok").toBool()
+        || validation.value("event").toString() != QStringLiteral("storage")) {
+        const QString message = validation.value("data").toObject().value("message").toString();
+        emit Send_TextBrowser_NewMessage(tr("Unable to save the file list: ")
+            + (message == QStringLiteral("Custom resolution display is out of date.")
+               ? tr("Custom resolution display is out of date.") : message));
+        return {};
     }
     return {
         {QStringLiteral("path"), path},
@@ -453,14 +460,6 @@ QJsonObject MainWindow::Table_QueueSnapshot(const QString &path)
         {QStringLiteral("session"), state.value("session")},
         {QStringLiteral("revision"), state.value("revision")}
     };
-}
-
-QByteArray MainWindow::Table_QueueFingerprint(const QString &path)
-{
-    const QJsonObject snapshot = Table_QueueSnapshot(path);
-    if (snapshot.isEmpty()) return {};
-    return QCryptographicHash::hash(QJsonDocument(snapshot).toJson(QJsonDocument::Compact),
-                                    QCryptographicHash::Sha256);
 }
 
 int MainWindow::Table_Save_Current_Table_Filelist(QString Table_FileList_ini)

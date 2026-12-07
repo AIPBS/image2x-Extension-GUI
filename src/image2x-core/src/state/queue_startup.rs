@@ -155,7 +155,7 @@ pub(crate) fn run(
                 return Err(error);
             }
         };
-        let scan = match crate::media::apng::scan::scan_cancellable(&request, || cancelled()) {
+        let scan = match crate::media::apng::scan::scan_cancellable(&request, &cancelled) {
             Ok(scan) => scan,
             Err(_) => {
                 reset(queue_id.as_deref())?;
